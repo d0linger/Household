@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="394" viewBox="0 0 1200 394" role="img" aria-labelledby="title desc">
+  <title id="title">Household areas and modules</title>
+  <desc id="desc">Ten tiles. Today is the home page. Shopping, Vehicles, Recipes, Pantry and Finance are on at first start. Meal planning, Chores, Meters and Documents are switched on by an administrator, and pausing a module keeps its data.</desc>
+  <rect width="1200" height="394" rx="22" fill="#faf5ee"/>
+  <rect x="64" y="40" width="200" height="128" rx="14" fill="#241322"/>
+  <text x="84" y="82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#fff2eb">Today</text>
+  <text x="84" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#c9a9b6">your tasks, list,</text>
+  <text x="84" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#c9a9b6">meal and money</text>
+  <rect x="282" y="40" width="200" height="128" rx="14" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+  <text x="302" y="82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Shopping</text>
+  <text x="302" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">shared lists,</text>
+  <text x="302" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">barcodes</text>
+  <rect x="500" y="40" width="200" height="128" rx="14" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+  <text x="520" y="82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Vehicles</text>
+  <text x="520" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">fuel, odometer,</text>
+  <text x="520" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">maintenance</text>
+  <rect x="718" y="40" width="200" height="128" rx="14" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+  <text x="738" y="82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Recipes</text>
+  <text x="738" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">versions, timers,</text>
+  <text x="738" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">cooking sessions</text>
+  <rect x="936" y="40" width="200" height="128" rx="14" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+  <text x="956" y="82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Pantry</text>
+  <text x="956" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">dated lots,</text>
+  <text x="956" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">expiry review</text>
+  <rect x="64" y="186" width="200" height="128" rx="14" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+  <text x="84" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Finance</text>
+  <text x="84" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">budgets, receipts,</text>
+  <text x="84" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">accounts</text>
+  <rect x="283" y="187" width="198" height="126" rx="14" fill="none" stroke="#913f29" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="302" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Meal planning</text>
+  <text x="302" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">week view,</text>
+  <text x="302" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">portions</text>
+  <rect x="501" y="187" width="198" height="126" rx="14" fill="none" stroke="#913f29" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="520" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Chores</text>
+  <text x="520" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">rotations,</text>
+  <text x="520" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">day plans</text>
+  <rect x="719" y="187" width="198" height="126" rx="14" fill="none" stroke="#913f29" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="738" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Meters</text>
+  <text x="738" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">readings, bills,</text>
+  <text x="738" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">Home Assistant</text>
+  <rect x="937" y="187" width="198" height="126" rx="14" fill="none" stroke="#913f29" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="956" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#271922">Documents</text>
+  <text x="956" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">inbox, OCR,</text>
+  <text x="956" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">deadlines</text>
+  <rect x="64" y="344" width="26" height="20" rx="5" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+  <text x="102" y="360" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="20" fill="#725a61">on at first start</text>
+  <rect x="300" y="344" width="26" height="20" rx="5" fill="none" stroke="#913f29" stroke-width="2" stroke-dasharray="5 4"/>
+  <text x="338" y="360" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="20" fill="#725a61">an administrator switches it on; pausing a module keeps its data</text>
+</svg>

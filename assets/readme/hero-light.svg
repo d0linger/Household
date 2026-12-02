@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+  <title id="title">Household: a self-hosted app for everyday home planning</title>
+  <desc id="desc">The Household name and tagline beside the app's plum navigation with its ten areas, from Today to Documents, and three Today cards with invented demo data: the shopping list with five of eight items left, tonight's lentil dal for four from the meal plan, and the chore of taking the bins out at 7 pm.</desc>
+
+  <rect width="1200" height="420" rx="22" fill="#faf5ee"/>
+
+  <g id="title-block">
+    <text x="64" y="84" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" font-weight="700" letter-spacing="2" fill="#725a61">ONE HOME · ONE SERVER</text>
+    <g transform="translate(64 106) scale(0.7600)">
+    <rect width="100" height="100" rx="18" fill="#2b192d"/>
+    <polygon fill="#fff0fa" points="8,18 16,18 16,36 31,36 31,18 39,18 39,62 31,62 31,44 16,44 16,62 8,62"/>
+    <polygon fill="#ffa1d5" points="37,82 45,82 63,18 55,18"/>
+    <polygon fill="#fff0fa" points="62,38 70,38 70,56 85,56 85,38 93,38 93,82 85,82 85,64 70,64 70,82 62,82"/>
+  </g>
+    <text x="158" y="170" font-family="Georgia, 'Iowan Old Style', 'Times New Roman', ui-serif, serif" font-size="76" font-weight="600" letter-spacing="-2.5" fill="#271922">Household</text>
+    <text x="64" y="244" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="26" fill="#271922">Shopping, pantry, recipes, meal plans,</text>
+    <text x="64" y="281" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="26" fill="#271922">chores, vehicles, meters, documents and</text>
+    <text x="64" y="318" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="26" fill="#271922">money for one home, on your own server.</text>
+    <text x="64" y="370" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="18" font-weight="700" letter-spacing="1.5" fill="#725a61">SELF-HOSTED · GO · POSTGRESQL · PWA · DE / EN</text>
+  </g>
+
+  <g id="today" transform="translate(640 33)">
+    <rect width="500" height="354" rx="16" fill="#241322"/>
+    <rect x="12" y="45" width="150" height="26" rx="13" fill="#c77358"/>
+    <text x="26" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="700" fill="#271922">Today</text>
+    <text x="26" y="91" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Shopping</text>
+    <text x="26" y="118" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Vehicles</text>
+    <text x="26" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Recipes</text>
+    <text x="26" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Pantry</text>
+    <text x="26" y="199" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Finance</text>
+    <text x="26" y="226" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Meal planning</text>
+    <text x="26" y="253" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Chores</text>
+    <text x="26" y="280" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Meters</text>
+    <text x="26" y="307" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#c9a9b6">Documents</text>
+    <g>
+    <rect x="178" y="14" width="308" height="114" rx="12" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+    <text x="198" y="44" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="700" letter-spacing="1.5" fill="#913f29">SHOPPING</text>
+    <text x="198" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#271922">Weekly shop</text>
+    <text x="198" y="100" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">5 of 8 items left</text>
+    <rect x="198" y="114" width="268" height="6" rx="3" fill="#f3dfd2"/>
+    <rect x="198" y="114" width="100" height="6" rx="3" fill="#913f29"/>
+    <rect x="178" y="138" width="308" height="96" rx="12" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+    <text x="198" y="168" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="700" letter-spacing="1.5" fill="#913f29">MEAL PLAN</text>
+    <text x="198" y="198" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#271922">Lentil dal</text>
+    <text x="198" y="224" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">Dinner · 4 portions</text>
+    <rect x="178" y="244" width="308" height="96" rx="12" fill="#fff9f3" stroke="#ddc6b9" stroke-width="1.5"/>
+    <text x="198" y="274" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="700" letter-spacing="1.5" fill="#913f29">CHORES</text>
+    <text x="198" y="304" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#271922">Take the bins out</text>
+    <text x="198" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="18" fill="#725a61">Today · 7:00 pm</text>
+    </g>
+  </g>
+</svg>
