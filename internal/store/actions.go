@@ -234,12 +234,6 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 		return nil, Invalid{"Rezeptstände und Komponenten ausdrücklich in der Wochenplanung prüfen; die alte Einzelverknüpfung wird nicht mehr gespeichert"}
 	case "mealplan/plans/shopping":
 		return nil, Invalid{"Ganze Mahlzeiten, Vorrat und vorhandene Einkaufszuordnungen zuerst unter /planning-purchases ausdrücklich vergleichen und bestätigen"}
-	case "fuel/fillups/expense":
-		var result Record
-		result, err = s.fuelToExpense(ctx, tx, id, record, data)
-		if err == nil {
-			raw, err = json.Marshal(result)
-		}
 	case "pantry/lots/transfer":
 		err = s.transferStock(ctx, tx, id, record, data)
 		if err == nil {
@@ -435,54 +429,6 @@ func (s *Store) recipeToShopping(ctx context.Context, tx pgx.Tx, id auth.Identit
 		}
 	}
 	return nil
-}
-
-func (s *Store) fuelToExpense(ctx context.Context, tx pgx.Tx, id auth.Identity, fill, data Record) (Record, error) {
-	generation, err := requireModule(ctx, tx, id, "expenses")
-	if err != nil {
-		return nil, err
-	}
-	existing, linked, err := existingFuelExpense(ctx, tx, id, String(fill["id"]))
-	if err != nil {
-		return nil, err
-	}
-	if linked {
-		return Record{"message": "Bereits verknüpft", "expense_id": existing}, nil
-	}
-	category := String(data["category_id"])
-	if !value.ValidUUID(category) {
-		return nil, Invalid{"Ausgabenkategorie auswählen"}
-	}
-	newID := value.UUID()
-	m, _ := s.Module("expenses")
-	e, _ := m.Entity("entries")
-	operation, scope, err := prepareLegacyFinanceMutation(withFinanceOrigin(ctx, "fuel",
-		[]FinanceResourceRef{{Kind: "shared_fuel_fillups", ID: String(fill["id"])}}), tx, id, "entries", newID, nil)
-	if err != nil {
-		return nil, err
-	}
-	r, err := save(ctx, tx, id, m, e, newID, Record{"occurred_on": fill["occurred_on"], "description": "Tankvorgang: " + String(fill["station"]), "payee": fill["station"], "amount_minor": Int(fill["total_minor"]), "kind": "expense"}, true, 0)
-	if err != nil {
-		return nil, err
-	}
-	_, err = tx.Exec(ctx, "INSERT INTO expenses.entry_lines(household_id,entry_id,category_id,amount_minor,created_by) VALUES($1,$2,$3,$4,$5)", id.HouseholdID, newID, category, fill["total_minor"], id.UserID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(ctx, "UPDATE expenses.entries SET state='posted',posted_at=now() WHERE id=$1", newID); err != nil {
-		return nil, err
-	}
-	_, err = tx.Exec(ctx, "INSERT INTO core.resource_links(household_id,source_module,source_type,source_id,target_module,target_type,target_id,relation) VALUES($1,'fuel','fillups',$2,'expenses','entries',$3,'fuel_expense')", id.HouseholdID, fill["id"], newID)
-	if err != nil {
-		return nil, err
-	}
-	if err = s.afterWrite(ctx, tx, id, m, e, r, generation); err != nil {
-		return nil, err
-	}
-	if err = completeFinanceOrigin(ctx, tx, id, scope, operation); err != nil {
-		return nil, err
-	}
-	return Record{"message": "Ausgabe einmalig verknüpft", "expense_id": newID}, nil
 }
 
 func (s *Store) transferStock(ctx context.Context, tx pgx.Tx, id auth.Identity, lot, data Record) error {

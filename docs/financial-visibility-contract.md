@@ -28,7 +28,7 @@ The final selected-access cutover requires a maintenance window: stop applicatio
 | Surface | Current functions/files | Required boundary |
 |---|---|---|
 | Generic records | `Store.List/Get/LockResource/Write/Delete`, `internal/store/store.go` | Filter in SQL before ordering, LIMIT, offset or counts. Select read versus edit intent explicitly. Authorize parent before new child writes. |
-| Domain actions | `Action/fuelToExpense`, `actions.go`; `validateDomain`, `rules.go` | Current target access before prior response or resource-link identity. A hidden existing target must not cause a duplicate creation. |
+| Domain actions | `Action`, `actions.go`; `fuelModuleLegacyAction/fuelModuleCoreExpense`, `fuel_module_legacy.go` and `core_fuel_module.go`; `validateDomain`, `rules.go` | Current target access before prior response or resource-link identity. A hidden existing target must not cause a duplicate creation. |
 | Shared editor | `ExpenseBundle`, `expense_bundle.go`; `SaveExpense/readExpenseEditProof/currentExpenseReceipt`, `expense_edit.go` | Check policy before amounts, labels, text-size or101-line probes. Return real access revision and permitted actions. Recheck current access before every proof response. |
 | References/search | `referenceOptions`, `internal/web/references.go`; `references/referencesAPI/searchRows`, `handlers.go` | Cover direct options SQL, selected-ID hydration, signed cursor pages, ranking and51-row sentinels. |
 | Related records | `related`, `internal/web/related.go` | Filter child and destination identities before LIMIT. A resource link transfers no rights. |
