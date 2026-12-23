@@ -182,6 +182,23 @@ test('the Portainer variable reference lists exactly the variables the stack rea
   }
 });
 
+test('local race and integration runners use the CI build tags and escape database passwords', async () => {
+  const shard = await fs.readFile(path.join(__dirname, 'run-go-test-shard.cjs'), 'utf8');
+  assert.match(shard, /tags: 'integration,testtools'/, 'CI shards define the reference tags');
+  for (const file of ['scripts/test-race.ps1', 'scripts/test-integration.ps1']) {
+    const text = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const commands = [...text.matchAll(/go test [^'\r\n]*/g)].map(match => match[0]);
+    assert.ok(commands.length > 0, file + ' runs go test');
+    for (const command of commands) assert.match(command, /-tags=integration,testtools(?=\s|$)/, file + ': ' + command);
+    // Secret files end with a newline, and generated passwords may contain URL syntax.
+    const reads = text.split(/\r?\n/).filter(line => line.includes(".local/secrets/") && line.includes('ReadAllText'));
+    assert.ok(reads.length >= 3, file + ' reads the database passwords');
+    for (const line of reads) {
+      assert.match(line.trim(), /^\$task\w+=\[uri\]::EscapeDataString\(\[IO\.File\]::ReadAllText\(\(Join-Path \$taskRoot '\.local\/secrets\/\w+_password'\)\)\.TrimEnd\("`r","`n"\)\)$/, file + ': ' + line.trim());
+    }
+  }
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
