@@ -3,7 +3,7 @@
 {{template "workspace-nav" .}}
 <section class="panel pantry-board" id="pantry-board" aria-label="{{t "Vorratsübersicht"}}">
 <div id="pantry-first" tabindex="-1" hidden><h2>{{t "Noch keine Vorratsprodukte"}}</h2>{{if .User.CanWrite}}<p>{{t "Öffne die Produktliste und wähle „Hinzufügen“."}}</p><p><a class="button primary" href="/m/pantry/products">{{t "Produktliste öffnen"}}</a></p>{{else}}<p>{{t "Hier erscheinen die Produkte, die dein Haushalt anlegt."}}</p>{{end}}</div>
-<form id="pantry-filter" class="audit-filters"><label>{{t "Produkt suchen"}}<input type="search" name="q" maxlength="300" placeholder="{{t "Name des Produkts"}}"></label><label>{{t "Bestand am Tagesende"}}<input type="date" name="at" min="1900-01-01"><small>{{t "Leer lassen für den aktuellen Bestand."}}</small></label><button class="primary">{{t "Anzeigen"}}</button></form>
+<form id="pantry-filter" class="audit-filters"><label>{{t "Produkt suchen"}}<input type="search" name="q" maxlength="100" placeholder="{{t "Name des Produkts"}}"></label><label>{{t "Bestand am Tagesende"}}<input type="date" name="at" min="1900-01-01"><small>{{t "Leer lassen für den aktuellen Bestand."}}</small></label><button class="primary">{{t "Anzeigen"}}</button></form>
 <p id="pantry-status" role="status">{{t "Bestand wird geladen …"}}</p>
 <div id="pantry-summary"></div><p id="pantry-history-note" class="fine" hidden>{{t "Historische Mengen folgen dem gespeicherten Buchungszeitpunkt in der Haushaltszeitzone. Spätere Korrekturen werden getrennt genannt. Namen, Orte und Datumsangaben zeigen den heutigen beschreibenden Stand. Zeitversetzt gespeicherte Buchungen können einen älteren Stichtag ergänzen."}}</p>
 <section id="pantry-products" tabindex="-1" aria-label="{{t "Produktbestände"}}"></section>

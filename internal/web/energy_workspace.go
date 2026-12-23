@@ -69,7 +69,7 @@ func energyQuery(r *http.Request) (url.Values, error) {
 			return nil, store.Invalid{Message: "Unbekannter oder mehrfacher Zählerfilter"}
 		}
 	}
-	if query.Get("register") != "" && !value.ValidUUID(query.Get("register")) || len(query.Get("search")) > 200 || len(query.Get("cursor")) > 3000 {
+	if query.Get("register") != "" && !value.ValidUUID(query.Get("register")) || !value.ValidSearch(query.Get("search")) || len(query.Get("cursor")) > 3000 {
 		return nil, store.Invalid{Message: "Register, Suchtext oder Messwertseite prüfen"}
 	}
 	return query, nil
