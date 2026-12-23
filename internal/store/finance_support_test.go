@@ -181,6 +181,27 @@ func TestFinanceSelectionAndInitialAccessRemainClosedAndCopied(t *testing.T) {
 	}
 }
 
+func TestFinanceQueryPagesReconciliationItems(t *testing.T) {
+	id := "00000000-0000-4000-8000-000000000001"
+	cursor := financePageNext("", "00000000-0000-4000-8000-000000000002")
+	for _, tc := range []struct {
+		name   string
+		q      FinanceQuery
+		accept bool
+	}{
+		{"reconciliation item page", FinanceQuery{Pane: "accounts", Section: "reconciliations", ID: id, Cursor: cursor}, true},
+		{"account movement page", FinanceQuery{Pane: "accounts", ID: id, Cursor: cursor}, true},
+		{"budget detail page", FinanceQuery{Pane: "planning", Section: "budgets", ID: id, Cursor: cursor}, false},
+		{"entry detail page", FinanceQuery{Pane: "entries", ID: id, Cursor: cursor}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateFinanceQuery(tc.q); (err == nil) != tc.accept {
+				t.Fatalf("validateFinanceQuery(%+v) = %v; accept %v", tc.q, err, tc.accept)
+			}
+		})
+	}
+}
+
 func TestFinanceCatchupBehindStopsAtTemplateEnd(t *testing.T) {
 	today := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	cases := []struct {

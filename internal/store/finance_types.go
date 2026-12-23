@@ -102,7 +102,7 @@ func validateFinanceQuery(q FinanceQuery) error {
 	}
 	if q.Goal != "" && (q.Pane != "planning" || q.Section != "contributions" || q.ID != "") ||
 		q.Pane == "planning" && q.Section == "contributions" && q.Goal == "" && q.ID == "" ||
-		q.ID != "" && q.Cursor != "" && (q.Pane != "accounts" || q.Section != "") {
+		q.ID != "" && q.Cursor != "" && (q.Pane != "accounts" || q.Section != "" && q.Section != "reconciliations") {
 		return Invalid{"Beitragsliste, Zieldetail und Seitenauswahl getrennt öffnen"}
 	}
 	return nil
