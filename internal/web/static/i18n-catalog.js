@@ -4735,7 +4735,6 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Household-Datei ist leer, zu groß oder zu tief verschachtelt": "The Household file is empty, too large or nested too deeply",
   "Household-Format oder Rezeptanzahl wird nicht unterstützt": "The Household format or recipe count is not supported",
   "Household-JSON ist ungültig": "Household JSON is invalid",
-  "HouseholdPlanning": "HouseholdPlanning",
   "HTML enthält zu viele Rezept-Datenskripte": "HTML contains too many recipe data scripts",
   "HTML enthält zu viele Rezepte": "HTML contains too many recipes",
   "HTML-Quelle ist leer oder zu groß": "The HTML source is empty or too large",
