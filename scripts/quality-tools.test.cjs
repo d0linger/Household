@@ -254,6 +254,8 @@ test('the secret initializers keep SYSTEM access and create files the caller own
   const ps = await fs.readFile(path.join(__dirname, 'initialize.ps1'), 'utf8');
   const sh = await fs.readFile(path.join(__dirname, 'initialize.sh'), 'utf8');
   assert.match(sh, /docker run [^\n]*--user "\$\(id -u\):\$\(id -g\)"/);
+  // household init --files has no development variant; the script must refuse such a switch.
+  assert.match(ps, /^\[CmdletBinding\(\)\]param\(\)\r?$/m);
   // Outside Windows the image user must not own the secret files, as in initialize.sh.
   assert.match(ps, /if \(\$env:OS -ne 'Windows_NT'\) \{\$taskUser = @\('--user', "\$\(id -u\):\$\(id -g\)"\)\}/);
   assert.match(ps, /& docker run [^\n]*@taskUser /);

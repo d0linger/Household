@@ -3,6 +3,8 @@
 # and SYSTEM.
 # The app itself uses .env from `household init > .env`; see docs/installation.md.
 # Usage: ./scripts/initialize.ps1
+# No parameters: an unknown switch such as -Development is an error, not ignored.
+[CmdletBinding()]param()
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $taskArguments = @('init','--files')
