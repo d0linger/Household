@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -23,7 +24,26 @@ import (
 
 var imapLiteral = regexp.MustCompile(`\{([0-9]{1,9})\}$`)
 var imapValidity = regexp.MustCompile(`\[UIDVALIDITY ([0-9]{1,20})\]`)
+var imapNextUID = regexp.MustCompile(`\[UIDNEXT ([0-9]{1,20})\]`)
+var imapExists = regexp.MustCompile(`^\* ([0-9]{1,10}) EXISTS$`)
 var imapFetchedUID = regexp.MustCompile(`\bUID ([0-9]{1,10})\b`)
+
+// imapMessageLimit bounds one fetched message literal.
+const imapMessageLimit = 15 << 20
+
+// imapSearchWindow bounds one UID SEARCH: 500 UIDs of up to ten digits keep
+// the "* SEARCH" line below 5.6 KiB, under the 8 KiB response line limit,
+// however many messages the mailbox holds above the cursor.
+const imapSearchWindow = 500
+
+// imapSearchWindows bounds the searches of one poll that skip UID ranges
+// without messages.
+const imapSearchWindows = 40
+
+// errIMAPMessageLimit reports a literal over imapMessageLimit. The reader does
+// not read it, so the rest of that response stays unread and the connection
+// cannot be reused.
+var errIMAPMessageLimit = errors.New("IMAP message limit reached")
 
 type imapReader struct {
 	conn     net.Conn
@@ -65,8 +85,11 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 		lines = append(lines, line)
 		if match := imapLiteral.FindStringSubmatch(line); match != nil {
 			size, err := strconv.Atoi(match[1])
-			if err != nil || size > 15<<20 || size < 0 || len(literals) >= 1 {
-				return nil, nil, errors.New("IMAP message limit reached")
+			if err != nil || size < 0 || len(literals) >= 1 {
+				return nil, nil, errors.New("IMAP response literal limit reached")
+			}
+			if size > imapMessageLimit {
+				return nil, nil, errIMAPMessageLimit
 			}
 			body := make([]byte, size)
 			if _, err = io.ReadFull(c.reader, body); err != nil {
@@ -102,6 +125,15 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 	if err = conn.SetDeadline(time.Now().Add(35 * time.Second)); err != nil {
 		return nil, cursor, err
 	}
+	return imapPoll(conn, c, cursor)
+}
+
+// imapPoll runs one read-only intake session on an established connection.
+// Transport, authentication and protocol failures fail the poll and keep the
+// cursor. A failure that belongs to one message (over the size limit, body
+// missing, malformed MIME, over the attachment caps) becomes a Rejected
+// candidate and the cursor moves past it, so one message cannot stall intake.
+func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
 	client := imapReader{conn: conn, reader: bufio.NewReaderSize(conn, 8193)}
 	greeting, err := client.line()
 	if err != nil || !strings.HasPrefix(greeting, "* OK") {
@@ -114,10 +146,17 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 	if err != nil {
 		return nil, cursor, err
 	}
-	var validity uint64
+	var validity, nextUID uint64
+	exists := -1
 	for _, line := range lines {
 		if match := imapValidity.FindStringSubmatch(line); match != nil {
 			validity, _ = strconv.ParseUint(match[1], 10, 64)
+		}
+		if match := imapNextUID.FindStringSubmatch(line); match != nil {
+			nextUID, _ = strconv.ParseUint(match[1], 10, 64)
+		}
+		if match := imapExists.FindStringSubmatch(line); match != nil {
+			exists, _ = strconv.Atoi(match[1])
 		}
 	}
 	if validity == 0 {
@@ -131,42 +170,36 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 	if next.LastUID == ^uint64(0) {
 		return nil, cursor, errors.New("IMAP UID overflow")
 	}
-	lines, _, err = client.command("UID SEARCH UID " + strconv.FormatUint(next.LastUID+1, 10) + ":*")
+	uids, err := client.newUIDs(&next, nextUID, exists)
 	if err != nil {
 		return nil, cursor, err
 	}
-	uids := []uint64{}
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "* SEARCH") {
-			continue
-		}
-		for _, token := range strings.Fields(strings.TrimPrefix(line, "* SEARCH")) {
-			uid, e := strconv.ParseUint(token, 10, 32)
-			if e != nil || uid == 0 {
-				return nil, cursor, errors.New("invalid IMAP UID inventory")
-			}
-			if uid > next.LastUID {
-				uids = append(uids, uid)
-			}
-		}
-	}
-	slices.Sort(uids)
-	uids = slices.Compact(uids)
 	if len(uids) > 3 {
 		uids = uids[:3]
 	}
 	out := []Candidate{}
 	total := 0
 	for _, uid := range uids {
+		messageKey := strconv.FormatUint(validity, 10) + "/" + strconv.FormatUint(uid, 10)
 		fetched, literal, e := client.command("UID FETCH " + strconv.FormatUint(uid, 10) + " (UID BODY.PEEK[])")
+		if errors.Is(e, errIMAPMessageLimit) {
+			// Too large to read: reject this message only. Its response stays
+			// unread, so the session ends here; the next poll continues after it.
+			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message exceeds the message size limit"})
+			next.LastUID = uid
+			break
+		}
 		if e != nil {
 			return nil, cursor, e
 		}
 		match := imapFetchedUID.FindStringSubmatch(strings.Join(fetched, " "))
 		if len(literal) != 1 || match == nil || match[1] != strconv.FormatUint(uid, 10) {
-			return nil, cursor, errors.New("IMAP message body or requested UID missing")
+			// The server completed the FETCH without this message's body, for
+			// example because it was expunged meanwhile; a retry cannot help.
+			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message body or requested UID missing"})
+			next.LastUID = uid
+			continue
 		}
-		messageKey := strconv.FormatUint(validity, 10) + "/" + strconv.FormatUint(uid, 10)
 		attachments, e := messageAttachments(literal[0])
 		if e != nil {
 			// A malformed message can never import; record it and move on.
@@ -196,6 +229,66 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 		next.LastUID = uid
 	}
 	return out, next, nil
+}
+
+// newUIDs returns the UIDs of the first non-empty search window above
+// next.LastUID. UIDs only grow, so a window that ends below the mailbox's
+// next UID and holds no message stays empty for this UIDVALIDITY:
+// next.LastUID moves past it, and a large or sparse mailbox makes bounded
+// progress on every poll instead of exceeding the response line limit.
+func (c *imapReader) newUIDs(next *Cursor, nextUID uint64, exists int) ([]uint64, error) {
+	var last uint64
+	switch {
+	case nextUID > 0:
+		last = nextUID - 1
+	case exists == 0:
+		return nil, nil
+	default:
+		// UIDNEXT is required only since RFC 3501; "*" is the largest UID in use.
+		found, err := c.search("*")
+		if err != nil || len(found) == 0 {
+			return nil, err
+		}
+		last = found[len(found)-1]
+	}
+	last = min(last, math.MaxUint32)
+	for windows := 0; next.LastUID < last && windows < imapSearchWindows; windows++ {
+		low := next.LastUID + 1
+		high := min(low+imapSearchWindow-1, last)
+		found, err := c.search(strconv.FormatUint(low, 10) + ":" + strconv.FormatUint(high, 10))
+		if err != nil {
+			return nil, err
+		}
+		found = slices.DeleteFunc(found, func(uid uint64) bool { return uid < low || uid > high })
+		if len(found) > 0 {
+			return found, nil
+		}
+		next.LastUID = high
+	}
+	return nil, nil
+}
+
+// search returns the sorted, distinct UIDs of one bounded UID SEARCH.
+func (c *imapReader) search(set string) ([]uint64, error) {
+	lines, _, err := c.command("UID SEARCH UID " + set)
+	if err != nil {
+		return nil, err
+	}
+	uids := []uint64{}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "* SEARCH") {
+			continue
+		}
+		for _, token := range strings.Fields(strings.TrimPrefix(line, "* SEARCH")) {
+			uid, e := strconv.ParseUint(token, 10, 32)
+			if e != nil || uid == 0 {
+				return nil, errors.New("invalid IMAP UID inventory")
+			}
+			uids = append(uids, uid)
+		}
+	}
+	slices.Sort(uids)
+	return slices.Compact(uids), nil
 }
 
 func messageAttachments(raw []byte) ([]Candidate, error) {

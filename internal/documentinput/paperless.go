@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// errPaperlessTooLarge reports a response over its read limit. For one
+// document's original download it rejects only that document.
+var errPaperlessTooLarge = errors.New("paperless response exceeds limit")
+
 func Paperless(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
@@ -38,9 +42,16 @@ func Paperless(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Curso
 		if res.StatusCode != http.StatusOK {
 			return nil, nil, errors.New("paperless rejected read request")
 		}
+		if res.ContentLength > limit {
+			return nil, nil, errPaperlessTooLarge
+		}
 		raw, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if e != nil || int64(len(raw)) > limit {
-			return nil, nil, errors.New("paperless response exceeds limit")
+		if e != nil {
+			// A broken-off read is a transport failure, never a size verdict.
+			return nil, nil, errors.New("paperless connection failed")
+		}
+		if int64(len(raw)) > limit {
+			return nil, nil, errPaperlessTooLarge
 		}
 		return raw, res.Header, nil
 	}
@@ -69,6 +80,11 @@ func Paperless(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Curso
 			return nil, cursor, errors.New("invalid paperless document identity")
 		}
 		body, header, e := get("/api/documents/"+strconv.FormatInt(item.ID, 10)+"/download/?original=true", 10<<20)
+		if errors.Is(e, errPaperlessTooLarge) {
+			// It can never be imported; the rest of the page still is.
+			out = append(out, Candidate{Key: strconv.FormatInt(item.ID, 10), Rejected: "paperless document exceeds the file size limit"})
+			continue
+		}
 		if e != nil {
 			return nil, cursor, e
 		}

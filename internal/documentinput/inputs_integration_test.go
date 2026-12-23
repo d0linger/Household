@@ -131,8 +131,8 @@ func TestDocumentInputsActualIMAPTLSReadOnlyUIDIdentity(t *testing.T) {
 			case strings.HasPrefix(command, "LOGIN "):
 				_, _ = fmt.Fprintf(conn, "%s OK login\r\n", tag)
 			case strings.HasPrefix(command, "EXAMINE "):
-				_, _ = fmt.Fprintf(conn, "* OK [UIDVALIDITY 77] identity\r\n%s OK [READ-ONLY] selected\r\n", tag)
-			case strings.HasPrefix(command, "UID SEARCH "):
+				_, _ = fmt.Fprintf(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 77] identity\r\n* OK [UIDNEXT 6] predicted\r\n%s OK [READ-ONLY] selected\r\n", tag)
+			case command == "UID SEARCH UID 1:5":
 				_, _ = fmt.Fprintf(conn, "* SEARCH 5\r\n%s OK search\r\n", tag)
 			case command == "UID FETCH 5 (UID BODY.PEEK[])":
 				body := "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=mail.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nmail original\n"))

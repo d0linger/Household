@@ -35,13 +35,15 @@ import (
 type intakeIMAP struct {
 	validity uint32
 	messages map[uint32]string
-	address  string
-	roots    *x509.CertPool
-	mu       sync.Mutex
-	commands []string
+	// oversized messages announce a literal over the 15 MiB message limit.
+	oversized map[uint32]bool
+	address   string
+	roots     *x509.CertPool
+	mu        sync.Mutex
+	commands  []string
 }
 
-func startIntakeIMAP(t *testing.T, validity uint32, messages map[uint32]string) *intakeIMAP {
+func startIntakeIMAP(t *testing.T, server *intakeIMAP) *intakeIMAP {
 	t.Helper()
 	borrowed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	cert := borrowed.TLS.Certificates[0]
@@ -52,7 +54,7 @@ func startIntakeIMAP(t *testing.T, validity uint32, messages map[uint32]string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &intakeIMAP{validity: validity, messages: messages, address: listener.Addr().String(), roots: roots}
+	server.address, server.roots = listener.Addr().String(), roots
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -84,8 +86,11 @@ func (s *intakeIMAP) seen() []string {
 func (s *intakeIMAP) serve(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	uids := make([]uint32, 0, len(s.messages))
+	uids := make([]uint32, 0, len(s.messages)+len(s.oversized))
 	for uid := range s.messages {
+		uids = append(uids, uid)
+	}
+	for uid := range s.oversized {
 		uids = append(uids, uid)
 	}
 	slices.Sort(uids)
@@ -137,8 +142,14 @@ func (s *intakeIMAP) serve(conn net.Conn) {
 				reply("%s BAD unsupported fetch\r\n", tag)
 				continue
 			}
+			sequence := slices.Index(uids, uint32(uid)) + 1
+			if s.oversized[uint32(uid)] {
+				// A real server would now stream the literal; the reader must
+				// refuse it from the announcement alone.
+				reply("* %d FETCH (UID %d BODY[] {%d}\r\n", sequence, uid, 15<<20+1)
+				return
+			}
 			if exists {
-				sequence := slices.Index(uids, uint32(uid)) + 1
 				if !reply("* %d FETCH (UID %d BODY[] {%d}\r\n", sequence, uid, len(body)) {
 					return
 				}
@@ -247,10 +258,10 @@ func (f *integrationFixture) intakeWorker(t *testing.T, adapter string, inputs d
 // intake stalled on that message forever (A-N01). The name is cleaned instead.
 func TestDocumentInputsWorkerCleansHostileNamesAndAdvances(t *testing.T) {
 	f := newIntegrationFixture(t)
-	mail := startIntakeIMAP(t, 91, map[uint32]string{
+	mail := startIntakeIMAP(t, &intakeIMAP{validity: 91, messages: map[uint32]string{
 		3: intakeMail("filename*=utf-8''evil%00name.pdf", []byte("%PDF-1.4\nhostile name\n")),
 		4: intakeMail(`filename="..\\..\\receipt.pdf"`, []byte("%PDF-1.4\nsecond message\n")),
-	})
+	}})
 	w, approve := f.intakeWorker(t, "imap", mail.config())
 	approve(0)
 	if err := w.Tick(f.ctx); err != nil {
@@ -266,5 +277,36 @@ func TestDocumentInputsWorkerCleansHostileNamesAndAdvances(t *testing.T) {
 		if !strings.HasPrefix(command, "LOGIN ") && !strings.HasPrefix(command, "EXAMINE ") && !strings.HasPrefix(command, "UID SEARCH UID ") && !strings.HasSuffix(command, " (UID BODY.PEEK[])") {
 			t.Fatalf("intake sent a command beyond the read-only session: %q", command)
 		}
+	}
+}
+
+// A message over the 15 MiB literal limit used to set the source to
+// input_failed on every poll without moving the cursor, so intake stalled on
+// it forever (A-N07). It is skipped, and the next poll imports what follows.
+func TestDocumentInputsWorkerSkipsAnOversizedMessage(t *testing.T) {
+	f := newIntegrationFixture(t)
+	mail := startIntakeIMAP(t, &intakeIMAP{validity: 92, oversized: map[uint32]bool{3: true}, messages: map[uint32]string{
+		4: intakeMail(`filename="after.pdf"`, []byte("%PDF-1.4\nafter the large message\n")),
+	}})
+	w, approve := f.intakeWorker(t, "imap", mail.config())
+	approve(0)
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("intake tick", err)
+	}
+	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Failures != 0 || source.Cursor.LastUID != 3 {
+		t.Fatalf("source did not move past the oversized message: %+v", source)
+	}
+	if titles := f.intakeTitles(t); len(titles) != 0 {
+		t.Fatalf("imported %q from the session that ended at the oversized message", titles)
+	}
+	approve(1) // a new approval version schedules the next poll at once
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("second intake tick", err)
+	}
+	if got, want := f.intakeTitles(t), []string{"after.pdf | after.pdf"}; !slices.Equal(got, want) {
+		t.Fatalf("imported %q, want %q", got, want)
+	}
+	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Cursor.LastUID != 4 {
+		t.Fatalf("second poll source %+v", source)
 	}
 }
