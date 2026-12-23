@@ -37,7 +37,7 @@ Alles andere in Abschnitt 3 der Datei bleibt unverändert.
 docker compose up -d
 ```
 
-Der erste Start richtet die Datenbank ein und kann einige Minuten dauern. `docker compose ps` zeigt `healthy`, sobald Household bereit ist.
+Der erste Start richtet die Datenbank ein und kann einige Minuten dauern. `docker compose ps` zeigt `healthy`, sobald Household bereit ist. Der Dienst `backup` startet dabei einige Male neu, bis die App die Datenbankrollen angelegt hat; das ist erwartet.
 
 ## 5. Anmelden
 

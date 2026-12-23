@@ -21,6 +21,49 @@ test('CI PostgreSQL services match the browser fixture identity guard', async ()
   }
 });
 
+// Compose merge keys (<<) must be resolved; otherwise anchored settings stay a
+// literal "<<" entry and every assertion about them passes vacuously.
+async function composeServices(file) {
+  const document = parseDocument(await fs.readFile(path.join(__dirname, '..', file), 'utf8'), {merge: true, uniqueKeys: true});
+  assert.equal(document.errors.length, 0, file + ' must be valid YAML');
+  return document.toJS({maxAliasCount: 50}).services;
+}
+
+test('every Compose service drops privileges and bounds its logs', async () => {
+  for (const file of ['compose.yaml', 'compose.portainer.yaml']) {
+    for (const [name, service] of Object.entries(await composeServices(file))) {
+      assert.deepEqual(service.cap_drop, ['ALL'], `${file} ${name}`);
+      assert.deepEqual(service.security_opt, ['no-new-privileges:true'], `${file} ${name}`);
+      assert.deepEqual(service.logging?.options, {'max-size': '10m', 'max-file': '3'}, `${file} ${name}`);
+      assert.equal(service.restart, 'unless-stopped', `${file} ${name}`);
+    }
+  }
+});
+
+test('the database reports health only through its TCP listener and is never published', async () => {
+  for (const file of ['compose.yaml', 'compose.portainer.yaml']) {
+    const db = (await composeServices(file)).db;
+    assert.equal(db.user, '70:70', file);
+    assert.equal(db.ports, undefined, file + ': the database must not be published');
+    // The official entrypoint's first-start init server listens on the socket only.
+    assert.deepEqual(db.healthcheck.test, ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres'], file);
+    const {interval, timeout, start_period: startPeriod, retries} = db.healthcheck;
+    assert.deepEqual({interval, timeout, startPeriod, retries}, {interval: '5s', timeout: '3s', startPeriod: '1m', retries: 12}, file);
+  }
+});
+
+test('backup services wait for the database only and report health without flapping', async () => {
+  for (const file of ['compose.yaml', 'compose.portainer.yaml']) {
+    const services = await composeServices(file);
+    // An interrupted live restore keeps the app unhealthy; only backup can finish it.
+    assert.deepEqual(services.backup.depends_on, {db: {condition: 'service_healthy'}}, file);
+    assert.deepEqual(services.app.depends_on, {db: {condition: 'service_healthy'}}, file);
+    const {test: probe, interval, timeout, start_period: startPeriod, retries} = services.backup.healthcheck;
+    assert.deepEqual(probe, ['CMD', 'household', 'backup-health'], file);
+    assert.deepEqual({interval, timeout, startPeriod, retries}, {interval: '1m', timeout: '30s', startPeriod: '5m', retries: 3}, file);
+  }
+});
+
 test('Gosec keeps every package below the loader argument boundary without omitting source', async () => {
   const root = path.resolve(__dirname, '..');
   const workflow = parseDocument(await fs.readFile(path.join(root, '.github/workflows/quality.yml'), 'utf8')).toJS();

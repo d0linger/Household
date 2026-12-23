@@ -1,6 +1,8 @@
 # Household – Anleitung: docs/installation.md
 #   (umask 077; set -C; docker run --rm ghcr.io/d0linger/household:production init > .env)
 #   HOUSEHOLD_ORIGIN in .env eintragen, dann: docker compose up -d
+x-logging: &logging {options: {max-size: 10m, max-file: '3'}}
+
 x-household: &household
   image: ${HOUSEHOLD_IMAGE:-ghcr.io/d0linger/household:production}
   restart: unless-stopped
@@ -10,18 +12,22 @@ x-household: &household
   security_opt: [no-new-privileges:true]
   env_file: .env
   stop_grace_period: 20s
-  logging: {options: {max-size: 10m, max-file: '3'}}
+  logging: *logging
 
 services:
   db:
     image: postgres:18-alpine@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff
     user: '70:70'
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *logging
     environment:
       POSTGRES_DB: household
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Zuerst .env mit "household init" erzeugen}
     volumes: [postgres:/var/lib/postgresql]
-    healthcheck: {test: [CMD-SHELL, pg_isready -U postgres -d household], interval: 5s}
+    # Über TCP: Beim ersten Start lauscht der Einrichtungsserver nur auf dem Socket.
+    healthcheck: {test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, postgres], interval: 5s, timeout: 3s, start_period: 1m, retries: 12}
 
   app:
     <<: *household
@@ -40,7 +46,9 @@ services:
     environment: {HOUSEHOLD_DATABASE_USER: household_owner, HOUSEHOLD_DATABASE_PASSWORD: '${HOUSEHOLD_OWNER_PASSWORD}'}
     # Schreibzugriff auf uploads nur für die Wiederherstellung aus einer Sicherung.
     volumes: [uploads:/data/uploads, backups:/data/backups, backup_work:/work, backup_exchange:/data/backup-exchange]
-    healthcheck: {test: [CMD, household, backup-health], interval: 5m, timeout: 30s, start_period: 2m, retries: 1}
-    depends_on: {app: {condition: service_healthy}}
+    healthcheck: {test: [CMD, household, backup-health], interval: 1m, timeout: 30s, start_period: 5m, retries: 3}
+    # Nicht auf die App warten: Nur dieser Dienst schließt eine unterbrochene Wiederherstellung ab,
+    # während der die App die Datenbank nicht öffnen kann.
+    depends_on: {db: {condition: service_healthy}}
 
 volumes: {postgres: {}, uploads: {}, backups: {}, backup_work: {}, backup_exchange: {}}
