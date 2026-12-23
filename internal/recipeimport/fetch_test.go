@@ -29,6 +29,9 @@ func TestPublicRecipeAddressPolicy(t *testing.T) {
 		{"127.0.0.1", false}, {"10.1.2.3", false}, {"169.254.169.254", false},
 		{"100.64.0.1", false}, {"192.0.2.1", false}, {"2001:db8::1", false},
 		{"64:ff9b::a9fe:a9fe", false}, {"::ffff:127.0.0.1", false},
+		// Reserved IPv6 ranges that IsGlobalUnicast does not exclude.
+		{"::7f00:1", false}, {"2001:2::1", false}, {"2001:20::1", false}, {"3fff::1", false},
+		{"5f00::1", false}, {"fec0::1", false}, {"4000::1", false},
 	} {
 		ip := netip.MustParseAddr(tc.address)
 		if got := publicRecipeIP(ip); got != tc.allowed {
