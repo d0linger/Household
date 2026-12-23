@@ -10,7 +10,6 @@ x-household: &household
   tmpfs: ['/tmp:size=128m']
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  env_file: .env
   stop_grace_period: 20s
   logging: *logging
 
@@ -32,6 +31,7 @@ services:
   app:
     <<: *household
     command: start
+    env_file: .env
     volumes:
       - uploads:/data/uploads
       - backups:/data/backups:ro
@@ -43,7 +43,86 @@ services:
   backup:                                    # Sicherungsdienst: Zeitplan und Aufträge aus der App, auch für Wartungsbefehle
     <<: *household
     command: backup-loop
-    environment: {HOUSEHOLD_DATABASE_USER: household_owner, HOUSEHOLD_DATABASE_PASSWORD: '${HOUSEHOLD_OWNER_PASSWORD}'}
+    # Nur diese Einstellungen erreichen den Dienst, nicht die ganze .env. Namen ohne Wert
+    # übernimmt Compose aus .env und lässt sie weg, wenn sie dort fehlen; eine exportierte
+    # Shell-Variable gleichen Namens hat Vorrang. Weitere Einstellungen hier ergänzen.
+    environment:
+      HOUSEHOLD_DATABASE_USER: household_owner
+      HOUSEHOLD_DATABASE_PASSWORD: ${HOUSEHOLD_OWNER_PASSWORD:?Zuerst .env mit "household init" erzeugen}
+      HOUSEHOLD_OWNER_PASSWORD: ${HOUSEHOLD_OWNER_PASSWORD:?Zuerst .env mit "household init" erzeugen}
+      HOUSEHOLD_DATABASE_HOST:
+      HOUSEHOLD_DATABASE_NAME:
+      HOUSEHOLD_DB_MAX_CONNECTIONS:
+      HOUSEHOLD_ENV:
+      HOUSEHOLD_ORIGIN:
+      HOUSEHOLD_CSRF_SECRET:
+      HOUSEHOLD_CSRF_SECRET_FILE:
+      HOUSEHOLD_RATE_SECRET:
+      HOUSEHOLD_RATE_SECRET_FILE:
+      HOUSEHOLD_ENCRYPTION_KEY:
+      HOUSEHOLD_ENCRYPTION_KEY_FILE:
+      HOUSEHOLD_ENCRYPTION_KEYRING:
+      HOUSEHOLD_ENCRYPTION_KEYRING_FILE:
+      # Wiederherstellung und neues Admin-Passwort (recover)
+      POSTGRES_PASSWORD:
+      HOUSEHOLD_APP_PASSWORD:
+      HOUSEHOLD_APP_PASSWORD_FILE:
+      HOUSEHOLD_ADMIN_PASSWORD:
+      HOUSEHOLD_ADMIN_PASSWORD_FILE:
+      HOUSEHOLD_RESTORE_DATABASE_URL:
+      HOUSEHOLD_RESTORE_DATABASE_URL_FILE:
+      HOUSEHOLD_RESTORE_DATABASE_HOST:
+      # Lokale Sicherung
+      RESTIC_PASSWORD:
+      RESTIC_PASSWORD_FILE:
+      RESTIC_CACHE_DIR:
+      HOUSEHOLD_BACKUP_FORMAT:
+      HOUSEHOLD_BACKUP_WORK:
+      HOUSEHOLD_BACKUP_EXCHANGE:
+      # Externe Sicherung
+      HOUSEHOLD_S3_ENDPOINT:
+      HOUSEHOLD_S3_BUCKET:
+      HOUSEHOLD_S3_PREFIX:
+      HOUSEHOLD_S3_REGION:
+      HOUSEHOLD_S3_USE_SSL:
+      HOUSEHOLD_S3_ACCESS_KEY:
+      HOUSEHOLD_S3_ACCESS_KEY_FILE:
+      HOUSEHOLD_S3_SECRET_KEY:
+      HOUSEHOLD_S3_SECRET_KEY_FILE:
+      HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY:
+      HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY_FILE:
+      HOUSEHOLD_BACKUP_OFFSITE_PASSWORD:
+      HOUSEHOLD_BACKUP_OFFSITE_PASSWORD_FILE:
+      HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID:
+      HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID_FILE:
+      HOUSEHOLD_BACKUP_S3_SECRET_ACCESS_KEY:
+      HOUSEHOLD_BACKUP_S3_SECRET_ACCESS_KEY_FILE:
+      HOUSEHOLD_BACKUP_S3_REGION:
+      HOUSEHOLD_BACKUP_REST_USERNAME:
+      HOUSEHOLD_BACKUP_REST_USERNAME_FILE:
+      HOUSEHOLD_BACKUP_REST_PASSWORD:
+      HOUSEHOLD_BACKUP_REST_PASSWORD_FILE:
+      # Warnungen an Betreiber
+      HOUSEHOLD_ALERT_NAME:
+      HOUSEHOLD_ALERT_NTFY_URL:
+      HOUSEHOLD_ALERT_NTFY_URL_FILE:
+      HOUSEHOLD_ALERT_NTFY_TOKEN:
+      HOUSEHOLD_ALERT_NTFY_TOKEN_FILE:
+      HOUSEHOLD_ALERT_WEBHOOK_URL:
+      HOUSEHOLD_ALERT_WEBHOOK_URL_FILE:
+      HOUSEHOLD_ALERT_SMTP_ADDRESS:
+      HOUSEHOLD_ALERT_SMTP_USER:
+      HOUSEHOLD_ALERT_SMTP_PASSWORD:
+      HOUSEHOLD_ALERT_SMTP_PASSWORD_FILE:
+      HOUSEHOLD_ALERT_SMTP_FROM:
+      HOUSEHOLD_ALERT_SMTP_TO:
+      # Zeitzone, Zertifikate und Proxy für restic und Warnungen
+      TZ:
+      SSL_CERT_FILE:
+      SSL_CERT_DIR:
+      HTTPS_PROXY:
+      HTTP_PROXY:
+      NO_PROXY:
     # Schreibzugriff auf uploads nur für die Wiederherstellung aus einer Sicherung.
     volumes: [uploads:/data/uploads, backups:/data/backups, backup_work:/work, backup_exchange:/data/backup-exchange]
     healthcheck: {test: [CMD, household, backup-health], interval: 1m, timeout: 30s, start_period: 5m, retries: 3}

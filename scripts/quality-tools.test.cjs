@@ -64,6 +64,86 @@ test('backup services wait for the database only and report health without flapp
   }
 });
 
+async function goStrings(file, pattern) {
+  const block = (await fs.readFile(path.join(__dirname, '..', file), 'utf8')).match(pattern);
+  assert.ok(block, file + ' must still declare the list');
+  return [...block[1].matchAll(/"([A-Za-z0-9_]+)"/g)].map(match => match[1]);
+}
+
+// Process settings that would come from the operator's shell, not from .env.
+const HOST_ONLY = ['PATH', 'HOME', 'TMPDIR'];
+// Settings only the web process and its integrations read.
+const APP_ONLY = /^HOUSEHOLD_(?:DOCUMENT|METERS|WEB_PUSH|METRICS|OFF|OCR|UPDATE_CHECK|PASSWORD_BREACH_CHECK|TRUSTED_PROXIES|LISTEN|ADMIN_USERNAME|NAME|DATABASE_URL)(?:_|$)/;
+const COMPOSE_BACKUP_ENVIRONMENT = [
+  'HOUSEHOLD_DATABASE_USER', 'HOUSEHOLD_DATABASE_PASSWORD', 'HOUSEHOLD_OWNER_PASSWORD', 'HOUSEHOLD_DATABASE_HOST', 'HOUSEHOLD_DATABASE_NAME', 'HOUSEHOLD_DB_MAX_CONNECTIONS',
+  'HOUSEHOLD_ENV', 'HOUSEHOLD_ORIGIN', 'HOUSEHOLD_CSRF_SECRET', 'HOUSEHOLD_CSRF_SECRET_FILE', 'HOUSEHOLD_RATE_SECRET', 'HOUSEHOLD_RATE_SECRET_FILE',
+  'HOUSEHOLD_ENCRYPTION_KEY', 'HOUSEHOLD_ENCRYPTION_KEY_FILE', 'HOUSEHOLD_ENCRYPTION_KEYRING', 'HOUSEHOLD_ENCRYPTION_KEYRING_FILE',
+  'POSTGRES_PASSWORD', 'HOUSEHOLD_APP_PASSWORD', 'HOUSEHOLD_APP_PASSWORD_FILE', 'HOUSEHOLD_ADMIN_PASSWORD', 'HOUSEHOLD_ADMIN_PASSWORD_FILE',
+  'HOUSEHOLD_RESTORE_DATABASE_URL', 'HOUSEHOLD_RESTORE_DATABASE_URL_FILE', 'HOUSEHOLD_RESTORE_DATABASE_HOST',
+  'RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE', 'RESTIC_CACHE_DIR', 'HOUSEHOLD_BACKUP_FORMAT', 'HOUSEHOLD_BACKUP_WORK', 'HOUSEHOLD_BACKUP_EXCHANGE',
+  'HOUSEHOLD_S3_ENDPOINT', 'HOUSEHOLD_S3_BUCKET', 'HOUSEHOLD_S3_PREFIX', 'HOUSEHOLD_S3_REGION', 'HOUSEHOLD_S3_USE_SSL',
+  'HOUSEHOLD_S3_ACCESS_KEY', 'HOUSEHOLD_S3_ACCESS_KEY_FILE', 'HOUSEHOLD_S3_SECRET_KEY', 'HOUSEHOLD_S3_SECRET_KEY_FILE',
+  'HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY', 'HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY_FILE', 'HOUSEHOLD_BACKUP_OFFSITE_PASSWORD', 'HOUSEHOLD_BACKUP_OFFSITE_PASSWORD_FILE',
+  'HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID', 'HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID_FILE', 'HOUSEHOLD_BACKUP_S3_SECRET_ACCESS_KEY', 'HOUSEHOLD_BACKUP_S3_SECRET_ACCESS_KEY_FILE',
+  'HOUSEHOLD_BACKUP_S3_REGION', 'HOUSEHOLD_BACKUP_REST_USERNAME', 'HOUSEHOLD_BACKUP_REST_USERNAME_FILE', 'HOUSEHOLD_BACKUP_REST_PASSWORD', 'HOUSEHOLD_BACKUP_REST_PASSWORD_FILE',
+  'HOUSEHOLD_ALERT_NAME', 'HOUSEHOLD_ALERT_NTFY_URL', 'HOUSEHOLD_ALERT_NTFY_URL_FILE', 'HOUSEHOLD_ALERT_NTFY_TOKEN', 'HOUSEHOLD_ALERT_NTFY_TOKEN_FILE',
+  'HOUSEHOLD_ALERT_WEBHOOK_URL', 'HOUSEHOLD_ALERT_WEBHOOK_URL_FILE', 'HOUSEHOLD_ALERT_SMTP_ADDRESS', 'HOUSEHOLD_ALERT_SMTP_USER',
+  'HOUSEHOLD_ALERT_SMTP_PASSWORD', 'HOUSEHOLD_ALERT_SMTP_PASSWORD_FILE', 'HOUSEHOLD_ALERT_SMTP_FROM', 'HOUSEHOLD_ALERT_SMTP_TO',
+  'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY',
+];
+
+test('the Compose backup service receives only the settings it reads, unchanged from .env', async () => {
+  const {app, backup} = await composeServices('compose.yaml');
+  assert.equal(app.env_file, '.env');
+  assert.equal(backup.env_file, undefined, 'backup must not inherit the whole .env with integration and web settings');
+  const environment = backup.environment;
+  assert.ok(environment && !Array.isArray(environment), 'backup lists its settings as a mapping');
+  assert.deepEqual(Object.keys(environment).sort(), [...COMPOSE_BACKUP_ENVIRONMENT].sort());
+  const ownerPassword = /^\$\{HOUSEHOLD_OWNER_PASSWORD:\?[^}]+\}$/;
+  assert.equal(environment.HOUSEHOLD_DATABASE_USER, 'household_owner');
+  assert.match(environment.HOUSEHOLD_DATABASE_PASSWORD, ownerPassword);
+  assert.match(environment.HOUSEHOLD_OWNER_PASSWORD, ownerPassword);
+  for (const [name, value] of Object.entries(environment)) {
+    if (['HOUSEHOLD_DATABASE_USER', 'HOUSEHOLD_DATABASE_PASSWORD', 'HOUSEHOLD_OWNER_PASSWORD'].includes(name)) continue;
+    // A bare key passes the .env value or nothing; "${NAME:-}" would pass an empty
+    // value that hides image defaults and file secrets.
+    assert.equal(value, null, name + ' must pass through from .env');
+    assert.doesNotMatch(name, APP_ONLY, name + ' belongs to the app');
+  }
+  const read = [
+    ...await goStrings('internal/config/backup.go', /var BackupServiceVariables = \[\]string\{([\s\S]*?)\n\}/),
+    ...await goStrings('internal/alerts/alerts.go', /var Variables = \[\]string\{([\s\S]*?)\}/),
+    ...await goStrings('internal/maintenance/restic.go', /range \[\]string\{("PATH"[^}]*)\}/),
+  ];
+  assert.ok(read.length > 30, 'the Go setting lists were found');
+  // restic's password command and the AWS names are only stripped from the web
+  // process; Household never reads them, it builds the restic environment itself.
+  for (const name of read.filter(name => name !== 'RESTIC_PASSWORD_COMMAND' && !name.startsWith('AWS_') && !HOST_ONLY.includes(name))) {
+    assert.ok(Object.hasOwn(environment, name), name + ' is read by the backup service');
+  }
+  // Account recovery runs in the backup service.
+  for (const name of ['HOUSEHOLD_ADMIN_PASSWORD', 'HOUSEHOLD_ADMIN_PASSWORD_FILE']) assert.ok(Object.hasOwn(environment, name), name);
+  // An unresolved bare key removes an image default and an empty value blanks it, so
+  // the image ENV names stay unlisted. No host process setting leaks in either.
+  const imageDefaults = [...(await fs.readFile(path.join(__dirname, '..', 'Dockerfile'), 'utf8')).matchAll(/^ENV (.+)$/gm)]
+    .flatMap(match => match[1].trim().split(/\s+/).map(pair => pair.split('=')[0]));
+  for (const name of ['HOUSEHOLD_SECRETS_DIR', 'HOUSEHOLD_UPLOAD_DIR', 'RESTIC_REPOSITORY']) assert.ok(imageDefaults.includes(name), 'Dockerfile ENV parsed: ' + name);
+  for (const name of [...HOST_ONLY, ...imageDefaults, 'RESTIC_PASSWORD_COMMAND']) {
+    assert.ok(!Object.hasOwn(environment, name), name + ' must not be listed');
+  }
+});
+
+test('the Portainer backup service accepts the repository password from a file and keeps app settings out', async () => {
+  const {backup} = await composeServices('compose.portainer.yaml');
+  assert.equal(backup.env_file, undefined);
+  assert.equal(backup.environment.RESTIC_PASSWORD, '${RESTIC_PASSWORD:-}');
+  assert.equal(backup.environment.RESTIC_PASSWORD_FILE, '${RESTIC_PASSWORD_FILE:-}');
+  for (const name of ['HOUSEHOLD_ADMIN_PASSWORD', 'HOUSEHOLD_OWNER_PASSWORD', 'HOUSEHOLD_APP_PASSWORD', 'POSTGRES_PASSWORD']) {
+    assert.ok(Object.hasOwn(backup.environment, name), name);
+  }
+  for (const name of Object.keys(backup.environment)) assert.doesNotMatch(name, APP_ONLY, name + ' belongs to the app');
+});
+
 test('Gosec keeps every package below the loader argument boundary without omitting source', async () => {
   const root = path.resolve(__dirname, '..');
   const workflow = parseDocument(await fs.readFile(path.join(root, '.github/workflows/quality.yml'), 'utf8')).toJS();
