@@ -73,6 +73,7 @@ func TestFetcherPinnedTLSAndBoundedResponse(t *testing.T) {
 	}
 	var requests atomic.Int32
 	compressedBomb := gzipBytes(t, []byte(strings.Repeat("a", 10000)))
+	members := append(gzipBytes(t, []byte("<p>first member</p>")), gzipBytes(t, []byte("<p>second member</p>"))...)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Host != host || r.URL.Query().Get("secret") != "transient" {
@@ -93,6 +94,10 @@ func TestFetcherPinnedTLSAndBoundedResponse(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Content-Encoding", "gzip")
 			_, _ = w.Write(compressedBomb)
+		case "/gzip-members":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(members)
 		case "/wrong-mime":
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write([]byte("not a recipe"))
@@ -145,6 +150,9 @@ func TestFetcherPinnedTLSAndBoundedResponse(t *testing.T) {
 	}
 	if _, err := fetcher.Fetch(context.Background(), "https://"+host+"/gzip-bomb?secret=transient"); err == nil {
 		t.Fatal("accepted excessive compression ratio")
+	}
+	if _, err := fetcher.Fetch(context.Background(), "https://"+host+"/gzip-members?secret=transient"); err == nil {
+		t.Error("accepted data after the first gzip member")
 	}
 	if _, err := fetcher.Fetch(context.Background(), "https://"+host+"/wrong-mime?secret=transient"); err == nil {
 		t.Fatal("accepted unexpected content type")

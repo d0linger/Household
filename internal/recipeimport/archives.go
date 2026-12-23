@@ -46,8 +46,11 @@ func zipFiles(raw []byte, budget *archiveBudget, depth int, visit func(string, [
 		if entry.FileInfo().IsDir() {
 			continue
 		}
+		// An entry holds at most the whole archive, which also keeps the
+		// ratio product from overflowing.
 		if !entry.FileInfo().Mode().IsRegular() || entry.UncompressedSize64 > MaxExpandedBytes ||
-			entry.CompressedSize64 == 0 || entry.UncompressedSize64 > entry.CompressedSize64*20 {
+			entry.CompressedSize64 == 0 || entry.CompressedSize64 > uint64(len(raw)) ||
+			entry.UncompressedSize64 > entry.CompressedSize64*20 {
 			return errors.New("archiveintrag ist ungeeignet oder zu stark komprimiert")
 		}
 		stream, err := entry.Open()

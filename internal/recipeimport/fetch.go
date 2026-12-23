@@ -141,14 +141,19 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (FetchResult, error)
 	case "", "identity":
 		body = encoded
 	case "gzip":
-		reader, openErr := gzip.NewReader(bytes.NewReader(encoded))
+		compressed := bytes.NewReader(encoded)
+		reader, openErr := gzip.NewReader(compressed)
 		if openErr != nil {
 			return result, errors.New("URL-Kompression ist ungültig")
 		}
+		reader.Multistream(false) // one member, as for recipe archives
 		body, err = io.ReadAll(io.LimitReader(reader, MaxExpandedBytes+1))
 		closeErr := reader.Close()
 		if err != nil || closeErr != nil || len(body) > MaxExpandedBytes || len(body) > len(encoded)*20 {
 			return result, errors.New("URL-Antwort ist entpackt zu groß")
+		}
+		if compressed.Len() != 0 {
+			return result, errors.New("URL-Kompression ist ungültig")
 		}
 	default:
 		return result, errors.New("URL-Kompression wird nicht unterstützt")
