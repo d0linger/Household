@@ -126,6 +126,9 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 	}
 	var financeOperation string
 	var financeScope financialScope
+	// ledgerAppended marks a result that the finance ledger already projected
+	// and whose finance origin it already completed.
+	var ledgerAppended bool
 	switch m.ID + "/" + e.ID + "/" + action {
 	case "shopping/items/merge":
 		raw, err = s.mergeShoppingItems(ctx, tx, id, record, data)
@@ -184,21 +187,8 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 		if String(record["state"]) != "posted" {
 			return nil, Invalid{"nur gebuchte Einträge stornieren"}
 		}
-		newID := value.UUID()
-		financeOperation, financeScope, err = prepareLegacyFinanceMutation(withFinanceOrigin(ctx, "reversal",
-			[]FinanceResourceRef{{Kind: "entries", ID: rid}}), tx, id, "entries", newID, nil)
-		if err != nil {
-			return nil, err
-		}
-		_, err = tx.Exec(ctx, "INSERT INTO expenses.entries(id,household_id,occurred_on,payee,description,amount_minor,kind,reverses_entry_id,created_by) VALUES($1,$2,current_date,$3,$4,$5,'reversal',$6,$7)", newID, id.HouseholdID, record["payee"], "Storno: "+String(record["description"]), -Int(record["amount_minor"]), rid, id.UserID)
-		if err != nil {
-			return nil, err
-		}
-		_, err = tx.Exec(ctx, "INSERT INTO expenses.entry_lines(household_id,entry_id,category_id,amount_minor,note,position,created_by) SELECT household_id,$2,category_id,-amount_minor,note,position,$3 FROM expenses.entry_lines WHERE household_id=$1 AND entry_id=$4", id.HouseholdID, newID, id.UserID, rid)
-		if err != nil {
-			return nil, err
-		}
-		err = tx.QueryRow(ctx, "UPDATE expenses.entries t SET state='posted',posted_at=now() WHERE id=$1 RETURNING to_jsonb(t)", newID).Scan(&raw)
+		raw, err = financeLegacyReverse(ctx, tx, id, rid, in.Version)
+		ledgerAppended = true
 	case "recipes/recipes/shopping":
 		err = s.recipeToShopping(ctx, tx, id, record, data)
 		if err == nil {
@@ -266,7 +256,7 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 	if err != nil {
 		return nil, err
 	}
-	if result["id"] != nil {
+	if result["id"] != nil && !ledgerAppended {
 		if err = s.afterWrite(shoppingProducerBefore(ctx, m, e, record), tx, id, m, e, result, in.Generation); err != nil {
 			return nil, err
 		}
@@ -278,6 +268,8 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 		if err = completeFinanceOrigin(ctx, tx, id, financeScope, financeOperation); err != nil {
 			return nil, err
 		}
+	}
+	if financeOperation != "" || ledgerAppended {
 		if err = financeStoreLegacyProof(ctx, tx, id, key, financeProofOperation, e.ID, String(result["id"]), hash[:], in.Generation, Int(result["version"])); err != nil {
 			return nil, err
 		}

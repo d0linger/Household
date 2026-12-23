@@ -41,7 +41,7 @@ func financeEntryCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 		if err := decodeFinancePayload(c.Payload, &in); err != nil {
 			return nil, err
 		}
-		return financeReverseEntry(ctx, tx, id, scope, c.ID, in.OriginalEntryID, in.OriginalVersion, in.OccurredOn, in.Reason)
+		return financeReverseCommand(ctx, tx, id, scope, c.ID, in.OriginalEntryID, in.OriginalVersion, in.OccurredOn, in.Reason)
 	}
 	var in struct {
 		OriginalEntryID string            `json:"original_entry_id"`
@@ -211,14 +211,91 @@ func financeSaveRelation(ctx context.Context, tx pgx.Tx, id auth.Identity, entry
 	return err
 }
 
-func financeReverseEntry(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, newID, originalID string, version int64, on, reason string) (Record, error) {
-	if !finance.CivilDate(on) || !financeText(reason, 1, 200) {
-		return nil, Invalid{"Stornodatum und Grund erforderlich"}
+// financeRefundTotal summarises the refunds that still count against an entry.
+type financeRefundTotal struct {
+	Count    int64
+	Currency string // the shared original currency; empty when there is none or several
+	Refunded int64  // refunded original minor units, as a positive amount
+}
+
+// financeActiveRefunds reads the posted, unreversed refunds that still count
+// against entryID: refunds of the entry and of the predecessors it corrected,
+// plus replacements of those refunds. A correction keeps its original's
+// refunds, and a corrected refund lives on as its replacement, so neither may
+// drop out of a guard or a capacity check. Callers hold the entry's row lock.
+func financeActiveRefunds(ctx context.Context, tx pgx.Tx, household, entryID string) (financeRefundTotal, error) {
+	var total financeRefundTotal
+	var currencies int64
+	var refunded string
+	err := tx.QueryRow(ctx, `WITH RECURSIVE predecessors(id,depth) AS(
+ SELECT $2::uuid,0
+ UNION
+ SELECT r.original_entry_id,p.depth+1 FROM predecessors p JOIN expenses.entry_relations r
+  ON r.household_id=$1 AND r.entry_id=p.id AND r.relation='correction_of' WHERE p.depth<64),
+refunds(id,depth) AS(
+ SELECT r.entry_id,0 FROM expenses.entry_relations r
+  WHERE r.household_id=$1 AND r.relation='refund_of' AND r.original_entry_id IN(SELECT id FROM predecessors)
+ UNION
+ SELECT r.entry_id,f.depth+1 FROM refunds f JOIN expenses.entry_relations r
+  ON r.household_id=$1 AND r.original_entry_id=f.id AND r.relation='correction_of' WHERE f.depth<64)
+SELECT count(*),count(DISTINCT coalesce(m.original_currency,'EUR')),coalesce(min(coalesce(m.original_currency,'EUR')),''),
+ coalesce(sum(-coalesce(m.original_minor,e.amount_minor)),0)::text
+FROM expenses.entries e LEFT JOIN expenses.entry_finance m ON m.household_id=e.household_id AND m.entry_id=e.id
+WHERE e.household_id=$1 AND e.id IN(SELECT id FROM refunds) AND e.kind='refund' AND e.state='posted'
+ AND NOT EXISTS(SELECT 1 FROM expenses.entries reversal WHERE reversal.household_id=e.household_id
+  AND reversal.reverses_entry_id=e.id AND reversal.state='posted')`, household, entryID).
+		Scan(&total.Count, &currencies, &total.Currency, &refunded)
+	if err != nil {
+		return total, err
 	}
-	original, err := financeOriginalForAction(ctx, tx, id, scope, originalID, version)
+	if currencies != 1 {
+		total.Currency = ""
+	}
+	if total.Refunded, err = strconv.ParseInt(refunded, 10, 64); err != nil {
+		return total, err
+	}
+	return total, nil
+}
+
+// financeReverseCommand is the single path for a stand-alone reversal, from
+// the finance workspace and from the legacy entry action. It refuses while a
+// refund still counts against the entry, because that refund would stay
+// posted against a booking that no longer exists. The refund read runs after
+// financeOriginalForAction holds the entry's row lock, which every refund and
+// correction of the entry also takes.
+func financeReverseCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, newID, originalID string, version int64, on, reason string) (Record, error) {
+	original, err := financeReversalOriginal(ctx, tx, id, scope, originalID, version, on, reason)
 	if err != nil {
 		return nil, err
 	}
+	refunds, err := financeActiveRefunds(ctx, tx, id.HouseholdID, originalID)
+	if err != nil {
+		return nil, err
+	}
+	if refunds.Count > 0 {
+		return nil, Invalid{"Erstattungen zuerst stornieren"}
+	}
+	return financeAppendReversal(ctx, tx, id, scope, newID, originalID, original, version, on, reason)
+}
+
+// financeReverseEntry appends the reversal half of a correction. Unlike a
+// stand-alone reversal it keeps active refunds: the replacement takes them over.
+func financeReverseEntry(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, newID, originalID string, version int64, on, reason string) (Record, error) {
+	original, err := financeReversalOriginal(ctx, tx, id, scope, originalID, version, on, reason)
+	if err != nil {
+		return nil, err
+	}
+	return financeAppendReversal(ctx, tx, id, scope, newID, originalID, original, version, on, reason)
+}
+
+func financeReversalOriginal(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, originalID string, version int64, on, reason string) (Record, error) {
+	if !finance.CivilDate(on) || !financeText(reason, 1, 200) {
+		return nil, Invalid{"Stornodatum und Grund erforderlich"}
+	}
+	return financeOriginalForAction(ctx, tx, id, scope, originalID, version)
+}
+
+func financeAppendReversal(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, newID, originalID string, original Record, version int64, on, reason string) (Record, error) {
 	lines, err := financeEntryLines(ctx, tx, id.HouseholdID, originalID, true)
 	if err != nil {
 		return nil, err

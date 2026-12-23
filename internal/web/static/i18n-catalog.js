@@ -3503,6 +3503,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Erstattung mit ursprünglicher Ausgabe prüfen": "Review the refund with its original expense",
   "Erstattung prüfen": "Review refund",
   "Erstattung überschreitet den noch offenen Originalbetrag": "The refund exceeds the remaining original amount",
+  "Erstattungen zuerst stornieren": "Reverse the refunds first",
   "Erstattungsbetrag in der ursprünglichen Währung prüfen": "Check the refund amount in the original currency",
   "Erste 50 Zeilen · alle Zeilen werden übernommen": "First 50 rows · all rows will be imported",
   "Erste Ausgabe aufteilen": "Split first expense",
