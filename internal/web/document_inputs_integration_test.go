@@ -1,0 +1,270 @@
+//go:build integration
+
+package web
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"household/internal/documentinput"
+	"household/internal/store"
+	"household/internal/value"
+	"household/internal/worker"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// intakeIMAP is a minimal read-only IMAP4rev1 server for worker tests. It
+// answers LOGIN, EXAMINE, UID SEARCH UID <set> and UID FETCH for the given
+// messages, on as many sequential connections as the worker opens.
+type intakeIMAP struct {
+	validity uint32
+	messages map[uint32]string
+	address  string
+	roots    *x509.CertPool
+	mu       sync.Mutex
+	commands []string
+}
+
+func startIntakeIMAP(t *testing.T, validity uint32, messages map[uint32]string) *intakeIMAP {
+	t.Helper()
+	borrowed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	cert := borrowed.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(borrowed.Certificate())
+	borrowed.Close()
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &intakeIMAP{validity: validity, messages: messages, address: listener.Addr().String(), roots: roots}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			server.serve(conn)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+	return server
+}
+
+func (s *intakeIMAP) config() documentinput.Config {
+	return documentinput.Config{IMAPAddress: s.address, IMAPUser: "reader", IMAPPassword: "intake-test-password", IMAPMailbox: "Household", RootCAs: s.roots}
+}
+
+func (s *intakeIMAP) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.commands)
+}
+
+func (s *intakeIMAP) serve(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	uids := make([]uint32, 0, len(s.messages))
+	for uid := range s.messages {
+		uids = append(uids, uid)
+	}
+	slices.Sort(uids)
+	maxUID := uint32(0)
+	if len(uids) > 0 {
+		maxUID = uids[len(uids)-1]
+	}
+	writer := bufio.NewWriter(conn)
+	reply := func(format string, args ...any) bool {
+		_, _ = fmt.Fprintf(writer, format, args...)
+		return writer.Flush() == nil
+	}
+	if !reply("* OK intake test IMAP ready\r\n") {
+		return
+	}
+	reader := bufio.NewReader(conn)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		tag, command, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		s.mu.Lock()
+		s.commands = append(s.commands, command)
+		s.mu.Unlock()
+		switch {
+		case strings.HasPrefix(command, "LOGIN "):
+			reply("%s OK logged in\r\n", tag)
+		case strings.HasPrefix(command, "EXAMINE "):
+			reply("* %d EXISTS\r\n* OK [UIDVALIDITY %d] stable\r\n* OK [UIDNEXT %d] predicted\r\n%s OK [READ-ONLY] examined\r\n", len(uids), s.validity, maxUID+1, tag)
+		case strings.HasPrefix(command, "UID SEARCH UID "):
+			low, high, ok := intakeUIDRange(strings.TrimPrefix(command, "UID SEARCH UID "), maxUID)
+			if !ok {
+				reply("%s BAD invalid UID set\r\n", tag)
+				continue
+			}
+			found := []string{}
+			for _, uid := range uids {
+				if uid >= low && uid <= high {
+					found = append(found, strconv.FormatUint(uint64(uid), 10))
+				}
+			}
+			reply("* SEARCH %s\r\n%s OK searched\r\n", strings.Join(found, " "), tag)
+		case strings.HasPrefix(command, "UID FETCH "):
+			fields := strings.Fields(strings.TrimPrefix(command, "UID FETCH "))
+			uid, parseErr := strconv.ParseUint(fields[0], 10, 32)
+			body, exists := s.messages[uint32(uid)]
+			if parseErr != nil || !strings.Contains(command, "BODY.PEEK[]") {
+				reply("%s BAD unsupported fetch\r\n", tag)
+				continue
+			}
+			if exists {
+				sequence := slices.Index(uids, uint32(uid)) + 1
+				if !reply("* %d FETCH (UID %d BODY[] {%d}\r\n", sequence, uid, len(body)) {
+					return
+				}
+				if _, err = io.WriteString(writer, body); err != nil || !reply(")\r\n") {
+					return
+				}
+			}
+			reply("%s OK fetched\r\n", tag)
+		default:
+			reply("%s BAD read-only test server\r\n", tag)
+		}
+	}
+}
+
+// intakeUIDRange parses "a:b" or "a" where either side may be "*", the largest
+// UID in use; a range covers the same UIDs in either order (RFC 3501 9).
+func intakeUIDRange(set string, maxUID uint32) (uint32, uint32, bool) {
+	parse := func(part string) (uint32, bool) {
+		if part == "*" {
+			return maxUID, true
+		}
+		number, err := strconv.ParseUint(part, 10, 32)
+		return uint32(number), err == nil && number > 0
+	}
+	first, last, isRange := strings.Cut(set, ":")
+	low, okLow := parse(first)
+	high := low
+	okHigh := true
+	if isRange {
+		high, okHigh = parse(last)
+	}
+	if low > high {
+		low, high = high, low
+	}
+	return low, high, okLow && okHigh
+}
+
+// intakeMail builds a one-attachment MIME message; disposition carries the
+// filename parameter exactly as a sender would.
+func intakeMail(disposition string, attachment []byte) string {
+	return "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; " + disposition +
+		"\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(attachment) + "\r\n"
+}
+
+type intakeSource struct {
+	Status   string
+	Failures int
+	Cursor   documentinput.Cursor
+}
+
+func (f *integrationFixture) intakeSource(t *testing.T, adapter string) intakeSource {
+	t.Helper()
+	var source intakeSource
+	var raw []byte
+	if err := f.owner.QueryRow(f.ctx, `SELECT status_code,failures,cursor FROM documents.integration_sources WHERE adapter=$1`, adapter).Scan(&source.Status, &source.Failures, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &source.Cursor); err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// intakeTitles lists imported document titles with their attachment names.
+func (f *integrationFixture) intakeTitles(t *testing.T) []string {
+	t.Helper()
+	rows, err := f.owner.Query(f.ctx, `SELECT d.title||' | '||a.original_name FROM documents.documents d JOIN core.attachments a ON a.resource_id=d.id ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return titles
+}
+
+// intakeWorker enables Documents, approves the adapter and returns a worker
+// that polls it with inputs.
+func (f *integrationFixture) intakeWorker(t *testing.T, adapter string, inputs documentinput.Config) (*worker.Worker, func(version int64)) {
+	t.Helper()
+	state := f.app.Store.States()["documents"]
+	if state.State != "enabled" {
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "documents", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	generation := f.app.Store.States()["documents"].Generation
+	approve := func(version int64) {
+		t.Helper()
+		raw := json.RawMessage(`{"adapter":"` + adapter + `","enabled":true}`)
+		if _, err := f.app.Store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), store.DocumentCommand{Generation: generation, Action: "integration", Version: version, Data: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := f.app.Cfg
+	cfg.DocumentInputs = inputs
+	cfg.OCREnabled = false
+	w := &worker.Worker{Pool: f.pool, Cfg: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	t.Cleanup(func() { _ = w.Close() })
+	return w, approve
+}
+
+// A NUL byte in one attachment name (RFC 2231 percent-encoding) used to reach
+// a PostgreSQL text column, roll back the whole poll and keep the cursor, so
+// intake stalled on that message forever (A-N01). The name is cleaned instead.
+func TestDocumentInputsWorkerCleansHostileNamesAndAdvances(t *testing.T) {
+	f := newIntegrationFixture(t)
+	mail := startIntakeIMAP(t, 91, map[uint32]string{
+		3: intakeMail("filename*=utf-8''evil%00name.pdf", []byte("%PDF-1.4\nhostile name\n")),
+		4: intakeMail(`filename="..\\..\\receipt.pdf"`, []byte("%PDF-1.4\nsecond message\n")),
+	})
+	w, approve := f.intakeWorker(t, "imap", mail.config())
+	approve(0)
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("intake tick", err)
+	}
+	if got, want := f.intakeTitles(t), []string{"evilname.pdf | evilname.pdf", "receipt.pdf | receipt.pdf"}; !slices.Equal(got, want) {
+		t.Fatalf("imported %q, want %q", got, want)
+	}
+	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Failures != 0 || source.Cursor.UIDValidity != 91 || source.Cursor.LastUID != 4 {
+		t.Fatalf("source did not move past the hostile name: %+v", source)
+	}
+	for _, command := range mail.seen() {
+		if !strings.HasPrefix(command, "LOGIN ") && !strings.HasPrefix(command, "EXAMINE ") && !strings.HasPrefix(command, "UID SEARCH UID ") && !strings.HasSuffix(command, " (UID BODY.PEEK[])") {
+			t.Fatalf("intake sent a command beyond the read-only session: %q", command)
+		}
+	}
+}

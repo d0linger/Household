@@ -10,7 +10,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -142,10 +141,11 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			if reason == "" && (len(candidate.Key) == 0 || len(candidate.Key) > 300) {
 				reason = "document input identity exceeds limit"
 			}
-			// Checked before any receipt lookup or file write, so an invalid name
-			// is skipped instead of rolling back the whole batch.
-			if reason == "" && (!utf8.ValidString(candidate.Key) || !utf8.ValidString(candidate.Name)) {
-				reason = "document input name is not valid UTF-8"
+			// The identity is stored verbatim (import receipt, watch cursor), so text
+			// PostgreSQL rejects skips this item instead of rolling back the batch.
+			// Names are cleaned below and never reject an item.
+			if reason == "" && (!utf8.ValidString(candidate.Key) || strings.IndexByte(candidate.Key, 0) >= 0) {
+				reason = "document input identity is not valid text"
 			}
 			if reason != "" {
 				if w.Log != nil {
@@ -174,17 +174,7 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			}
 			written = append(written, key)
 			rid, aid := value.UUID(), value.UUID()
-			name := filepath.Base(strings.ReplaceAll(candidate.Name, "\\", "/"))
-			if !utf8.ValidString(name) {
-				return errors.New("invalid document input filename")
-			}
-			runes := []rune(name)
-			if len(runes) > 180 {
-				name = string(runes[:180])
-			}
-			if name == "" || name == "." {
-				name = "Neues Dokument"
-			}
+			name := documentinput.DisplayName(candidate.Name)
 			_, e = tx.Exec(ctx, `INSERT INTO documents.documents(id,household_id,title,created_by) VALUES($1,$2,$3,$4)`, rid, household, name, actor)
 			if e != nil {
 				return e

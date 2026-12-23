@@ -22,6 +22,22 @@ func TestMessageAttachmentsDecodeAndRejectOversizedOrCorruptMIME(t *testing.T) {
 	}
 }
 
+func TestMessageAttachmentsKeepRawNamesForDisplayNameCleaning(t *testing.T) {
+	t.Parallel()
+	// RFC 2231 percent-encoding lets any sender put NUL into a filename, and
+	// mime.ParseMediaType passes it through. The adapter reports the raw name;
+	// the worker stores only DisplayName's cleaned form.
+	original := []byte("%PDF-1.4\nnamed original\n")
+	message := "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*=utf-8''evil%00name.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(original)
+	attachments, err := messageAttachments([]byte(message))
+	if err != nil || len(attachments) != 1 || attachments[0].Name != "evil\x00name.pdf" || string(attachments[0].Bytes) != string(original) {
+		t.Fatalf("attachments=%q err=%v", attachments, err)
+	}
+	if got := DisplayName(attachments[0].Name); got != "evilname.pdf" {
+		t.Fatalf("cleaned name %q", got)
+	}
+}
+
 func TestInputConfigurationRequiresTLSAndExplicitScope(t *testing.T) {
 	for _, tc := range []struct {
 		name string
