@@ -408,22 +408,35 @@ func (s *Service) keepAlive(ctx context.Context, id string) func() {
 }
 
 func (s *Service) finish(ctx context.Context, id string, err error, snapshot string) {
+	switch recordErr := s.recordResult(ctx, id, err, snapshot); {
+	case errors.Is(recordErr, errResultDeferred):
+		// A live restore closed the pool and left its journal; recovery records it.
+		s.Log.Error("backup job result deferred to restore recovery", "job", id, "code", ResultCode(err))
+	case recordErr != nil:
+		s.Log.Error("backup job result could not be recorded", "job", id, "error", recordErr)
+	}
+}
+
+// errResultDeferred reports that the owner pool is closed, so a job result
+// cannot be recorded now.
+var errResultDeferred = errors.New("backup job result deferred to restore recovery")
+
+// recordResult stores the outcome of a backup job and returns why it could
+// not, so a caller that must not lose the outcome keeps its journal.
+func (s *Service) recordResult(ctx context.Context, id string, err error, snapshot string) error {
 	state, code := "complete", "ok"
 	if err != nil {
 		state, code = "failed", ResultCode(err)
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
 	pool := s.Pool()
 	if pool == nil {
-		// A live restore closed the pool and left its journal; recovery records it.
-		s.Log.Error("backup job result deferred to restore recovery", "job", id, "code", code)
-		return
+		return errResultDeferred
 	}
-	if _, updateErr := pool.Exec(finishCtx, "UPDATE core.backup_jobs SET state=$2,result_code=$3,result_snapshot=nullif($4,''),phase=NULL,finished_at=now(),heartbeat_at=now() WHERE id=$1",
-		id, state, code, snapshot); updateErr != nil {
-		s.Log.Error("backup job result could not be recorded", "job", id, "error", updateErr)
-	}
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err = pool.Exec(recordCtx, "UPDATE core.backup_jobs SET state=$2,result_code=$3,result_snapshot=nullif($4,''),phase=NULL,finished_at=now(),heartbeat_at=now() WHERE id=$1",
+		id, state, code, snapshot)
+	return err
 }
 
 // reportBackupPhase updates progress independently of the backup outcome.

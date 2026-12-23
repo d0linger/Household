@@ -49,8 +49,10 @@ type restoreJournal struct {
 	Moved     string    `json:"moved"`
 	Snapshot  string    `json:"snapshot"`
 	Target    string    `json:"target"`
-	Requester string    `json:"requester,omitempty"`
 	Started   time.Time `json:"started"`
+	// Cause is the result code of a failed switch, journaled before its undo,
+	// so a recovery that completes the undo records the same cause.
+	Cause string `json:"cause,omitempty"`
 }
 
 // drainIdlePolls is how many one-second polls without any app session prove
@@ -249,9 +251,6 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	journal := restoreJournal{Job: job.ID, Phase: "preparing", Live: liveName, Snapshot: job.Snapshot, Target: job.Target, Started: time.Now().UTC(),
 		Stage:    "household_restore_job_" + strings.ReplaceAll(job.ID, "-", "")[:12],
 		Previous: fmt.Sprintf("household_pre_restore_%d_%s", time.Now().Unix(), suffix)}
-	if job.RequestedBy != nil {
-		journal.Requester = *job.RequestedBy
-	}
 	if err = writeJournal(journal); err != nil {
 		return err
 	}
@@ -581,10 +580,17 @@ func (s *Service) swap(ctx context.Context, conn *pgx.Conn, j *restoreJournal) e
 }
 
 // undoSwap restores the original live database name and connections, marks
-// the job failed in it and removes the stage.
+// the job failed in it and removes the stage. The journal records the cause
+// first and stays until the failure is recorded: a restart repeats the undo
+// and records the same cause instead of leaving the restore switching.
 func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal, cause error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
+	if j.Cause == "" {
+		j.Cause = ResultCode(cause)
+		// Best effort: without it, a recovery records the undo as interrupted.
+		_ = writeJournal(j)
+	}
 	liveExists, err := exists(cleanupCtx, conn, j.Live)
 	if err == nil && !liveExists {
 		if previousExists, _ := exists(cleanupCtx, conn, j.Previous); previousExists {
@@ -594,15 +600,17 @@ func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal
 	if err == nil {
 		err = allowConnections(cleanupCtx, conn, j.Live, true)
 	}
+	if err == nil {
+		_ = dropDatabase(cleanupCtx, conn, j.Stage)
+		if err = s.reopen(cleanupCtx); err == nil {
+			err = s.recordResult(cleanupCtx, j.Job, cause, "")
+		}
+	}
 	if err != nil {
-		// Keep the journal: the next start completes the undo.
+		// Keep the journal: the next start or tick completes the undo.
 		return errors.Join(cause, err)
 	}
-	_ = dropDatabase(cleanupCtx, conn, j.Stage)
 	s.removeRestored(j)
-	if reopenErr := s.reopen(cleanupCtx); reopenErr == nil {
-		s.finish(cleanupCtx, j.Job, cause, "")
-	}
 	return cause
 }
 
@@ -880,7 +888,7 @@ func (s *Service) recoverRestoreLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	interrupted := &ToolError{Program: "restore", Code: "interrupted", err: errors.New("live restore interrupted")}
+	cause := journalCause(*j)
 	switch {
 	case liveExists && previousExists && !stageExists:
 		// Both renames happened: finish the uploads and the record.
@@ -897,10 +905,20 @@ func (s *Service) recoverRestoreLocked(ctx context.Context) error {
 	}
 	// undoSwap reports the restore's own cause once the undo succeeded (and
 	// records it on the job); recovery itself succeeded then.
-	if err = s.undoSwap(ctx, conn, *j, interrupted); err != interrupted { //nolint:errorlint // identity marks a completed undo
+	if err = s.undoSwap(ctx, conn, *j, cause); err != cause { //nolint:errorlint // identity marks a completed undo
 		return err
 	}
 	return nil
+}
+
+// journalCause is the failure a recovery records when it undoes the switch
+// of j: the cause an earlier undo journaled, otherwise an interruption.
+func journalCause(j restoreJournal) error {
+	code := "interrupted"
+	if j.Cause != "" && j.Cause != "ok" && len(j.Cause) <= 64 && strings.Trim(j.Cause, "abcdefghijklmnopqrstuvwxyz_") == "" {
+		code = j.Cause
+	}
+	return &ToolError{Program: "restore", Code: code, err: errors.New("live restore interrupted")}
 }
 
 // restoredManifest rereads the manifest of a restored snapshot directory.
@@ -1139,8 +1157,19 @@ func (s *Service) finishRollback(ctx context.Context, conn *pgx.Conn, j restoreJ
 		return err
 	}
 	if live && previous && !away {
-		if err = renameDatabase(ctx, conn, j.Live, j.Stage); err != nil {
+		// Keep new sessions out first, as the switch does: an app that
+		// reconnects would otherwise hold the restored database and fail
+		// every rename attempt. The database moved aside stays closed, like
+		// the previous database a restore keeps.
+		if err = allowConnections(ctx, conn, j.Live, false); err != nil {
 			return err
+		}
+		if err = renameDatabase(ctx, conn, j.Live, j.Stage); err != nil {
+			// Let the app back in; the journal stays and the next start
+			// retries the rollback.
+			reopenCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			return errors.Join(err, allowConnections(reopenCtx, conn, j.Live, true))
 		}
 		live, away = false, true
 	}
