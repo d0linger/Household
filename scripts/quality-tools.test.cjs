@@ -330,6 +330,19 @@ test('the recovery test replaces the fixture environment after --env-file, not a
   assert.match(text, /\$taskEnvironmentIndex=\$taskAutoArguments\.IndexOf\('--env-file'\)\+1\r?\n\s*if\(\$taskEnvironmentIndex -lt 1 -or \$taskAutoArguments\[\$taskEnvironmentIndex\] -ne \$taskEnvironment\)\{throw/);
 });
 
+test('static analysis covers the integration and testtools sources like the CI shards', async () => {
+  const root = path.resolve(__dirname, '..');
+  const quality = await fs.readFile(path.join(root, '.github/workflows/quality.yml'), 'utf8');
+  const verify = await fs.readFile(path.join(root, 'scripts/verify.ps1'), 'utf8');
+  // Without the tags, gosec and go vet skip cmd/test-fixture and the testtools helpers.
+  const commands = [
+    ...[...quality.matchAll(/^\s*(?:- run: )?(gosec [^\r\n]*|go vet [^\r\n]*|golangci-lint run [^\r\n]*)$/gm)].map(match => ['quality.yml', match[1]]),
+    ...[...verify.matchAll(/^\s*(go vet [^\r\n]*)$/gm)].map(match => ['verify.ps1', match[1]])
+  ];
+  assert.deepEqual(commands.map(([file, command]) => file + ' ' + command.split(' ')[0]).sort(), ['quality.yml gosec', 'quality.yml go', 'quality.yml golangci-lint', 'verify.ps1 go'].sort());
+  for (const [file, command] of commands) assert.match(command, /\s'?-(?:-build-)?tags=integration,testtools'?(?=\s)/, file + ': ' + command);
+});
+
 test('PowerShell scripts quote native arguments that contain a comma', async () => {
   const root = path.resolve(__dirname, '..');
   const files = execFileSync('git', ['ls-files', '-z', '--', '*.ps1'], {cwd: root, encoding: 'utf8', windowsHide: true}).split('\0').filter(Boolean);

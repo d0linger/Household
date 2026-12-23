@@ -6,7 +6,7 @@ try {
     $taskFormatting=gofmt -l cmd internal
     if($LASTEXITCODE -ne 0){throw 'Formatting failed'}
     if($taskFormatting){throw 'Source required formatting; review the formatting change and rerun'}
-    go vet ./...
+    go vet '-tags=integration,testtools' ./...
     if($LASTEXITCODE -ne 0){throw 'go vet failed'}
     New-Item -ItemType Directory -Force outputs/qa | Out-Null
     go test ./... -count=1 -shuffle=on '-coverprofile=outputs/qa/unit-coverage.out' -timeout=3m

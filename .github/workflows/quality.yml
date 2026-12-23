@@ -39,7 +39,7 @@ jobs:
           trap 'rm -f "$scan/s"; rmdir "$scan"' EXIT
           ln -s "$GITHUB_WORKSPACE" "$scan/s"
           cd "$scan/s"
-          gosec -concurrency=2 -fmt=sarif -out="$GITHUB_WORKSPACE/gosec.sarif" -stdout -verbose=json ./cmd/... ./internal/...
+          gosec -concurrency=2 -tags=integration,testtools -fmt=sarif -out="$GITHUB_WORKSPACE/gosec.sarif" -stdout -verbose=json ./cmd/... ./internal/...
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: gosec-report, path: gosec.sarif, retention-days: 14, if-no-files-found: error}
