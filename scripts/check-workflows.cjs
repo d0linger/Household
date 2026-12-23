@@ -128,6 +128,10 @@ function checkWorkflow(text, {release=false, roles=defaultProductionRoles()}={})
       }
       // An upload without a condition runs only after every earlier step passed, so its
       // files must exist; conditional diagnostics may choose warn or ignore explicitly.
+      // Release publication and coverage trust downloaded artifacts; a digest mismatch must stop the job.
+      if (typeof step.uses === 'string' && /^actions\/download-artifact@/i.test(step.uses) && step.with?.['digest-mismatch'] !== 'error') {
+        errors.push(`${name}: artifact downloads must set digest-mismatch: error`);
+      }
       if (typeof step.uses === 'string' && /^actions\/upload-artifact@/i.test(step.uses)) {
         const missing = step.with?.['if-no-files-found'];
         if (!['error', 'warn', 'ignore'].includes(missing) || (step.if === undefined && missing !== 'error')) {
@@ -158,5 +162,5 @@ if (require.main === module) {
   const version = /^go (\S+)$/m.exec(fs.readFileSync('go.mod', 'utf8'))?.[1];
   const dockerVersion = /^FROM golang:([^\s-]+)-[^\s]+@sha256:[a-f0-9]{64}/m.exec(fs.readFileSync('Dockerfile', 'utf8'))?.[1];
   if (!version || version !== dockerVersion) errors.push('Docker builder and go.mod must use the same pinned Go version');
-  if (errors.length) {console.error(errors.join('\n')); process.exitCode = 1;} else console.log('Workflow pins, read-only permissions, checkout isolation, timeouts, cancellation, loopback services, production database roles, required artifacts and Go toolchain alignment passed');
+  if (errors.length) {console.error(errors.join('\n')); process.exitCode = 1;} else console.log('Workflow pins, read-only permissions, checkout isolation, timeouts, cancellation, loopback services, production database roles, required and verified artifacts and Go toolchain alignment passed');
 }

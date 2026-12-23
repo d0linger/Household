@@ -567,6 +567,16 @@ test('workflow policy requires the files of unconditional artifact uploads', () 
   }
 });
 
+test('workflow policy rejects artifact downloads that accept a digest mismatch', () => {
+  const download = settings => {
+    const workflow = workflowFixture();
+    workflow.jobs.Checks.steps.push({uses: 'actions/download-artifact@' + 'd'.repeat(40), with: {name: 'candidate', path: 'outputs', ...settings}});
+    return checkWorkflow(JSON.stringify(workflow)).join('\n');
+  };
+  assert.equal(download({'digest-mismatch': 'error'}), '');
+  for (const settings of [{}, {'digest-mismatch': 'warn'}, {'digest-mismatch': 'ignore'}]) assert.match(download(settings), /digest-mismatch: error/, JSON.stringify(settings));
+});
+
 test('coverage weights statements and merges duplicate instrumentation', () => {
   const report = summarize('mode: atomic\na/x.go:1.1,2.2 3 0\na/x.go:1.1,2.2 3 2\nb/y.go:1.1,2.2 1 0\n');
   assert.equal(report.percent, 75);
