@@ -310,3 +310,34 @@ func TestDocumentInputsWorkerSkipsAnOversizedMessage(t *testing.T) {
 		t.Fatalf("second poll source %+v", source)
 	}
 }
+
+// A document_input job claimed by a worker that cannot poll its adapter (its
+// configuration changed after the job was scheduled) used to stay running
+// until its lease expired and was then retried up to max_attempts (G064).
+func TestDocumentInputsWorkerEndsAJobForAnUnavailableAdapter(t *testing.T) {
+	f := newIntegrationFixture(t)
+	w, approve := f.intakeWorker(t, "imap", documentinput.Config{})
+	approve(0)
+	// Enqueue the poll as a worker with IMAP configured would have.
+	var job string
+	if err := f.owner.QueryRow(f.ctx, `INSERT INTO core.jobs(household_id,module_id,module_generation,kind,payload,dedupe_key)
+ SELECT household_id,'documents',module_generation,'document_input',jsonb_build_object('source_id',id,'source_version',version),'document-input/'||id::text||'/'||version::text||'/unavailable'
+ FROM documents.integration_sources WHERE adapter='imap' RETURNING id`).Scan(&job); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("intake tick", err)
+	}
+	var state string
+	var leased, finished bool
+	var jobs int
+	if err := f.owner.QueryRow(f.ctx, `SELECT state,lease_token IS NOT NULL,finished_at IS NOT NULL,(SELECT count(*) FROM core.jobs WHERE kind='document_input') FROM core.jobs WHERE id=$1`, job).Scan(&state, &leased, &finished, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || leased || !finished || jobs != 1 {
+		t.Fatalf("job state=%s leased=%v finished=%v document_input jobs=%d", state, leased, finished, jobs)
+	}
+	if source := f.intakeSource(t, "imap"); source.Status == "input_failed" || source.Failures != 0 {
+		t.Fatalf("an unavailable adapter counted as an input failure: %+v", source)
+	}
+}

@@ -70,7 +70,11 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	var candidates []documentinput.Candidate
 	next := cursor
 	if !w.Cfg.DocumentInputs.Available(adapter) {
-		return nil
+		// This worker's configuration no longer offers the adapter (it changed
+		// after the poll was scheduled). End the job now: returning without a
+		// result kept it running until its lease ran out and then retried it.
+		// The scheduler enqueues only adapters that are available again.
+		return w.retireDocumentJob(ctx, job, lease, "adapter_unavailable")
 	}
 	switch adapter {
 	case "watch":
