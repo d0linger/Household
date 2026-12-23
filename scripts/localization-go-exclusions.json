@@ -603,6 +603,7 @@
   "error pattern\ninternal/maintenance/archive_storage.go\nbackup storage is not S3": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive_storage.go\nencrypted object exceeds archive limit": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive_storage.go\ninvalid encrypted backup reference": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
+  "error pattern\ninternal/maintenance/archive_storage.go\npending backup deletions changed during the retention decision": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive_storage.go\nunexpected encrypted backup size or type": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\narchive exceeds configured format limit": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nattachment changed while backing up": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
