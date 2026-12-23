@@ -153,6 +153,8 @@
   "Diese bisherige Erfassung bleibt lesbar. Dokument und unveränderte Dateiversion im Dokumentenarbeitsbereich prüfen.": "This previous capture remains readable. Review the document and unchanged file version in the documents workspace.",
   "Diese normalisierte Schreibweise ist bereits vorhanden. Bestehenden Katalogeintrag prüfen.": "This normalised spelling already exists. Review the existing catalog entry.",
   "Diese Änderung bitte im ursprünglichen Eintrag prüfen und neu erfassen.": "Please review this change in the original entry and enter it again.",
+  "Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.": "This change is already queued. Review it in settings after reconnecting.",
+  "Diese Änderung konnte nicht vorgemerkt werden. Verbindung wiederherstellen und erneut speichern. Deine Formulareingaben bleiben erhalten.": "This change could not be queued. Reconnect and save again. Your form entries are preserved.",
   "Diesen Vorgang bitte neu öffnen und erfassen.": "Please reopen this operation and enter it again.",
   "Dieser Bereich ist nicht mehr verfügbar.": "This area is no longer available.",
   "Dieser Editor erfasst ausdrücklich EUR. Haushaltswährung prüfen.": "This editor explicitly records EUR. Check the household currency.",

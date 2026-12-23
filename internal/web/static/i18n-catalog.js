@@ -2644,6 +2644,8 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Diese Abwesenheit ausdrücklich entfernen": "Explicitly remove this absence",
   "Diese Aktion ist im aktuell berechtigten Datensatz nicht erlaubt.": "This action is not allowed on the currently accessible record.",
   "Diese Änderung bitte im ursprünglichen Eintrag prüfen und neu erfassen.": "Please review this change in the original entry and enter it again.",
+  "Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.": "This change is already queued. Review it in settings after reconnecting.",
+  "Diese Änderung konnte nicht vorgemerkt werden. Verbindung wiederherstellen und erneut speichern. Deine Formulareingaben bleiben erhalten.": "This change could not be queued. Reconnect and save again. Your form entries are preserved.",
   "Diese Angaben als Vorlageninhalt verwenden": "Use these details as template content",
   "Diese Ansicht benötigt das lokal ausgelieferte JavaScript. Das vollständige Journal ist über den Vorratsbestand erreichbar.": "This view requires the locally provided JavaScript. The complete journal is accessible through pantry stock.",
   "Diese Ansicht ist nicht mehr aktuell.": "This view is no longer current.",

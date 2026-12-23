@@ -105,7 +105,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
   all('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
   all('[data-back]').forEach(button => button.addEventListener('click', () => history.length > 1 ? history.back() : location.assign('/')));
-  all('[data-time]').forEach(input => {if (input.value && input.value.includes('Z')) {const d = new Date(input.value); if (!isNaN(d)) {d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); input.value = d.toISOString().slice(0,16);}}});
+  const localTime = input => {if (input.value && input.value.includes('Z')) {const d = new Date(input.value); if (!isNaN(d)) {d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); input.value = d.toISOString().slice(0,16);}}};
+  all('[data-time]').forEach(localTime);
   const referenceButtons = new WeakMap();
   function referenceSubmissionBlocked(form) {
     // Disabled fields are omitted by FormData, including already chosen optional references.
@@ -202,7 +203,9 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
   });
   dbPromise.catch(() => {});
-  async function queueOp(mode, operation) {const db = await dbPromise; return new Promise((resolve,reject) => {const tx = db.transaction('queue',mode); const result = operation(tx.objectStore('queue')); tx.oncomplete = () => resolve(result?.result); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);});}
+  // A failed request reports its own error; the transaction error is only set once it aborts.
+  const queueFailure = (event, tx) => event?.target?.error || tx.error || new Error((_householdText_app_js('Lokaler Speicher nicht verfügbar')));
+  async function queueOp(mode, operation) {const db = await dbPromise; return new Promise((resolve,reject) => {const tx = db.transaction('queue',mode); const result = operation(tx.objectStore('queue')); tx.oncomplete = () => resolve(result?.result); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));});}
   async function clearQueue() {await queueOp('readwrite', store => store.clear());}
   function financialMutation(url) {
     try {const target=new URL(url,location.origin);return target.origin===location.origin&&(/^\/api\/v1\/(?:m\/expenses(?:\/|$)|expenses\/(?:editor|finance)(?:\/|$))/.test(target.pathname)||actionTargets(target.pathname).includes('expenses'));}catch{return false;}
@@ -214,12 +217,52 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if(module==='expenses'&&entity==='entries')return record?{url:'/m/expenses/editor?entry='+encodeURIComponent(record),label:(_householdText_app_js('Betroffene Buchung in neuem Tab prüfen'))}:{url:'/m/expenses/entries',label:(_householdText_app_js('Vorhandene Buchungen in neuem Tab prüfen'))};
     return {url:'/m/'+module+'/'+entity+(record?'/'+encodeURIComponent(record):''),label:module==='fuel'?(_householdText_app_js('Tankvorgang in neuem Tab prüfen')):(_householdText_app_js('Betroffenen Stammdatensatz in neuem Tab prüfen'))};
   }
+  // Every queued entry is one mutation under its own idempotency key. A page
+  // renders one key for all of its record forms, so a key that already holds a
+  // queued mutation is never sent again for different content: such a submit
+  // gets a fresh key before its request. An identical resubmit keeps its key,
+  // because the earlier request may have reached the server.
+  const queuedMutations = new Map();
+  const mutationFingerprint = (url, method, body) => JSON.stringify([url, method, body]);
+  function mutationKey(form, url, method, body) {
+    const input = form.elements.idempotency_key, fingerprint = mutationFingerprint(url, method, body);
+    let key = input?.value || '';
+    if (!key || queuedMutations.has(key) && queuedMutations.get(key) !== fingerprint) {
+      key = [...queuedMutations].find(([, queued]) => queued === fingerprint)?.[0] || crypto.randomUUID();
+      if (input) input.value = key;
+    }
+    return key;
+  }
   async function queueMutation(url, method, body, key) {
     if (financialMutation(url)) throw new Error((_householdText_app_js('Ausgaben werden nicht auf diesem Gerät vorgemerkt. Verbindung wiederherstellen und den unveränderten Vorgang erneut prüfen. Deine Formulareingaben bleiben erhalten.')));
     if (!user || localStorage.getItem('household-offline-owner') !== user) throw new Error((_householdText_app_js('Offline-Speicherung ist auf diesem Gerät nicht aktiviert.')));
-    const entries = await queueOp('readonly', store => store.getAll()); if (entries.length >= 100) throw new Error((_householdText_app_js('Maximal 100 wartende Änderungen. Zuerst synchronisieren.')));
-    await queueOp('readwrite', store => store.put({key,user,household,url,method,body,format:1,created:new Date().toISOString()}));
-    toast((_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
+    const fingerprint = mutationFingerprint(url, method, body), db = await dbPromise;
+    // One read-write transaction checks and adds atomically; add never replaces an entry.
+    const outcome = await new Promise((resolve, reject) => {
+      const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue');
+      let result = 'queued';
+      const existing = store.get(key);
+      existing.onsuccess = () => {
+        const entry = existing.result;
+        if (entry) {result = entry.user === user && entry.household === household && mutationFingerprint(entry.url, entry.method, entry.body) === fingerprint ? 'duplicate' : 'conflict'; return;}
+        const count = store.count();
+        count.onsuccess = () => {
+          if (count.result >= 100) {result = 'full'; return;}
+          store.add({key,user,household,url,method,body,format:1,created:new Date().toISOString()});
+        };
+      };
+      tx.oncomplete = () => resolve(result); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
+    });
+    if (outcome === 'full') throw new Error((_householdText_app_js('Maximal 100 wartende Änderungen. Zuerst synchronisieren.')));
+    if (outcome === 'conflict') throw new Error((_householdText_app_js('Diese Änderung konnte nicht vorgemerkt werden. Verbindung wiederherstellen und erneut speichern. Deine Formulareingaben bleiben erhalten.')));
+    queuedMutations.set(key, fingerprint);
+    toast(outcome === 'duplicate' ? (_householdText_app_js('Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')) : (_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
+    return outcome;
+  }
+  // A queued create starts the next draft from the rendered defaults, as a reload does online.
+  function resetQueuedCreate(form, url, method) {
+    if (method !== 'POST' || !/^\/api\/v1\/m\/[^/]+\/[^/]+$/.test(url)) return;
+    form.reset(); all('[data-time]', form).forEach(localTime);
   }
   async function request(url, method, body, key) {
     const response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body)});
@@ -239,12 +282,12 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if (referenceSubmissionBlocked(form)) { const notice = $('.reference-error:not([hidden])', form); if (notice) notice.focus(); return; }
     if (!form.reportValidity()) return;
     const button = $('button:not([type=button])',form); const errorBox = $('.form-error:not(.reference-error)',form); if (errorBox) errorBox.hidden = true;
-    const body = formBody(form);const key = form.elements.idempotency_key.value || crypto.randomUUID();const method = form.dataset.method || 'POST';
+    const body = formBody(form);const method = form.dataset.method || 'POST';const url = form.getAttribute('action');const key = mutationKey(form,url,method,body);
     form.dataset.submitting = 'true';
     if (button) button.disabled = true;
-    try {const result=await request(form.getAttribute('action'),method,body,key);if(result.url)location.assign(result.url);else location.reload();}
+    try {const result=await request(url,method,body,key);if(result.url)location.assign(result.url);else location.reload();}
     catch(error) {
-      if (!error.status && !navigator.onLine) {try {await queueMutation(form.getAttribute('action'),method,body,key);form.closest('dialog')?.close();}catch(queueError){toast(queueError.message);}}
+      if (!error.status && !navigator.onLine) {try {await queueMutation(url,method,body,key);form.closest('dialog')?.close();resetQueuedCreate(form,url,method);}catch(queueError){toast(queueError.message);}}
       else {if(errorBox){errorBox.textContent=error.message;errorBox.hidden=false;errorBox.focus();}else toast(error.message);if(error.status===409&&method==='PATCH')await reviewFormConflict(form,body);}
     } finally {delete form.dataset.submitting; if(button) button.disabled=false; if ($('[data-reference]', form)) syncReferenceButtons(form);}
   }));
