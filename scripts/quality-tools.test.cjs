@@ -345,6 +345,17 @@ test('PowerShell scripts quote native arguments that contain a comma', async () 
   assert.deepEqual(unquoted, []);
 });
 
+test('CodeRabbit path filters only name files that exist', async () => {
+  const root = path.resolve(__dirname, '..');
+  const config = parseDocument(await fs.readFile(path.join(root, '.coderabbit.yaml'), 'utf8')).toJS();
+  const filters = config.reviews.path_filters;
+  assert.ok(filters.length >= 3, 'the path filters were found');
+  const tracked = execFileSync('git', ['ls-files', '-z'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0').filter(Boolean);
+  const glob = pattern => new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replaceAll('\u0000', '.*') + '$');
+  // A filter for a removed file is a no-op that still has to be read and maintained.
+  assert.deepEqual(filters.filter(filter => !tracked.some(file => glob(filter.replace(/^!/, '')).test(file))), []);
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
