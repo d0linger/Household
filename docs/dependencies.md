@@ -20,7 +20,7 @@ GO-2026-7051 and GO-2026-7052 also affect `golang.org/x/net` before 0.64.0. The 
 | Surface | Change |
 | --- | --- |
 | Go toolchain | `go 1.27.5` in `go.mod`; the builder image is `golang:1.27.5-alpine3.24`, pinned to its registry digest. CI derives its Go version from `go.mod`, and `check-workflows` requires the builder to match. |
-| Go modules | `golang.org/x/net` 0.65.0, `golang.org/x/crypto` 0.62.0, `golang.org/x/text` 0.45.0 and `filippo.io/age` 1.4.0. `go mod tidy` raised `golang.org/x/sys` to 0.51.0 and `golang.org/x/term` to 0.49.0. |
+| Go modules | `golang.org/x/net` 0.65.0, `golang.org/x/crypto` 0.62.0, `golang.org/x/text` 0.45.0 and `filippo.io/age` 1.4.0. `go mod tidy` raised the indirect `golang.org/x/sys` to 0.51.0, and `go.sum` now records `golang.org/x/term` 0.49.0, which `golang.org/x/crypto` requires. |
 | age 1.4.0 | Household encrypts portable archives with age's scrypt recipient at work factor 17. Files written by 1.3.2 decrypt with 1.4.0, and files written by 1.4.0 decrypt with 1.3.2. Both versions write the same `age-encryption.org/v1` scrypt header. Existing archives stay readable, and an older image can still read new archives after a rollback. |
 | Node tooling | `playwright` 1.66.1 and `@axe-core/playwright` 4.14.1, both development-only. |
 | GitHub Actions | `actions/setup-node` 7.2.0, pinned to its commit SHA in every workflow. |
