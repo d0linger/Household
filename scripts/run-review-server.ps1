@@ -2,7 +2,8 @@ $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
 # The caller's values come back afterwards, also after Ctrl+C. A leaked review setting
 # would otherwise override .env for later commands in this session, including the
-# settings the Compose backup service takes from the shell.
+# settings the Compose backup service takes from the shell. A variable the caller did
+# not have is removed: restoring $null would leave it set to an empty value.
 $taskPrevious=@{}
 foreach($taskName in @('HOUSEHOLD_ENV','HOUSEHOLD_ORIGIN','HOUSEHOLD_LISTEN','HOUSEHOLD_CSRF_SECRET','HOUSEHOLD_ENCRYPTION_KEY','HOUSEHOLD_RATE_SECRET','HOUSEHOLD_ADMIN_USERNAME','HOUSEHOLD_ADMIN_PASSWORD','HOUSEHOLD_UPLOAD_DIR','HOUSEHOLD_DATABASE_URL')){$taskPrevious[$taskName]=[Environment]::GetEnvironmentVariable($taskName)}
 Push-Location $taskRoot
@@ -28,6 +29,6 @@ try {
     $env:HOUSEHOLD_DATABASE_URL="postgres://household_app:${taskApp}@localhost:55434/household_test?sslmode=disable"
     & ./bin/household.exe serve
 } finally {
-    foreach($taskName in $taskPrevious.Keys){[Environment]::SetEnvironmentVariable($taskName,$taskPrevious[$taskName])}
+    foreach($taskName in $taskPrevious.Keys){if($null -eq $taskPrevious[$taskName]){Remove-Item -LiteralPath "Env:$taskName" -ErrorAction Ignore}else{[Environment]::SetEnvironmentVariable($taskName,$taskPrevious[$taskName])}}
     Pop-Location
 }

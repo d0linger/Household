@@ -19,6 +19,6 @@ try {
     node scripts/check-coverage.cjs outputs/qa/integration-coverage.out 55 outputs/qa/integration-coverage.json
     if ($LASTEXITCODE -ne 0) {throw 'Coverage report failed'}
 } finally {
-    foreach($taskName in $taskPrevious.Keys){[Environment]::SetEnvironmentVariable($taskName,$taskPrevious[$taskName])}
+    foreach($taskName in $taskPrevious.Keys){if($null -eq $taskPrevious[$taskName]){Remove-Item -LiteralPath "Env:$taskName" -ErrorAction Ignore}else{[Environment]::SetEnvironmentVariable($taskName,$taskPrevious[$taskName])}}
     Pop-Location
 }

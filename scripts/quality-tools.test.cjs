@@ -244,7 +244,8 @@ test('local database runners read trimmed secrets and restore the caller session
     const saved = new Set([...snapshot[1].matchAll(/'([A-Z_]+)'/g)].map(match => match[1]));
     assert.ok(assigned.size >= 4, file + ' sets the runner variables');
     assert.deepEqual([...assigned].filter(name => !saved.has(name)), [], file + ' restores every variable it sets');
-    assert.match(text, /\}\s*finally\s*\{\s*foreach\(\$taskName in \$taskPrevious\.Keys\)\{\[Environment\]::SetEnvironmentVariable\(\$taskName,\$taskPrevious\[\$taskName\]\)\}\s*Pop-Location\s*\}\s*$/, file + ' restores in finally');
+    // Restoring $null through SetEnvironmentVariable leaves an empty variable; it must be removed.
+    assert.match(text, /\}\s*finally\s*\{\s*foreach\(\$taskName in \$taskPrevious\.Keys\)\{if\(\$null -eq \$taskPrevious\[\$taskName\]\)\{Remove-Item -LiteralPath "Env:\$taskName" -ErrorAction Ignore\}else\{\[Environment\]::SetEnvironmentVariable\(\$taskName,\$taskPrevious\[\$taskName\]\)\}\}\s*Pop-Location\s*\}\s*$/, file + ' restores in finally');
     assert.ok(text.indexOf('Push-Location $taskRoot') < text.indexOf('try {') && !/Set-Location/.test(text), file + ' returns to the caller directory');
   }
 });
