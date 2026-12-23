@@ -4,9 +4,11 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -424,3 +426,67 @@ func TestArchiveUploadDoesNotRefreshTheProbe(t *testing.T) {
 		t.Fatal("a trial restore of the imported point did not refresh the probe")
 	}
 }
+
+// While a backup holds the household barrier (FOR NO KEY UPDATE), foreign-key
+// checks stay free: a sign-in still creates its session and audit entries. An
+// explicit mutation answers 503 with Retry-After after a short bounded wait
+// instead of failing with 500 at the statement timeout, and the same request
+// with the same idempotency key succeeds once the barrier is gone.
+func TestMutationDuringHouseholdBarrierReturnsBusy(t *testing.T) {
+	f := newIntegrationFixture(t)
+	csrf := f.app.Auth.CSRF(f.token, "session")
+	signIns := func() int {
+		t.Helper()
+		var count int
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.audit_log WHERE actor_user_id=$1 AND action='login_success'", f.identity.UserID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := signIns()
+	barrier, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = barrier.Rollback(context.WithoutCancel(f.ctx)) }()
+	if _, err = barrier.Exec(f.ctx, "SELECT id FROM core.households FOR NO KEY UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+
+	signIn, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	token, identity, err := f.app.Auth.Login(signIn, "bootstrap", integrationPassword, "", "127.0.0.1", "Barrier sign-in")
+	cancel()
+	if err != nil || token == "" || identity.UserID != f.identity.UserID {
+		t.Fatalf("sign-in during the backup barrier: %v", err)
+	}
+	if after := signIns(); after != before+1 {
+		t.Fatalf("sign-in audit entries during the barrier: %d, want %d", after, before+1)
+	}
+
+	key := value.UUID()
+	body := `{"data":{"name":"Written after the backup barrier"},"generation":1}`
+	started := time.Now()
+	response, raw, err := f.request(http.MethodPost, "/api/v1/m/shopping/lists", f.token, csrf, "application/json", strings.NewReader(body), map[string]string{"Idempotency-Key": key})
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" || elapsed > 8*time.Second {
+		t.Fatalf("mutation behind the barrier: status=%d retry=%q after %s: %s", response.StatusCode, response.Header.Get("Retry-After"), elapsed, raw)
+	}
+	if err = json.Unmarshal(raw, &failure); err != nil || !strings.Contains(failure.Error, "Sicherung") {
+		t.Fatalf("busy response does not explain the backup: %s", raw)
+	}
+
+	if err = barrier.Rollback(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	response, raw, err = f.request(http.MethodPost, "/api/v1/m/shopping/lists", f.token, csrf, "application/json", strings.NewReader(body), map[string]string{"Idempotency-Key": key})
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("retry after the barrier: %v %v %s", response, err, raw)
+	}
+}
+

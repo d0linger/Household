@@ -415,7 +415,9 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 		return "", Identity{}, err
 	}
 	defer rollback(ctx, tx)
-	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR SHARE"); err != nil {
+	// Like a password sign-in: wait for exclusive household barriers, but not
+	// for a backup snapshot (see lockLoginAccount).
+	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR KEY SHARE"); err != nil {
 		return "", Identity{}, err
 	}
 	uid := id.UserID

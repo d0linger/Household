@@ -21,6 +21,7 @@ import (
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -28,6 +29,17 @@ var ErrNotFound = errors.New("nicht gefunden")
 var ErrConflict = errors.New("inzwischen geändert; bitte neu laden und prüfen")
 var ErrForbidden = errors.New("keine Berechtigung")
 var ErrBusy = errors.New("module werden gerade verwendet")
+
+// ErrMaintenanceBusy reports that a backup snapshot or another household-wide
+// maintenance step holds the household barrier longer than a mutation waits.
+// It matches ErrBusy, so callers that retry busy work treat it alike.
+var ErrMaintenanceBusy = fmt.Errorf("sicherung oder wartung läuft gerade; %w", ErrBusy)
+
+// barrierWait bounds how long an explicit mutation waits for the household
+// barrier. A backup holds it only while its snapshot starts; longer holders
+// (purge, security rotation) answer with a retryable busy response instead of
+// occupying a connection until the statement timeout.
+const barrierWait = "3s"
 
 // UploadQuotaUsedQuery sums every attachment the household still stores. Rows
 // leave core.attachments only when the file tombstone worker removes the file,
@@ -330,7 +342,7 @@ func (s *Store) BeginMutation(ctx context.Context, id auth.Identity, mid string,
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
+	if err = lockHouseholdShared(ctx, tx, id.HouseholdID); err != nil {
 		rollback(tx)
 		return nil, err
 	}
@@ -366,6 +378,29 @@ func (s *Store) BeginMutation(ctx context.Context, id auth.Identity, mid string,
 		}
 	}
 	return tx, nil
+}
+
+// lockHouseholdShared takes the household barrier for an explicit mutation
+// with a bounded wait. The timeout covers only the barrier statement; later
+// statements keep the session default.
+func lockHouseholdShared(ctx context.Context, tx pgx.Tx, household string) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+barrierWait+"'"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", household); err != nil {
+		if lockNotAvailable(err) {
+			return ErrMaintenanceBusy
+		}
+		return err
+	}
+	_, err := tx.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT")
+	return err
+}
+
+// lockNotAvailable reports PostgreSQL's lock_timeout (and NOWAIT) failure.
+func lockNotAvailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 func checkSession(ctx context.Context, tx pgx.Tx, id auth.Identity) error {

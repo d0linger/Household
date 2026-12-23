@@ -35,7 +35,7 @@ docker compose run --rm --no-deps backup backup --offsite  # local snapshot plus
 docker compose logs --tail=50 backup
 ```
 
-The database and ready attachment/preview metadata are captured behind the household exclusive write barrier. The helper includes a custom-format dump, schema/file-hash manifest and security-key bundle, then encrypts them with restic. This barrier can briefly delay writes; schedule large backups outside normal household use. restic only ever receives the variables of the repository a command uses, never the service's whole environment.
+The database and ready attachment/preview metadata are captured behind the household snapshot barrier. The helper includes a custom-format dump, schema/file-hash manifest and security-key bundle, then encrypts them with restic. The barrier keeps explicit changes out, but not sign-ins, sessions and audit entries. While it is held, a change in the app waits at most three seconds and then answers HTTP 503 with `Retry-After` ("backup or maintenance in progress; please try again in a few seconds"); the same request can simply be repeated. Schedule large backups outside normal household use. restic only ever receives the variables of the repository a command uses, never the service's whole environment.
 
 ### Schedule, retention and requests in the app
 

@@ -299,6 +299,7 @@
   "Household-JSON ist ungültig": "Household JSON is invalid",
   "IANA-Zeitzone ist nicht verfügbar": "The IANA time zone is unavailable",
   "Mealie-Einzelrezept wird nicht erkannt": "The individual Mealie recipe is not recognized",
+  "Module werden gerade verwendet; bitte in einigen Sekunden erneut versuchen": "Modules are currently in use; please try again in a few seconds",
   "Paprika-Archiv darf keine innere ZIP enthalten": "A Paprika archive must not contain a nested ZIP",
   "Paprika-Archiv enthält kein unterstütztes Rezept": "The Paprika archive contains no supported recipe",
   "Paprika-Archiv enthält zu viele Rezepte": "The Paprika archive contains too many recipes",
@@ -312,6 +313,7 @@
   "Rezept-Datenskript ist zu groß": "The recipe data script is too large",
   "Rezept-Tag ist ungültig": "The recipe tag is invalid",
   "Schema.org-Rezept %d: %w": "Schema.org recipe %d: %w",
+  "Sicherung oder Wartung läuft gerade; bitte in einigen Sekunden erneut versuchen": "A backup or maintenance task is running; please try again in a few seconds",
   "Tandoor-Archiv enthält kein unterstütztes Rezept": "The Tandoor archive contains no supported recipe",
   "Tandoor-Archiv enthält zu viele Rezepte": "The Tandoor archive contains too many recipes",
   "Tandoor-JSON %q: %w": "Tandoor JSON %q: %w",
@@ -422,6 +424,7 @@
   "öffentliche Verbindung nicht erreichbar": "The public connection is unreachable",
   "öffentlicher DNS-Eintrag ist nicht verfügbar": "The public DNS record is unavailable",
   "neues Passwort: mindestens 14 Zeichen, höchstens 72 Bytes, vom bisherigen verschieden": "New password: at least 14 characters, at most 72 bytes, different from the previous password",
+  "sicherung oder wartung läuft gerade; %w": "backup or maintenance in progress; %w",
   "zweiter Faktor ist bereits aktiv": "The second factor is already active",
   "zuerst einen zweiten Faktor einrichten": "Set up a second factor first"
 }

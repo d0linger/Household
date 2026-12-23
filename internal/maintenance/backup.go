@@ -483,7 +483,10 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 	if _, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=0"); err != nil {
 		return "", nil, err
 	}
-	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR UPDATE"); err != nil {
+	// The snapshot barrier keeps explicit mutations (FOR SHARE) and module
+	// changes out, but not foreign-key checks (FOR KEY SHARE): sign-ins,
+	// sessions and audit entries continue during the backup.
+	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR NO KEY UPDATE"); err != nil {
 		return "", nil, err
 	}
 	rows, err := tx.Query(ctx, attachmentInventoryQuery)
