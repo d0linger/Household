@@ -47,7 +47,7 @@ jobs:
           if($LASTEXITCODE -or $networks -contains 'household-tests_default'){throw 'Test network already owned or Docker unavailable'}
           New-Item -ItemType Directory -Path '.local' -Force | Out-Null
           [IO.File]::WriteAllText((Join-Path $PWD '.local/fuel-browser-ci-owned.json'),(@{ci=$env:FUEL_CI_RUN}|ConvertTo-Json))
-          sh scripts/initialize.sh --development
+          sh scripts/initialize.sh
           if($LASTEXITCODE){throw 'Fresh secret initialization failed'}
           [IO.File]::SetUnixFileMode((Join-Path $PWD '.local/secrets'),[IO.UnixFileMode]448)
           foreach($name in @('postgres_password','owner_password','app_password')){

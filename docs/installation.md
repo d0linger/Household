@@ -37,7 +37,7 @@ Alles andere in Abschnitt 3 der Datei bleibt unverändert.
 docker compose up -d
 ```
 
-Der erste Start richtet die Datenbank ein und kann einige Minuten dauern. `docker compose ps` zeigt `healthy`, sobald Household bereit ist.
+Der erste Start richtet die Datenbank ein und kann einige Minuten dauern. `docker compose ps` zeigt `healthy`, sobald Household bereit ist. Der Dienst `backup` startet dabei einige Male neu, bis die App die Datenbankrollen angelegt hat; das ist erwartet.
 
 ## 5. Anmelden
 
@@ -191,4 +191,5 @@ Bis November 2026 bestand die Installation aus mehreren Compose-Dateien mit Pass
 - Die Passwörter stehen in `.env` und damit in der Umgebung der Container. Der Dienst `backup` kennt auch das PostgreSQL-Admin-Passwort, weil er für `restore-check` eine vorübergehende Datenbank anlegt. Wer Docker auf dem Rechner bedienen darf, kann sie lesen. Gib Docker-Rechte deshalb nur Administratoren.
 - Nach der Einrichtung läuft die Oberfläche nur mit den Rechten des App-Datenbankkontos. Das PostgreSQL-Admin-Passwort und das Owner-Passwort werden nur beim Start verwendet und danach aus dem Prozess entfernt.
 - Die `.env` sollte nur für den Betreiber lesbar sein: `chmod 600 .env`.
+- Der Dienst `backup` bekommt nur die Einstellungen, die er braucht, nicht die ganze `.env`; die Liste steht in `compose.yaml` unter `backup` → `environment`. Braucht er eine weitere Einstellung, ergänze sie dort. Eine gleichnamige Variable, die in der Shell exportiert ist, hat dabei Vorrang vor `.env`: Führe `docker compose` deshalb in einer Shell ohne exportierte `HOUSEHOLD_…`-, `RESTIC_…`- oder Proxy-Variablen aus.
 - Unter **Einstellungen → Sicherheit** kannst du als Administrator verlangen, dass alle Administratoren (und auf Wunsch Bearbeiter) einen zweiten Faktor einrichten. Wer sich von einem neuen Browser oder Gerät anmeldet, bekommt eine Sicherheitsmitteilung.
