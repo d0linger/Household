@@ -292,7 +292,6 @@
   "CSV-Datei · UTF-8, höchstens 1 MiB und 500 Datenzeilen": "CSV file · UTF-8, maximum 1 MiB and 500 data rows",
   "CSV-Kopfzeile fehlt oder enthält doppelte Namen.": "The CSV header is missing or contains duplicate names.",
   "CSV-Profile konnten nicht begrenzt geladen werden.": "CSV profiles could not be loaded within the limit.",
-  "Content-Length": "Content-Length",
   "Darstellung derselben autorisierten Tabellenwerte": "Display of the same authorized table values",
   "Das Ergebnis einer früheren Übernahme bleibt unbekannt. Vor einer neuen Erfassung vorhandene Buchungen mit aktueller Berechtigung prüfen. Alte Eingaben werden nicht wiederhergestellt oder automatisch erneut gesendet.": "The result of an earlier application remains unknown. Check existing postings with current permissions before creating a new entry. Old inputs are not restored or automatically resent.",
   "Das Finanzmodul wurde gewechselt. Alte Eingaben werden nicht erneut verwendet.": "The finance module changed. Old inputs will not be reused.",
