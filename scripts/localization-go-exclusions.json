@@ -626,5 +626,7 @@
   "error pattern\ninternal/maintenance/archive_storage.go\nthe mounted offsite path is the local backup directory": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/backup.go\n%s could not start (%v); inspect the backup service image": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nnot a regular file": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
-  "error pattern\ninternal/maintenance/archive_storage.go\nanother offsite path needs the existing backup file, and this target's password does not open it": "Internal backup-worker diagnostic. The UI uses the localized stable result code archive_shared."
+  "error pattern\ninternal/maintenance/archive_storage.go\nanother offsite path needs the existing backup file, and this target's password does not open it": "Internal backup-worker diagnostic. The UI uses the localized stable result code archive_shared.",
+  "error pattern\ninternal/store/household_timezone.go\nread household time zone: %w": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; the page shows the generic failure.",
+  "error pattern\ninternal/store/household_timezone.go\nhousehold time zone %q is not an IANA zone": "Internal/operator diagnostic for a misconfigured household zone; pages fail closed with the generic failure instead of a device-zone fallback."
 }

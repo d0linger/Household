@@ -54,6 +54,8 @@ Backup work runs in the separate owner `backup` service (`internal/maintenance`)
 
 Reminder scheduling uses the household timezone. Recurring chores advance calendar days in their configured timezone, preserving local wall-clock intent across DST. Notification keys prevent duplicate delivery. Low-stock notifications are issued once per low-stock episode, with a new episode after stock recovers and falls again.
 
+Generic record forms show and read date-time fields (meter readings, chore occurrences) as wall-clock time in the household timezone, whatever zone the device uses. The page carries the stored instant and the zone, and a device in another zone sees which zone the field uses. An untouched field resubmits the stored instant unchanged. An edited time follows the household rule: a repeated hour takes the earlier instant, a skipped hour moves forward by the gap. If the zone cannot be resolved, the page fails closed rather than falling back to the device zone.
+
 ## Frontend and offline
 
 Server-rendered `html/template` pages work with locally embedded CSS/JS/SVG/PNG. JavaScript adds dialogs, PATCH/actions, timers, capture/ingredient previews, install/update affordances and offline review. Desktop uses a sidebar. Mobile shows all enabled modules up to five; with more, it shows four plus a More dialog. Settings remains reachable with no enabled modules.

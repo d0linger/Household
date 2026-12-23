@@ -176,6 +176,10 @@ func (s *Server) modulePage(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+		if p.Timezone, err = s.entityTimezone(r, e); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	s.render(w, r, p)
 }
@@ -204,6 +208,10 @@ func (s *Server) detailPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p.References, err = s.references(r, e, p.Record)
 	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if p.Timezone, err = s.entityTimezone(r, e); err != nil {
 		s.fail(w, r, err)
 		return
 	}

@@ -59,3 +59,16 @@ test('spoon units use the reviewed English abbreviations in every unit display',
     assert.deepEqual([choice('tsp'),choice('tbsp')],expected,'app.js '+lang);
   }
 });
+test('generic date-time fields show and read household wall-clock time with the household fold and gap rule',()=>{
+  const {civilValue,civilInstant}=actualFunction(runtime('de-AT'),'app.js','  const civilParts = ','\n  const localTime = ','({civilValue,civilInstant})');
+  const vienna='Europe/Vienna';
+  for(const [instant,wall] of [['2026-01-15T07:08:09Z','2026-01-15T08:08'],['2026-01-15T07:08:09+00:00','2026-01-15T08:08'],['2026-01-15T12:38:09.123456+05:30','2026-01-15T08:08'],['2026-01-14T23:00:00+00:00','2026-01-15T00:00'],['2026-07-01T10:00:00Z','2026-07-01T12:00']])assert.equal(civilValue(instant,vienna),wall,instant);
+  assert.equal(civilValue('2026-01-15T07:08:09Z','America/New_York'),'2026-01-15T02:08');
+  for(const invalid of ['','not a time','2026-01-15T07:08:09','2026-01-15 07:08:09+00:00'])assert.equal(civilValue(invalid,vienna),'',invalid);
+  assert.throws(()=>civilValue('2026-01-15T07:08:09Z',''),error=>error?.name==='RangeError','A missing household zone never falls back to the device zone');
+  for(const [wall,instant] of [['2026-01-15T08:08','2026-01-15T07:08:00.000Z'],['2026-01-15T00:00','2026-01-14T23:00:00.000Z'],['2026-07-01T12:00','2026-07-01T10:00:00.000Z'],['2026-10-25T02:30','2026-10-25T00:30:00.000Z'],['2026-03-29T02:30','2026-03-29T01:30:00.000Z']])assert.equal(civilInstant(wall,vienna),instant,wall);
+  assert.equal(civilInstant('2026-01-15T02:08','America/New_York'),'2026-01-15T07:08:00.000Z');
+  assert.equal(civilInstant('0050-06-01T12:00','UTC'),'0050-06-01T12:00:00.000Z','Two-digit years are not shifted into the 1900s');
+  assert.equal(civilInstant('2026-01-15 08:08',vienna),'');
+  for(const wall of ['2026-01-15T08:08','2026-10-25T01:59','2026-10-25T03:00'])assert.equal(civilValue(civilInstant(wall,vienna),vienna),wall,'round trip '+wall);
+});

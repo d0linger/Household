@@ -105,8 +105,32 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
   all('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
   all('[data-back]').forEach(button => button.addEventListener('click', () => history.length > 1 ? history.back() : location.assign('/')));
-  const localTime = input => {if (input.value && input.value.includes('Z')) {const d = new Date(input.value); if (!isNaN(d)) {d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); input.value = d.toISOString().slice(0,16);}}};
-  all('[data-time]').forEach(localTime);
+  // Date-time fields carry the server instant (data-time) and the household zone (data-timezone). The control
+  // shows and reads household wall-clock time to the minute, whatever zone the device uses.
+  const civilParts = zone => {if (!zone) throw new RangeError(); return new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});};
+  const civilUTC = (year, month, day, hour, minute, second) => {const date = new Date(Date.UTC(2000, 0, 1, hour, minute, second)); date.setUTCFullYear(year, month - 1, day); return date.getTime();};
+  const civilWall = (instant, format) => {const part = {}; for (const {type, value} of format.formatToParts(new Date(instant))) part[type] = Number(value); return civilUTC(part.year, part.month, part.day, part.hour, part.minute, part.second);};
+  function civilValue(value, zone) {
+    const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? Date.parse(value) : NaN;
+    return Number.isFinite(instant) ? new Date(civilWall(instant, civilParts(zone))).toISOString().slice(0, 16) : '';
+  }
+  function civilInstant(wall, zone) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(wall);
+    if (!match) return '';
+    const [year, month, day, hour, minute, second] = match.slice(1).map(part => Number(part || 0)), target = civilUTC(year, month, day, hour, minute, second), format = civilParts(zone), offsets = new Set();
+    for (let hours = -24; hours <= 24; hours += 6) {const probe = target + hours * 3600000; offsets.add(civilWall(probe, format) - probe);}
+    const candidates = [...offsets].map(offset => target - offset).sort((a, b) => a - b);
+    // Household rule as in civiltime.Resolve: a repeated hour takes the earlier instant, a skipped hour moves forward by the gap.
+    return new Date(candidates.find(candidate => civilWall(candidate, format) === target) ?? candidates.at(-1)).toISOString();
+  }
+  const localTime = input => {let shown = ''; try {shown = civilValue(input.dataset.time || '', input.dataset.timezone);} catch {} input.value = shown; input.dataset.shown = shown;};
+  // An untouched field resubmits the server instant verbatim, so a note-only save keeps seconds and the fold.
+  const timeValue = input => {if (input.dataset.time && input.value === input.dataset.shown) return input.dataset.time; try {return civilInstant(input.value, input.dataset.timezone);} catch {return '';}};
+  const deviceZone = (() => {try {return Intl.DateTimeFormat().resolvedOptions().timeZone;} catch {return '';}})();
+  all('[data-time]').forEach(input => {
+    localTime(input); input.addEventListener('input', () => input.setCustomValidity(''));
+    if (input.dataset.timezone && input.dataset.timezone !== deviceZone) {const note = document.createElement('small'); note.textContent = (_householdText_app_js('Haushaltszeitzone: %s', input.dataset.timezone)); input.after(note);}
+  });
   const referenceButtons = new WeakMap();
   function referenceSubmissionBlocked(form) {
     // Disabled fields are omitted by FormData, including already chosen optional references.
@@ -259,6 +283,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     toast(outcome === 'duplicate' ? (_householdText_app_js('Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')) : (_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
     return outcome;
   }
+  const savedKey = 'household-saved';
+  const rememberSaved = () => {try {sessionStorage.setItem(savedKey, JSON.stringify({user, path: location.pathname, until: Date.now() + 10000}));} catch {}};
   // A queued create starts the next draft from the rendered defaults, as a reload does online.
   function resetQueuedCreate(form, url, method) {
     if (method !== 'POST' || !/^\/api\/v1\/m\/[^/]+\/[^/]+$/.test(url)) return;
@@ -272,7 +298,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   }
   function formBody(form) {const fields = new FormData(form); const data = {};
     const targets=actionTargets(form.getAttribute('action')),targetGenerations={};
-    const overrides={};for (const [name,val] of fields) {if (['csrf','version','generation','idempotency_key'].includes(name)) continue;if(name.startsWith('target_generation_')){const mid=name.slice(18);if(targets.includes(mid))targetGenerations[mid]=Number(val);continue;}if(/^unit_[0-9a-f-]{36}$/.test(name)){overrides[name.slice(5)]=val;continue;}const input = form.elements.namedItem(name);data[name] = input instanceof HTMLInputElement && input.hasAttribute('data-time') && val ? new Date(val).toISOString() : val;}
+    const overrides={};for (const [name,val] of fields) {if (['csrf','version','generation','idempotency_key'].includes(name)) continue;if(name.startsWith('target_generation_')){const mid=name.slice(18);if(targets.includes(mid))targetGenerations[mid]=Number(val);continue;}if(/^unit_[0-9a-f-]{36}$/.test(name)){overrides[name.slice(5)]=val;continue;}const input = form.elements.namedItem(name);data[name] = input instanceof HTMLInputElement && input.hasAttribute('data-time') && val ? timeValue(input) : val;}
     for(const name of ['ingredient_ids','tag_ids'])if(form.querySelector(`[name="${name}"]`))data[name]=fields.getAll(name);if(Object.keys(overrides).length)data.unit_overrides=overrides;
     return {data,version:Number(fields.get('version') || 0),generation:Number(fields.get('generation') || 0),...(targets.length?{target_generations:targetGenerations}:{})};
   }
@@ -280,12 +306,13 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   all('[data-record-form]').forEach(form => form.addEventListener('submit', async event => {
     event.preventDefault();
     if (referenceSubmissionBlocked(form)) { const notice = $('.reference-error:not([hidden])', form); if (notice) notice.focus(); return; }
+    all('[data-time]', form).forEach(input => input.setCustomValidity(input.value && !timeValue(input) ? (_householdText_app_js('Zeitpunkt lässt sich in der Haushaltszeitzone nicht bestimmen.')) : ''));
     if (!form.reportValidity()) return;
     const button = $('button:not([type=button])',form); const errorBox = $('.form-error:not(.reference-error)',form); if (errorBox) errorBox.hidden = true;
     const body = formBody(form);const method = form.dataset.method || 'POST';const url = form.getAttribute('action');const key = mutationKey(form,url,method,body);
     form.dataset.submitting = 'true';
     if (button) button.disabled = true;
-    try {const result=await request(url,method,body,key);if(result.url)location.assign(result.url);else location.reload();}
+    try {const result=await request(url,method,body,key);if(result.url)location.assign(result.url);else {if(method==='PATCH')rememberSaved();location.reload();}}
     catch(error) {
       if (!error.status && !navigator.onLine) {try {await queueMutation(url,method,body,key);form.closest('dialog')?.close();resetQueuedCreate(form,url,method);}catch(queueError){toast(queueError.message);}}
       else {if(errorBox){errorBox.textContent=error.message;errorBox.hidden=false;errorBox.focus();}else toast(error.message);if(error.status===409&&method==='PATCH')await reviewFormConflict(form,body);}
@@ -302,6 +329,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     try{await request(button.dataset.delete,'DELETE',{data:{},version:Number(button.dataset.version),generation:Number(button.dataset.generation)},crypto.randomUUID());location.assign(button.dataset.return);}
     catch(error){toast(error.message);$('#confirm-dialog').close();}finally{event.currentTarget.disabled=false;}
   });
+  // One-shot confirmation for an edit that reloads the record page; it stores no record content.
+  try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');sessionStorage.removeItem(savedKey);if(saved&&saved.user===user&&saved.path===location.pathname&&saved.until>Date.now())toast((_householdText_app_js('Änderungen gespeichert.')));}catch{}
   try{const saved=JSON.parse(sessionStorage.getItem('household-undo')||'null');sessionStorage.removeItem('household-undo');if(saved&&saved.user===user&&saved.until>Date.now()&&/^\/api\/v1\/m\/shopping\/items\/[0-9a-f-]{36}\/actions\/check$/.test(saved.url)){toast((_householdText_app_js('Artikel aktualisiert.')));const undo=document.createElement('button');undo.textContent=(_householdText_app_js('Rückgängig'));undo.addEventListener('click',async()=>{undo.disabled=true;try{await request(saved.url,'POST',saved.body,crypto.randomUUID());rememberShoppingFocus(saved.url);location.reload();}catch(error){toast(error.message);}});$('#toast').append(undo);setTimeout(()=>undo.remove(),saved.until-Date.now());}}catch{}
   const preferences = $('#preferences');
   const appearance = window.HouseholdTheme;
