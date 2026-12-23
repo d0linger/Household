@@ -235,6 +235,18 @@ test('local database runners read trimmed secrets and restore the caller session
   }
 });
 
+test('the secret initializers keep SYSTEM access and create files the caller owns', async () => {
+  const ps = await fs.readFile(path.join(__dirname, 'initialize.ps1'), 'utf8');
+  const sh = await fs.readFile(path.join(__dirname, 'initialize.sh'), 'utf8');
+  assert.match(sh, /docker run [^\n]*--user "\$\(id -u\):\$\(id -g\)"/);
+  // Outside Windows the image user must not own the secret files, as in initialize.sh.
+  assert.match(ps, /if \(\$env:OS -ne 'Windows_NT'\) \{\$taskUser = @\('--user', "\$\(id -u\):\$\(id -g\)"\)\}/);
+  assert.match(ps, /& docker run [^\n]*@taskUser /);
+  // Dropping inherited entries keeps SYSTEM, as test-recovery.ps1 does.
+  assert.doesNotMatch(ps, /SetAccessRuleProtection/);
+  assert.match(ps, /& icacls \$taskSecrets \/inheritance:r \/grant:r "\$\{taskIdentity\}:\(OI\)\(CI\)F" 'SYSTEM:\(OI\)\(CI\)F' \/Q \| Out-Null\r?\n\s*if \(\$LASTEXITCODE\) \{throw/);
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
