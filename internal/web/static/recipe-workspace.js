@@ -28,11 +28,11 @@ const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = g
  }
  function differences(old,current){
   const changes=[];
-  for(const key of recipeFields)if(text(old.recipe[key])!==text(current.recipe[key]))changes.push(labels[key]+': '+(text(old.recipe[key])||'leer')+' → '+(text(current.recipe[key])||'leer'));
+  for(const key of recipeFields)if(text(old.recipe[key])!==text(current.recipe[key]))changes.push(labels[key]+': '+(text(old.recipe[key])||_householdText_recipe_workspace_js("leer"))+' → '+(text(current.recipe[key])||_householdText_recipe_workspace_js("leer")));
   for(const name of ['ingredients','steps']){
    const previous=new Map(old[name].map(row=>[row.id,row])),now=new Map(current[name].map(row=>[row.id,row]));
    const title=row=>name==='ingredients'?text(row.name):_householdText_recipe_workspace_js("Schritt ")+row.position;
-   for(const row of current[name]){const before=previous.get(row.id);if(!before){changes.push(_householdText_recipe_workspace_js("Ergänzt: ")+title(row));continue;}for(const key of [...(name==='ingredients'?ingredientFields:stepFields),'position'])if(text(before[key])!==text(row[key]))changes.push(key==='catalog_id'?title(row)+_householdText_recipe_workspace_js(" · Katalogzuordnung: ")+(text(before.catalog_label)||_householdText_recipe_workspace_js("nicht zugeordnet"))+' → '+(text(row.catalog_label)||_householdText_recipe_workspace_js("nicht zugeordnet")):title(row)+' · '+(labels[key]||_householdText_recipe_workspace_js("Reihenfolge"))+': '+(text(before[key])||'leer')+' → '+(text(row[key])||'leer'));}
+   for(const row of current[name]){const before=previous.get(row.id);if(!before){changes.push(_householdText_recipe_workspace_js("Ergänzt: ")+title(row));continue;}for(const key of [...(name==='ingredients'?ingredientFields:stepFields),'position'])if(text(before[key])!==text(row[key]))changes.push(key==='catalog_id'?title(row)+_householdText_recipe_workspace_js(" · Katalogzuordnung: ")+(text(before.catalog_label)||_householdText_recipe_workspace_js("nicht zugeordnet"))+' → '+(text(row.catalog_label)||_householdText_recipe_workspace_js("nicht zugeordnet")):title(row)+' · '+(labels[key]||_householdText_recipe_workspace_js("Reihenfolge"))+': '+(text(before[key])||_householdText_recipe_workspace_js("leer"))+' → '+(text(row[key])||_householdText_recipe_workspace_js("leer")));}
    for(const row of old[name])if(!now.has(row.id))changes.push(_householdText_recipe_workspace_js("Entfernt: ")+title(row));
   }
   const tags=b=>b.tags.map(row=>row.name).sort().join(', ');
