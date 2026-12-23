@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,7 +83,7 @@ func (c Config) Validate() error {
 			continue
 		}
 		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return fmt.Errorf("%s must be an https URL without credentials", name)
 		}
 	}
@@ -124,8 +125,9 @@ type Message struct {
 type Sender struct {
 	Config Config
 	Client *http.Client
-	// dial is replaced in tests.
-	dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// dial and roots are replaced in tests; nil roots use the system pool.
+	dial  func(ctx context.Context, network, address string) (net.Conn, error)
+	roots *x509.CertPool
 }
 
 // NewSender prepares a sender with bounded timeouts and TLS 1.2 or newer.
@@ -184,7 +186,8 @@ func (s *Sender) post(ctx context.Context, target string, body []byte, headers m
 }
 
 func (s *Sender) ntfy(ctx context.Context, title string, m Message) error {
-	headers := map[string]string{"Title": title, "Tags": "floppy_disk", "Content-Type": "text/plain; charset=utf-8"}
+	// ntfy decodes RFC 2047 words; raw UTF-8 in a header is not portable.
+	headers := map[string]string{"Title": mimeHeader(title), "Tags": "floppy_disk", "Content-Type": "text/plain; charset=utf-8"}
 	if m.Critical {
 		headers["Priority"] = "high"
 	}
@@ -219,7 +222,7 @@ func (s *Sender) mail(ctx context.Context, title string, m Message) error {
 		return errors.New("mail server unreachable")
 	}
 	_ = raw.SetDeadline(deadline)
-	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: s.roots}
 	if port == "465" {
 		raw = tls.Client(raw, tlsConfig)
 	}
@@ -276,15 +279,20 @@ func (s *Sender) mail(ctx context.Context, title string, m Message) error {
 	if err = writer.Close(); err != nil {
 		return errors.New("mail server rejected the message")
 	}
-	return client.Quit()
+	// The server's reply text stays out of the error, as everywhere above.
+	if err = client.Quit(); err != nil {
+		return errors.New("mail server did not end the session")
+	}
+	return nil
 }
 
-// composeMail builds a 7-bit-safe message: encoded header words folded for
-// the 76-character line limit and a quoted-printable body, so a relay
-// without 8BITMIME or SMTPUTF8 accepts it.
+// composeMail builds a 7-bit-safe message: address lists and encoded header
+// words folded for the 76-character line limit and a quoted-printable body,
+// so a relay without 8BITMIME or SMTPUTF8 accepts it.
 func composeMail(from string, to []string, title, text string, now time.Time) ([]byte, error) {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\n", from, strings.Join(to, ", "))
+	b.WriteString(foldHeader("From", from))
+	b.WriteString(foldHeader("To", strings.Join(to, ", ")))
 	b.WriteString(foldHeader("Subject", mimeHeader(title)))
 	fmt.Fprintf(&b, "Date: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\nAuto-Submitted: auto-generated\r\n\r\n",
 		now.Format(time.RFC1123Z))

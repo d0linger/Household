@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -25,6 +27,8 @@ func TestValidate(t *testing.T) {
 		"smtp recipients":  {SMTPAddress: "mail.example.org:587", SMTPFrom: "a@example.org"},
 		"smtp half login":  {SMTPAddress: "mail.example.org:587", SMTPFrom: "a@example.org", SMTPTo: []string{"b@example.org"}, SMTPUser: "u"},
 		"token line break": {NtfyURL: "https://ntfy.example.org/t", NtfyToken: "a\nb"},
+		"hostless webhook": {WebhookURL: "https://:443/hook"},
+		"hostless ntfy":    {NtfyURL: "https://:8443/topic"},
 	} {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("%s accepted", name)
@@ -37,6 +41,44 @@ func TestValidate(t *testing.T) {
 	}
 	if (Config{}).Enabled() || !valid.Enabled() {
 		t.Fatal("Enabled")
+	}
+}
+
+func TestLoad(t *testing.T) {
+	secrets := map[string]string{"HOUSEHOLD_ALERT_NTFY_URL": "https://ntfy.example.org/household", "HOUSEHOLD_ALERT_NTFY_TOKEN": "tk",
+		"HOUSEHOLD_ALERT_SMTP_PASSWORD": "app password"}
+	secret := func(name string) (string, error) { return secrets[name], nil }
+	t.Setenv("HOUSEHOLD_ALERT_SMTP_ADDRESS", " mail.example.org:587 ")
+	t.Setenv("HOUSEHOLD_ALERT_SMTP_USER", "household")
+	t.Setenv("HOUSEHOLD_ALERT_SMTP_FROM", "Household <household@example.org>")
+	t.Setenv("HOUSEHOLD_ALERT_SMTP_TO", " me@example.org, ,Zoë <zoe@example.org> ")
+	t.Setenv("HOUSEHOLD_ALERT_NAME", "")
+	c, err := Load(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NtfyURL != secrets["HOUSEHOLD_ALERT_NTFY_URL"] || c.NtfyToken != "tk" || c.WebhookURL != "" || c.SMTPPassword != "app password" ||
+		c.SMTPAddress != "mail.example.org:587" || c.SMTPUser != "household" || c.Installation != "Household" ||
+		strings.Join(c.SMTPTo, "|") != "me@example.org|Zoë <zoe@example.org>" {
+		t.Fatalf("loaded %+v", c)
+	}
+	t.Setenv("HOUSEHOLD_ALERT_NAME", "Zuhause\nBcc: x")
+	if _, err = Load(secret); err == nil {
+		t.Fatal("a multi-line installation name was accepted")
+	}
+	t.Setenv("HOUSEHOLD_ALERT_NAME", "Zuhause")
+	t.Setenv("HOUSEHOLD_ALERT_SMTP_TO", "")
+	if _, err = Load(secret); err == nil {
+		t.Fatal("SMTP without recipients was accepted")
+	}
+	failing := func(name string) (string, error) {
+		if name == "HOUSEHOLD_ALERT_WEBHOOK_URL" {
+			return "", errors.New("unreadable secret file")
+		}
+		return "", nil
+	}
+	if _, err = Load(failing); err == nil {
+		t.Fatal("an unreadable secret was ignored")
 	}
 }
 
@@ -106,6 +148,55 @@ func TestSendDeliversChannelsConcurrently(t *testing.T) {
 	sender.Client = server.Client()
 	if err := sender.Send(context.Background(), Message{Title: "Backup failed", Body: "Code: x"}); err != nil {
 		t.Fatalf("channels were not delivered concurrently: %v", err)
+	}
+}
+
+// ntfy decodes RFC 2047 header words; raw UTF-8 in a header is not portable.
+func TestNtfyTitleIsSevenBit(t *testing.T) {
+	titles := make(chan string, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		titles <- r.Header.Get("Title")
+	}))
+	defer server.Close()
+	sender := NewSender(Config{NtfyURL: server.URL + "/topic", Installation: "Zuhause"})
+	sender.Client = server.Client()
+	if err := sender.Send(context.Background(), Message{Title: "Sicherung überfällig", Body: "Code: x"}); err != nil {
+		t.Fatal(err)
+	}
+	title := <-titles
+	for index := range len(title) {
+		if title[index] > 127 {
+			t.Fatalf("8-bit byte in the Title header %q", title)
+		}
+	}
+	if decoded, err := new(mime.WordDecoder).DecodeHeader(title); err != nil || decoded != "Zuhause: Sicherung überfällig" {
+		t.Fatalf("title %q decodes to %q, %v", title, decoded, err)
+	}
+}
+
+func TestComposeMailFoldsAddressHeaders(t *testing.T) {
+	recipients := make([]string, 0, 10)
+	for index := range 10 {
+		recipient := mail.Address{Name: fmt.Sprintf("Empfängerin Nummer %d", index), Address: fmt.Sprintf("person%d@example.org", index)}
+		recipients = append(recipients, recipient.String())
+	}
+	raw, err := composeMail("Household <household@example.org>", recipients, "Backup failed", "Code: x", time.Date(2026, 11, 20, 3, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	for _, line := range strings.Split(header, "\r\n") {
+		if len(line) > 76 {
+			t.Fatalf("header line longer than 76 characters: %q", line)
+		}
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := message.Header.AddressList("To")
+	if err != nil || len(to) != 10 || to[9].Name != "Empfängerin Nummer 9" || to[9].Address != "person9@example.org" {
+		t.Fatalf("to = %v, %v", to, err)
 	}
 }
 
