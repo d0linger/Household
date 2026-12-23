@@ -6,12 +6,28 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
+
+	"household/internal/value"
 )
 
 var Types = []string{"other", "invoice", "warranty", "contract", "identity", "manual"}
 var DeadlineKinds = []string{"return", "warranty", "expiry", "cancellation", "payment", "custom"}
+
+// maxTotalMinor is the finance module's exact amount limit (finance.MinorLimit,
+// pinned by a test), so a document total never exceeds what finance accepts.
+const maxTotalMinor int64 = 1_000_000_000_000
+
+// storableText reports whether PostgreSQL can store s as text: valid UTF-8
+// without NUL. Other input would fail in the database (SQLSTATE 22021/22P05).
+func storableText(values ...string) bool {
+	for _, s := range values {
+		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
+			return false
+		}
+	}
+	return true
+}
 
 type Metadata struct {
 	Title    string                     `json:"title"`
@@ -26,7 +42,8 @@ type Metadata struct {
 func (m Metadata) Validate() error {
 	if strings.TrimSpace(m.Title) == "" || utf8.RuneCountInString(m.Title) > 200 ||
 		utf8.RuneCountInString(m.Category) > 200 || utf8.RuneCountInString(m.Issuer) > 200 ||
-		utf8.RuneCountInString(m.Notes) > 10000 || !slices.Contains(Types, m.Type) || len(m.Fields) > 12 {
+		utf8.RuneCountInString(m.Notes) > 10000 || !slices.Contains(Types, m.Type) || len(m.Fields) > 12 ||
+		!storableText(m.Title, m.Category, m.Issuer, m.Notes) {
 		return errors.New("titel, Dokumenttyp und begrenzte Metadaten prüfen")
 	}
 	allowed := map[string]string{"reference": "text"}
@@ -53,23 +70,23 @@ func (m Metadata) Validate() error {
 	}
 	for key, raw := range m.Fields {
 		kind, ok := allowed[key]
-		if !ok || len(raw) > 1000 || strings.TrimSpace(string(raw)) == "null" {
+		if !ok || len(raw) > 1000 || strings.TrimSpace(string(raw)) == "null" || !utf8.Valid(raw) {
 			return errors.New("zusatzfeld gehört nicht zum gewählten Dokumenttyp oder ist leer")
 		}
 		if kind == "money" || kind == "days" {
 			var v int64
-			if json.Unmarshal(raw, &v) != nil || v < 0 || v > 9000000000000000 || kind == "days" && v > 3660 {
+			if json.Unmarshal(raw, &v) != nil || v < 0 || v > maxTotalMinor || kind == "days" && v > 3660 {
 				return errors.New("ganzzahligen Betrag beziehungsweise Frist prüfen")
 			}
 			continue
 		}
 		var v string
-		if json.Unmarshal(raw, &v) != nil || utf8.RuneCountInString(v) > 200 {
+		if json.Unmarshal(raw, &v) != nil || utf8.RuneCountInString(v) > 200 || !storableText(v) {
 			return errors.New("zusatzfeld muss ein begrenzter Text sein")
 		}
 		if kind == "date" {
-			if _, err := time.Parse(time.DateOnly, v); err != nil {
-				return errors.New("datum im Format JJJJ-MM-TT angeben")
+			if !value.Date(v) {
+				return errors.New("datum zwischen 1900 und 2200 im Format JJJJ-MM-TT angeben")
 			}
 		}
 		if kind == "currency" && v != "EUR" {
@@ -91,13 +108,12 @@ type Filters struct {
 
 func (f Filters) Validate() error {
 	if utf8.RuneCountInString(f.Search) > 200 || utf8.RuneCountInString(f.Issuer) > 200 || utf8.RuneCountInString(f.Category) > 200 ||
-		f.Type != "" && !slices.Contains(Types, f.Type) || !slices.Contains([]string{"", "unreviewed", "reviewed", "needs_attention", "failed", "archived"}, f.State) {
+		f.Type != "" && !slices.Contains(Types, f.Type) || !slices.Contains([]string{"", "unreviewed", "reviewed", "needs_attention", "failed", "archived"}, f.State) ||
+		!storableText(f.Search, f.Issuer, f.Category, f.Cursor) {
 		return errors.New("dokumentfilter prüfen")
 	}
-	if f.DueBefore != "" {
-		if _, err := time.Parse(time.DateOnly, f.DueBefore); err != nil {
-			return errors.New("fristenfilter prüfen")
-		}
+	if f.DueBefore != "" && !value.Date(f.DueBefore) {
+		return errors.New("fristenfilter prüfen")
 	}
 	return nil
 }
@@ -129,7 +145,8 @@ type Rule struct {
 }
 
 func (r Rule) Validate() error {
-	if strings.TrimSpace(r.Name) == "" || utf8.RuneCountInString(r.Name) > 100 || utf8.RuneCountInString(strings.TrimSpace(r.Contains)) < 2 || utf8.RuneCountInString(r.Contains) > 200 || !slices.Contains(Types, r.Type) || utf8.RuneCountInString(r.Issuer) > 200 || utf8.RuneCountInString(r.Category) > 200 {
+	if strings.TrimSpace(r.Name) == "" || utf8.RuneCountInString(r.Name) > 100 || utf8.RuneCountInString(strings.TrimSpace(r.Contains)) < 2 || utf8.RuneCountInString(r.Contains) > 200 || !slices.Contains(Types, r.Type) || utf8.RuneCountInString(r.Issuer) > 200 || utf8.RuneCountInString(r.Category) > 200 ||
+		!storableText(r.Name, r.Contains, r.Issuer, r.Category) {
 		return errors.New("regelname, Textbedingung und Zieltyp prüfen")
 	}
 	return nil

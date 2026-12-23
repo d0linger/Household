@@ -7,6 +7,8 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+
+	"household/internal/finance"
 )
 
 func TestMetadataRejectsIncompatibleAndInexactFields(t *testing.T) {
@@ -29,6 +31,87 @@ func TestMetadataRejectsIncompatibleAndInexactFields(t *testing.T) {
 			err := (Metadata{Title: "Actual contract", Type: tc.kind, Fields: fields}).Validate()
 			if (err == nil) != tc.valid {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// PostgreSQL text rejects NUL and invalid UTF-8 (SQLSTATE 22021) and jsonb
+// rejects \u0000 (22P05). The validators refuse both before any query runs.
+func TestValidatorsRejectTextPostgreSQLCannotStore(t *testing.T) {
+	invoice := func(raw string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"reference": json.RawMessage(raw)}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"metadata title with NUL", Metadata{Title: "Rech\x00nung", Type: "other"}.Validate()},
+		{"metadata title with invalid UTF-8", Metadata{Title: "Rech\xffnung", Type: "other"}.Validate()},
+		{"metadata category with NUL", Metadata{Title: "Rechnung", Category: "a\x00", Type: "other"}.Validate()},
+		{"metadata issuer with invalid UTF-8", Metadata{Title: "Rechnung", Issuer: "\xc3", Type: "other"}.Validate()},
+		{"metadata notes with NUL", Metadata{Title: "Rechnung", Notes: "\x00", Type: "other"}.Validate()},
+		{"field text with an escaped NUL", Metadata{Title: "Rechnung", Type: "other", Fields: invoice(`"a\u0000b"`)}.Validate()},
+		{"field text with raw invalid UTF-8", Metadata{Title: "Rechnung", Type: "other", Fields: invoice("\"a\xffb\"")}.Validate()},
+		{"filter search with NUL", Filters{Search: "\x00"}.Validate()},
+		{"filter search with invalid UTF-8", Filters{Search: "\xff\x00x"}.Validate()},
+		{"filter issuer with NUL", Filters{Issuer: "a\x00"}.Validate()},
+		{"filter category with invalid UTF-8", Filters{Category: "\xe2\x82"}.Validate()},
+		{"filter cursor with NUL", Filters{Cursor: "\x00"}.Validate()},
+		{"rule name with NUL", Rule{Name: "R\x00", Contains: "Strom", Type: "invoice"}.Validate()},
+		{"rule condition with invalid UTF-8", Rule{Name: "Regel", Contains: "St\xffrom", Type: "invoice"}.Validate()},
+		{"rule issuer with NUL", Rule{Name: "Regel", Contains: "Strom", Type: "invoice", Issuer: "\x00"}.Validate()},
+		{"rule category with invalid UTF-8", Rule{Name: "Regel", Contains: "Strom", Type: "invoice", Category: "\xff"}.Validate()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("text PostgreSQL cannot store was accepted")
+			}
+		})
+	}
+	if err := (Metadata{Title: "Größe – Prüfung", Issuer: "Café Ž", Type: "other", Fields: invoice(`"Ünïcode ✓"`)}).Validate(); err != nil {
+		t.Fatalf("valid Unicode rejected: %v", err)
+	}
+}
+
+// Document amounts and dates stay within the limits the finance module uses
+// (finance.MinorLimit and civil dates 1900-2200), and the currency stays EUR.
+func TestMetadataBoundsMatchFinance(t *testing.T) {
+	if maxTotalMinor != finance.MinorLimit {
+		t.Fatalf("document amount limit %d differs from finance.MinorLimit %d", maxTotalMinor, finance.MinorLimit)
+	}
+	for _, tc := range []struct {
+		name, kind, fields string
+		valid              bool
+	}{
+		{"largest finance amount", "invoice", `{"total_minor":1000000000000,"currency":"EUR"}`, true},
+		{"amount above the finance limit", "invoice", `{"total_minor":1000000000001,"currency":"EUR"}`, false},
+		{"amount far above the finance limit", "invoice", `{"total_minor":9000000000000000}`, false},
+		{"amount without currency stays optional", "invoice", `{"total_minor":1299}`, true},
+		{"first supported date", "invoice", `{"issued_on":"1900-01-01"}`, true},
+		{"last supported date", "warranty", `{"purchased_on":"2200-12-31"}`, true},
+		{"date before 1900", "identity", `{"issued_on":"1899-12-31"}`, false},
+		{"date after 2200", "contract", `{"starts_on":"2201-01-01"}`, false},
+		{"year one", "invoice", `{"issued_on":"0001-01-01"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tc.fields), &fields); err != nil {
+				t.Fatal(err)
+			}
+			err := (Metadata{Title: "Bounded invoice", Type: tc.kind, Fields: fields}).Validate()
+			if (err == nil) != tc.valid {
+				t.Fatalf("Validate() = %v, want valid %t", err, tc.valid)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, due string
+		valid     bool
+	}{{"supported deadline filter", "2200-12-31", true}, {"deadline filter after 2200", "2201-01-01", false}, {"deadline filter year one", "0001-01-01", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := (Filters{DueBefore: tc.due}).Validate(); (err == nil) != tc.valid {
+				t.Fatalf("Validate() = %v, want valid %t", err, tc.valid)
 			}
 		})
 	}

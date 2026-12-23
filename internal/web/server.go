@@ -804,6 +804,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.Is(err, auth.ErrCredentials):
 		status, message = 401, auth.ErrCredentials.Error()
+	case errors.As(err, &pgerr) && (pgerr.Code == "22021" || pgerr.Code == "22P05"):
+		// PostgreSQL refuses NUL and invalid UTF-8 in text (22021) and \u0000 in
+		// jsonb (22P05). The request is correctable; nothing was stored.
+		status, message = http.StatusUnprocessableEntity, "Eingabe enthält ungültige Zeichen"
 	case errors.As(err, &pgerr) && (pgerr.Code == "23503" || pgerr.Code == "23505" || pgerr.Code == "23514" || pgerr.Code == "23502" || pgerr.Code == "22003" || pgerr.Code == "22P02"):
 		status, message = 409, "Daten widersprechen bestehenden Einträgen oder einer Integritätsregel"
 	}
