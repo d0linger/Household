@@ -126,6 +126,14 @@ function checkWorkflow(text, {release=false, roles=defaultProductionRoles()}={})
           && step.with?.['persist-credentials'] !== false) {
         errors.push(`${name}: checkout must set persist-credentials: false`);
       }
+      // An upload without a condition runs only after every earlier step passed, so its
+      // files must exist; conditional diagnostics may choose warn or ignore explicitly.
+      if (typeof step.uses === 'string' && /^actions\/upload-artifact@/i.test(step.uses)) {
+        const missing = step.with?.['if-no-files-found'];
+        if (!['error', 'warn', 'ignore'].includes(missing) || (step.if === undefined && missing !== 'error')) {
+          errors.push(`${name}: artifact uploads must set if-no-files-found, and unconditional uploads must use error`);
+        }
+      }
       if (typeof step.run === 'string' && /\bCREATE\s+ROLE\b/i.test(step.run)
           && JSON.stringify(workflowRoleStatements(step.run)) !== JSON.stringify(roles)) {
         errors.push(`${name}: CI database roles must be created exactly like deploy/postgres/init.sh`);
@@ -150,5 +158,5 @@ if (require.main === module) {
   const version = /^go (\S+)$/m.exec(fs.readFileSync('go.mod', 'utf8'))?.[1];
   const dockerVersion = /^FROM golang:([^\s-]+)-[^\s]+@sha256:[a-f0-9]{64}/m.exec(fs.readFileSync('Dockerfile', 'utf8'))?.[1];
   if (!version || version !== dockerVersion) errors.push('Docker builder and go.mod must use the same pinned Go version');
-  if (errors.length) {console.error(errors.join('\n')); process.exitCode = 1;} else console.log('Workflow pins, read-only permissions, checkout isolation, timeouts, cancellation, loopback services, production database roles and Go toolchain alignment passed');
+  if (errors.length) {console.error(errors.join('\n')); process.exitCode = 1;} else console.log('Workflow pins, read-only permissions, checkout isolation, timeouts, cancellation, loopback services, production database roles, required artifacts and Go toolchain alignment passed');
 }

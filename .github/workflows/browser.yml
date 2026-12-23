@@ -122,6 +122,7 @@ jobs:
             outputs/fuel-overview-review
             outputs/qa/a11y-hardening.json
           retention-days: 14
+          if-no-files-found: error
 
   notifications:
     name: Notification UI (${{ matrix.suite }})

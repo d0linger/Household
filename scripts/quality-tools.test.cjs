@@ -431,6 +431,20 @@ test('workflow policy publishes CI service ports on loopback only', () => {
   }
 });
 
+test('workflow policy requires the files of unconditional artifact uploads', () => {
+  const upload = (settings, condition) => {
+    const workflow = workflowFixture();
+    workflow.jobs.Checks.steps.push({uses: 'actions/upload-artifact@' + 'c'.repeat(40), ...(condition ? {if: condition} : {}), with: {name: 'evidence', path: 'outputs', ...settings}});
+    return checkWorkflow(JSON.stringify(workflow)).join('\n');
+  };
+  assert.equal(upload({'if-no-files-found': 'error'}), '');
+  assert.equal(upload({'if-no-files-found': 'error'}, 'always()'), '');
+  for (const value of ['warn', 'ignore']) assert.equal(upload({'if-no-files-found': value}, 'failure()'), '', value);
+  for (const [settings, condition] of [[{}], [{'if-no-files-found': 'warn'}], [{'if-no-files-found': 'ignore'}], [{}, 'always()'], [{'if-no-files-found': 'fail'}, 'always()']]) {
+    assert.match(upload(settings, condition), /if-no-files-found/, JSON.stringify([settings, condition]));
+  }
+});
+
 test('coverage weights statements and merges duplicate instrumentation', () => {
   const report = summarize('mode: atomic\na/x.go:1.1,2.2 3 0\na/x.go:1.1,2.2 3 2\nb/y.go:1.1,2.2 1 0\n');
   assert.equal(report.percent, 75);
