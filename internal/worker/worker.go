@@ -163,7 +163,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		}},
 		{"device notification schedule", w.notificationSchedule},
 		{"device notification delivery", w.notificationJobs},
-		{"files", w.files},
+		{"files", w.filesOutsideBackups},
 		{"document inputs", w.scheduleDocumentInputs},
 		{"fuel projections", func(ctx context.Context) error { return records.FuelModuleHousekeeping(ctx, 1) }},
 		{"fuel capture", func(ctx context.Context) error {

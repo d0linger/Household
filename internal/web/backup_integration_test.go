@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"household/internal/backupplan"
 	"household/internal/value"
 	"household/internal/worker"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var backupFixtureSnapshot = "0123abcd" + strings.Repeat("e", 56)
@@ -490,3 +493,51 @@ func TestMutationDuringHouseholdBarrierReturnsBusy(t *testing.T) {
 	}
 }
 
+// Backup work holds the repository lock while it copies the upload files its
+// database snapshot lists. The worker deletes no upload file meanwhile and
+// catches up once the lock is free.
+func TestFileDeletionWaitsForBackupWork(t *testing.T) {
+	f := newIntegrationFixture(t)
+	key := value.UUID()
+	path := filepath.Join(f.app.Cfg.UploadDir, key)
+	if err := os.WriteFile(path, []byte("retired synthetic upload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, "INSERT INTO core.file_deletions(storage_key,household_id,attachment_id) VALUES($1,$2,$3)", key, f.identity.HouseholdID, value.UUID()); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := pgx.Connect(f.ctx, os.Getenv("HOUSEHOLD_TEST_OWNER_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = backup.Close(context.WithoutCancel(f.ctx)) }()
+	var locked bool
+	if err = backup.QueryRow(f.ctx, "SELECT pg_try_advisory_lock($1)", backupplan.RepositoryLock).Scan(&locked); err != nil || !locked {
+		t.Fatalf("repository lock: %t %v", locked, err)
+	}
+	w := &worker.Worker{Pool: f.pool, Cfg: f.app.Cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	t.Cleanup(func() { _ = w.Close() })
+	pending := func() int {
+		t.Helper()
+		var count int
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.file_deletions WHERE storage_key=$1", key).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if err = w.Tick(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(path); statErr != nil || pending() != 1 {
+		t.Fatalf("the worker deleted an upload file during backup work: %v, queued=%d", statErr, pending())
+	}
+	if _, err = backup.Exec(f.ctx, "SELECT pg_advisory_unlock($1)", backupplan.RepositoryLock); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Tick(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) || pending() != 0 {
+		t.Fatalf("the worker did not catch up after backup work: %v, queued=%d", statErr, pending())
+	}
+}

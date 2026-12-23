@@ -472,23 +472,11 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 			_, _ = audit.Exec(failureCtx, pool, "UPDATE core.backup_runs SET state='failed',finished_at=now(),failure_reason='operator backup failed' WHERE id=$1", run)
 		}
 	}()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := beginSnapshot(ctx, pool)
 	if err != nil {
 		return "", nil, err
 	}
 	defer rollbackCrypto(tx)
-	if err = audit.Bind(ctx, tx); err != nil {
-		return "", nil, err
-	}
-	if _, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=0"); err != nil {
-		return "", nil, err
-	}
-	// The snapshot barrier keeps explicit mutations (FOR SHARE) and module
-	// changes out, but not foreign-key checks (FOR KEY SHARE): sign-ins,
-	// sessions and audit entries continue during the backup.
-	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR NO KEY UPDATE"); err != nil {
-		return "", nil, err
-	}
 	rows, err := tx.Query(ctx, attachmentInventoryQuery)
 	if err != nil {
 		return "", nil, err
@@ -533,6 +521,11 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 	if _, err = command(ctx, "pg_dump", []string{"--format=custom", "--file=" + filepath.Join(dir, "database.dump"), "--no-owner", "--snapshot=" + exported}, cfg.DatabaseURL); err != nil {
 		return "", nil, err
 	}
+	// The dump holds the snapshot now. No transaction stays open during the
+	// upload copy; the repository lock keeps the listed files in place.
+	if err = tx.Commit(ctx); err != nil {
+		return "", nil, err
+	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return "", nil, err
@@ -569,9 +562,6 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 	if snapshot == "" {
 		return "", nil, errors.New("backup tool returned no snapshot reference")
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return "", nil, err
-	}
 	reportBackupPhase(ctx, pool, jobID, "checking_local")
 	if portable {
 		err = checkPortable(ctx, local, snapshot)
@@ -599,6 +589,45 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 		return snapshot, schemas, &localRetentionError{err: err}
 	}
 	return snapshot, schemas, nil
+}
+
+// beginSnapshot starts the repeatable-read transaction of a backup behind a
+// short household barrier. The barrier waits for explicit mutations in flight
+// and keeps new ones out until the snapshot exists, so the snapshot holds each
+// mutation completely or not at all. FOR NO KEY UPDATE leaves foreign-key
+// checks free: sign-ins, sessions and audit entries never wait. The barrier
+// ends before the dump, so the household keeps working while pg_dump and the
+// upload copy run. The caller holds the repository lock, which the worker's
+// file deletion takes shared, so the upload files the snapshot lists stay.
+func beginSnapshot(ctx context.Context, pool *pgxpool.Pool) (pgx.Tx, error) {
+	barrier, err := audit.Begin(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	defer rollbackCrypto(barrier)
+	if _, err = barrier.Exec(ctx, "SELECT id FROM core.households FOR NO KEY UPDATE"); err != nil {
+		return nil, err
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	// Bind is the first statement, so it fixes the snapshot: after the
+	// barrier was granted, never while the backup still waited for it.
+	err = audit.Bind(ctx, tx)
+	if err == nil {
+		_, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=0")
+	}
+	if err == nil {
+		// Only a barrier still held at its commit protected the snapshot; a
+		// lost connection fails the backup instead.
+		err = barrier.Commit(ctx)
+	}
+	if err != nil {
+		rollbackCrypto(tx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 // applyRetention invalidates eligibility before repository pruning, behind
@@ -648,10 +677,16 @@ func nullableUUID(id string) any {
 	return id
 }
 
+// repositoryTryLock tries backupplan.RepositoryLock. The key is spelled out,
+// so operators and tests find the statement in pg_stat_activity.
+const repositoryTryLock = "SELECT pg_try_advisory_lock(721607137)"
+
 // lockRepository takes the repository lock on its own connection, outside
 // the pool: waiters must not hold pool connections that the lock holder needs
 // for its work. Closing that connection ends the session and releases the
-// lock, also when a cancelled query acquired it on the server.
+// lock, also when a cancelled query acquired it on the server. The worker's
+// file deletion takes the same lock shared, so no upload file disappears
+// while repository work runs (see backupplan.RepositoryLock).
 func lockRepository(ctx context.Context, pool *pgxpool.Pool) (func(), error) {
 	wait, stopWaiting := context.WithTimeout(ctx, 5*time.Minute)
 	defer stopWaiting()
@@ -670,7 +705,7 @@ func lockRepository(ctx context.Context, pool *pgxpool.Pool) (func(), error) {
 	defer retry.Stop()
 	for {
 		var acquired bool
-		if err = conn.QueryRow(wait, "SELECT pg_try_advisory_lock(721607137)").Scan(&acquired); err != nil {
+		if err = conn.QueryRow(wait, repositoryTryLock).Scan(&acquired); err != nil {
 			closeConn()
 			return nil, err
 		}

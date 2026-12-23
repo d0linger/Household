@@ -4,10 +4,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"household/internal/backupplan"
 	"household/internal/config"
 )
 
@@ -141,6 +143,15 @@ func TestNewManifestUsesAbsoluteUploadPath(t *testing.T) {
 	}
 	if _, err := newManifest("", created); err == nil {
 		t.Fatal("empty upload directory can back up the working directory")
+	}
+}
+
+// The backup service's lock statement takes the key that the worker's file
+// deletion takes shared, so the two can never drift apart.
+func TestRepositoryTryLockUsesTheSharedKey(t *testing.T) {
+	want := "SELECT pg_try_advisory_lock(" + strconv.FormatInt(backupplan.RepositoryLock, 10) + ")"
+	if repositoryTryLock != want {
+		t.Fatalf("repository lock statement %q, want %q", repositoryTryLock, want)
 	}
 }
 
