@@ -199,6 +199,21 @@ test('local race and integration runners use the CI build tags and escape databa
   }
 });
 
+test('the Docker build context leaves out tests and stale exceptions', async () => {
+  const root = path.resolve(__dirname, '..');
+  const rules = (await fs.readFile(path.join(root, '.dockerignore'), 'utf8')).split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  // Test edits must not invalidate the COPY and go build layers of the image.
+  assert.ok(rules.includes('**/*_test.go'));
+  const tracked = new Set(execFileSync('git', ['ls-files', '-z'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0').filter(Boolean));
+  for (const exception of rules.filter(rule => rule.startsWith('!'))) assert.ok(tracked.has(exception.slice(1)), exception + ' re-includes a file that does not exist');
+  const embeds = [];
+  for (const file of [...tracked].filter(name => name.endsWith('.go') && !name.endsWith('_test.go'))) {
+    for (const match of (await fs.readFile(path.join(root, file), 'utf8')).matchAll(/^\/\/go:embed (.+)$/gm)) embeds.push(...match[1].trim().split(/\s+/));
+  }
+  assert.ok(embeds.length >= 3, 'embed patterns were found');
+  for (const pattern of embeds) assert.doesNotMatch(pattern, /_test\.go$|\*\.go$/, 'an embedded file would be missing from the image: ' + pattern);
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
