@@ -365,7 +365,9 @@ func TestFuelModuleReadExportPreservesFullNotesWindowAndCurrentActor(t *testing.
 	notes := "=SUM(1,2)\n\"SYNTHETIC full note\", " + strings.Repeat("Ä", 5000) + " END-OF-ORIGINAL"
 	fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -8), "100", "5", "500", "outside older bound")
 	first := fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -2), "200", "5", "500", notes)
-	second := fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -1), "300", "5", "500", "second in window")
+	// Spreadsheets may skip invisible leading characters before evaluating a formula.
+	hidden := "\u200b=HYPERLINK(\"https://example.invalid\")"
+	second := fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -1), "300", "5", "500", hidden)
 	fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, 1), "400", "5", "500", "outside future bound")
 	query := store.FuelModuleQuery{Pane: "history", VehicleID: vid, From: today.AddDate(0, 0, -2).Format(time.DateOnly), To: today.Format(time.DateOnly), Limit: 1}
 	page := fuelModuleReadNativeView(t, f, query)
@@ -418,11 +420,17 @@ func TestFuelModuleReadExportPreservesFullNotesWindowAndCurrentActor(t *testing.
 	for i, field := range csvRows[0] {
 		csvColumns[field] = i
 	}
-	matched := false
+	matched, hiddenEscaped := false, false
 	for _, row := range csvRows[1:] {
 		if row[csvColumns["id"]] == first.RecordID {
 			matched = row[csvColumns["notes"]] == "'"+notes && row[csvColumns["total_minor"]] == "500"
 		}
+		if row[csvColumns["id"]] == second.RecordID {
+			hiddenEscaped = row[csvColumns["notes"]] == "'"+hidden
+		}
+	}
+	if !hiddenEscaped {
+		t.Fatal("download left a formula behind an invisible leading character unescaped")
 	}
 	if !matched {
 		t.Fatal("download lost original CSV text or failed formula-safe presentation")

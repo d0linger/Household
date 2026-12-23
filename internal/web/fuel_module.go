@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"household/internal/csvsafe"
 	"household/internal/store"
 	"household/internal/value"
 )
@@ -345,17 +346,14 @@ func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	// CSV is a spreadsheet download. Prefix formula-leading text; precise
+	// CSV is a spreadsheet download. Prefix formula-leading cells; precise
 	// source strings remain otherwise unchanged and are never float-parsed.
 	var data bytes.Buffer
 	writer := csv.NewWriter(&data)
 	for _, row := range append([][]string{header}, rows...) {
 		clean := append([]string(nil), row...)
 		for i, cell := range clean {
-			trimmed := strings.TrimLeft(cell, " \t\r\n")
-			if strings.HasPrefix(cell, "\t") || strings.HasPrefix(cell, "\r") || strings.HasPrefix(cell, "\n") || trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0])) {
-				clean[i] = "'" + cell
-			}
+			clean[i] = csvsafe.Cell(cell)
 		}
 		if err = writer.Write(clean); err != nil {
 			s.fail(w, r, err)

@@ -11,17 +11,11 @@ import (
 	"strings"
 
 	"household/internal/auth"
+	"household/internal/csvsafe"
 	"household/internal/module"
 	"household/internal/store"
 	"household/internal/value"
 )
-
-func csvSafe(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
-		return "'" + s
-	}
-	return s
-}
 
 // exportSlots bounds concurrent generic CSV exports: each one buffers up to
 // exportBudget bytes in the single application process.
@@ -93,7 +87,7 @@ func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descr
 			for _, f := range e.Fields {
 				v := formValue(f, row[f.Name])
 				if f.Kind == "text" || f.Kind == "longtext" {
-					v = csvSafe(v)
+					v = csvsafe.Cell(v)
 				}
 				line = append(line, v)
 			}
