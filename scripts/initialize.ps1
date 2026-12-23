@@ -2,12 +2,10 @@
 # or inside the image without Go) and restricts the folder to the current Windows account
 # and SYSTEM.
 # The app itself uses .env from `household init > .env`; see docs/installation.md.
-# Usage: ./scripts/initialize.ps1 [-Development]
-param([switch]$Development)
+# Usage: ./scripts/initialize.ps1
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $taskArguments = @('init','--files')
-if ($Development) {$taskArguments += '--development'}
 Push-Location $taskRoot
 try {
     if (Get-Command go -ErrorAction SilentlyContinue) {

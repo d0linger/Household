@@ -40,7 +40,8 @@ func runInit(args []string, out io.Writer) error {
 	flags.SetOutput(io.Discard)
 	files := flags.Bool("files", false, "create .local/secrets instead of printing .env")
 	development := flags.Bool("development", false, "local development settings")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
+	// --development only shapes the printed .env; the test secrets have no variant.
+	if flags.Parse(args) != nil || flags.NArg() != 0 || (*files && *development) {
 		return errors.New("usage: household init [--development] > .env, or household init --files")
 	}
 	if !*files {

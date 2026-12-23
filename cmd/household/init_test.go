@@ -54,13 +54,27 @@ func TestInitCreatesSecretsOnceWithoutPrintingThem(t *testing.T) {
 }
 
 func TestInitRejectsArguments(t *testing.T) {
-	t.Chdir(t.TempDir())
-	var out bytes.Buffer
-	if runInit([]string{"extra"}, &out) == nil || runInit([]string{"--files", "extra"}, &out) == nil {
-		t.Fatal("unexpected arguments must fail")
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "extra argument", args: []string{"extra"}},
+		{name: "extra argument with files", args: []string{"--files", "extra"}},
+		// The test secrets have no development variant; the flag only shapes the printed .env.
+		{name: "files with development", args: []string{"--files", "--development"}},
+		{name: "development with files", args: []string{"--development", "--files"}},
 	}
-	if _, err := os.Stat(".local"); !os.IsNotExist(err) {
-		t.Fatal("rejected runs must not create files")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			var out bytes.Buffer
+			if err := runInit(tt.args, &out); err == nil || !strings.HasPrefix(err.Error(), "usage: ") {
+				t.Fatalf("runInit(%q) = %v, want a usage error", tt.args, err)
+			}
+			if _, err := os.Stat(".local"); !os.IsNotExist(err) {
+				t.Fatal("rejected runs must not create files")
+			}
+		})
 	}
 }
 
