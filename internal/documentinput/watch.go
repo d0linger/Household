@@ -12,6 +12,13 @@ import (
 	"unicode/utf8"
 )
 
+// watchBatchFiles bounds the files one watch poll reads.
+const watchBatchFiles = 10
+
+// watchBatchBytes bounds the file bytes one watch poll holds in memory; ten
+// files of up to 10 MiB would otherwise make 100 MiB.
+const watchBatchBytes = 30 << 20
+
 // Watch consumes only producer-renamed *.ready.pdf/jpg/png files. It never moves or deletes input files.
 func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor, error) {
 	root, err := os.OpenRoot(dir)
@@ -48,8 +55,8 @@ func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor,
 			}
 			chosen = append(chosen, name)
 			slices.Sort(chosen)
-			if len(chosen) > 10 {
-				chosen = chosen[:10]
+			if len(chosen) > watchBatchFiles {
+				chosen = chosen[:watchBatchFiles]
 			}
 		}
 		if errors.Is(e, io.EOF) {
@@ -61,6 +68,10 @@ func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor,
 	}
 	out := []Candidate{}
 	next := cursor
+	// complete stays true while every chosen name is handled; a batch that
+	// stops early leaves the rest for the next poll.
+	complete := true
+	var total int64
 	for _, name := range chosen {
 		if err = ctx.Err(); err != nil {
 			return nil, cursor, err
@@ -83,6 +94,7 @@ func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor,
 				next.SettlingSince = time.Now()
 			}
 			next.Settling, next.SettlingSize, next.SettlingMod, next.SettlingFile = name, info.Size(), info.ModTime(), identity
+			complete = false
 			break
 		}
 		if next.Settling == name {
@@ -98,6 +110,7 @@ func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor,
 		// Decide on the opened file: a replacement after Lstat is retried later.
 		if !os.SameFile(info, before) || before.Size() != info.Size() || !before.ModTime().Equal(info.ModTime()) {
 			_ = in.Close()
+			complete = false
 			break
 		}
 		// An empty or oversized file can never be imported: report it and move
@@ -107,6 +120,12 @@ func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor,
 			out = append(out, Candidate{Key: name, Name: name, Rejected: "watch input is empty or larger than 10 MiB"})
 			next.After = name
 			continue
+		}
+		if total+before.Size() > watchBatchBytes {
+			// The batch holds enough bytes; the next poll continues here.
+			_ = in.Close()
+			complete = false
+			break
 		}
 		raw, e := io.ReadAll(io.LimitReader(in, (10<<20)+1))
 		after, statErr := in.Stat()
@@ -118,9 +137,15 @@ func Watch(ctx context.Context, dir string, cursor Cursor) ([]Candidate, Cursor,
 			return nil, cursor, errors.New("watch input changed during read")
 		}
 		out = append(out, Candidate{Key: name, Name: name, Bytes: raw})
+		total += int64(len(raw))
 		next.After = name
 	}
-	if len(chosen) == 0 {
+	// A short batch that ran to the end has passed the last name. Unless it
+	// started from the first name, the next poll starts there again, so a
+	// name that sorts before the cursor is not held back while later names
+	// keep arriving. A batch that started from the first name has seen every
+	// name: the next poll looks only for later names, and an empty one wraps.
+	if complete && len(chosen) < watchBatchFiles && cursor.After != "" {
 		next.After = ""
 	}
 	return out, next, nil
