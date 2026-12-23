@@ -166,6 +166,22 @@ test('the Portainer backup service accepts the repository password from a file a
   for (const name of Object.keys(backup.environment)) assert.doesNotMatch(name, APP_ONLY, name + ' belongs to the app');
 });
 
+test('the Portainer variable reference lists exactly the variables the stack reads', async () => {
+  const root = path.resolve(__dirname, '..');
+  const stack = await fs.readFile(path.join(root, 'compose.portainer.yaml'), 'utf8');
+  const reference = await fs.readFile(path.join(root, '.env.production.example'), 'utf8');
+  const used = new Set([...stack.matchAll(/\$\{([A-Z][A-Z0-9_]*)/g)].map(match => match[1]));
+  const listed = new Set([...reference.matchAll(/^(?:# )?([A-Z][A-Z0-9_]*)=/gm)].map(match => match[1]));
+  assert.ok(used.size > 40, 'the stack variables were found');
+  // docs/portainer.md promises that the reference lists every accepted value.
+  assert.deepEqual([...used].filter(name => !listed.has(name)).sort(), []);
+  assert.deepEqual([...listed].filter(name => !used.has(name)).sort(), [], 'every listed variable must reach the stack');
+  // A Portainer .env import may keep trailing text as part of the value.
+  for (const line of reference.split('\n')) {
+    if (/^(?:# )?[A-Z][A-Z0-9_]*=/.test(line)) assert.doesNotMatch(line, /\s#/, 'explanations belong on their own line: ' + line);
+  }
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
