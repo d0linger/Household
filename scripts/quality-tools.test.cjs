@@ -247,6 +247,24 @@ test('the secret initializers keep SYSTEM access and create files the caller own
   assert.match(ps, /& icacls \$taskSecrets \/inheritance:r \/grant:r "\$\{taskIdentity\}:\(OI\)\(CI\)F" 'SYSTEM:\(OI\)\(CI\)F' \/Q \| Out-Null\r?\n\s*if \(\$LASTEXITCODE\) \{throw/);
 });
 
+test('CI tools pinned outside Dependabot are listed for the manual review', async () => {
+  const root = path.resolve(__dirname, '..');
+  const workflows = path.join(root, '.github', 'workflows');
+  const tools = new Set();
+  for (const name of await fs.readdir(workflows)) {
+    const text = await fs.readFile(path.join(workflows, name), 'utf8');
+    for (const match of text.matchAll(/go install ([^\s@]+)@v[0-9]/g)) tools.add(match[1].split('/').filter(part => !/^v\d+$/.test(part)).at(-1));
+    if (/releases\/download\/v\$\{task_version\}\/trivy_/.test(text)) tools.add('Trivy');
+  }
+  assert.ok(tools.size >= 6, 'the version-pinned CI tools were found: ' + [...tools]);
+  const dependabot = await fs.readFile(path.join(root, '.github', 'dependabot.yml'), 'utf8');
+  const audit = await fs.readFile(path.join(root, 'docs', 'dependencies.md'), 'utf8');
+  for (const tool of tools) {
+    assert.match(dependabot, new RegExp('^#.*\\b' + tool + '\\b', 'm'), 'dependabot.yml names ' + tool);
+    assert.ok(audit.includes(tool), 'docs/dependencies.md names ' + tool);
+  }
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);

@@ -1,4 +1,8 @@
 version: 2
+# Dependabot cannot see the CI tools that the workflows install by version:
+# golangci-lint, gosec, govulncheck, actionlint and gitleaks (go install) and
+# Trivy (release archive with a pinned SHA-256). Review them by hand with the
+# dependency audit in docs/dependencies.md.
 updates:
   - package-ecosystem: gomod
     target-branch: dev
