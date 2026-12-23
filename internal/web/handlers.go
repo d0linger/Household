@@ -12,6 +12,7 @@ import (
 
 	"household/internal/audit"
 	"household/internal/auth"
+	"household/internal/backupplan"
 	"household/internal/buildinfo"
 	"household/internal/i18n"
 	"household/internal/metrics"
@@ -660,18 +661,32 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/notifications", http.StatusSeeOther)
 }
 
+// purgeBackupReference reports whether reference can name a verified backup
+// run: its UUID or its full snapshot ID, the two forms the owner purge
+// command matches. Anything else could never authorize a purge.
+func purgeBackupReference(reference string) bool {
+	return value.ValidUUID(reference) || backupplan.ValidSnapshot(reference)
+}
+
 func (s *Server) requestPurge(w http.ResponseWriter, r *http.Request) {
 	id := identity(r)
 	mid := r.PathValue("module")
-	if id.Role != "admin" || !id.Recent() {
+	if id.Role != "admin" {
 		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	if !id.Recent() {
+		s.fail(w, r, auth.ErrRecent)
 		return
 	}
 	if _, ok := s.Store.Module(mid); !ok {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	if r.FormValue("confirm") != mid || r.FormValue("backup_reference") == "" {
+	// Run IDs and snapshot IDs are stored in lower case; pasted IDs may carry
+	// surrounding whitespace or upper case.
+	reference := strings.ToLower(strings.TrimSpace(r.FormValue("backup_reference")))
+	if r.FormValue("confirm") != mid || !purgeBackupReference(reference) {
 		s.fail(w, r, store.Invalid{Message: "Modulkennung und geprüften Wiederherstellungspunkt angeben"})
 		return
 	}
@@ -686,11 +701,13 @@ func (s *Server) requestPurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
-	if err = auth.LockSession(r.Context(), tx, id); err != nil {
-		s.fail(w, r, store.ErrForbidden)
+	// Freshness is rechecked under the session lock: the identity was loaded
+	// before the transaction began.
+	if err = auth.LockRecentSession(r.Context(), tx, id); err != nil {
+		s.fail(w, r, err)
 		return
 	}
-	_, err = tx.Exec(r.Context(), "INSERT INTO core.module_purge_requests(household_id,module_id,expected_generation,requested_by,backup_reference) VALUES($1,$2,$3,$4,$5)", id.HouseholdID, mid, states[mid].Generation, id.UserID, r.FormValue("backup_reference"))
+	_, err = tx.Exec(r.Context(), "INSERT INTO core.module_purge_requests(household_id,module_id,expected_generation,requested_by,backup_reference) VALUES($1,$2,$3,$4,$5)", id.HouseholdID, mid, states[mid].Generation, id.UserID, reference)
 	if err == nil {
 		err = tx.Commit(r.Context())
 	}

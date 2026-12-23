@@ -311,7 +311,7 @@ Purge is deliberate maintenance:
 
 1. Pause the module.
 2. Create/verify a recent backup.
-3. Sign in freshly and request deletion in settings by entering the module ID and verified backup ID/snapshot.
+3. Sign in freshly and request deletion in settings by entering the module ID and the verified backup's run UUID or full 64-character snapshot ID (*Copy ID* on the backup page). An older sign-in first opens the confirmation dialog; the request rechecks it when it is stored.
 4. Obtain that request's UUID from the owner database/operator tooling. Requests expire after 30 minutes.
 5. Execute the exact request with the separate owner-credential service:
 
