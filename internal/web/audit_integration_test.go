@@ -3,12 +3,16 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"household/internal/audit"
 	"household/internal/database"
@@ -525,4 +529,97 @@ func testAuditPurge(t *testing.T, f *integrationFixture) {
 	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.audit_log WHERE request_id=$1 AND resource_id=$2 AND action='DELETE' AND actor_kind='operator'", request, record["id"]).Scan(&deleted); err != nil || deleted != 1 {
 		t.Fatalf("TRUNCATE omitted deleted row: %d/%v", deleted, err)
 	}
+}
+
+// commitCanceller cancels a request context right after the next successful
+// COMMIT on its connections, as a client disconnecting at that moment would.
+type commitCanceller struct {
+	cancel context.CancelFunc
+	armed  atomic.Bool
+}
+
+type tracedStatement struct{}
+
+func (c *commitCanceller) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, tracedStatement{}, data.SQL)
+}
+
+func (c *commitCanceller) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	statement, _ := ctx.Value(tracedStatement{}).(string)
+	if data.Err == nil && strings.EqualFold(strings.TrimSpace(statement), "commit") && c.armed.CompareAndSwap(true, false) {
+		c.cancel()
+	}
+}
+
+// A module change holds the module gate, so every request waits for it. It
+// must not also wait for the household barrier until the statement timeout:
+// it answers busy quickly and releases the gate. Once it committed, the state
+// snapshot is reloaded even when the request ended at that moment.
+func TestModuleChangeWaitsBoundedAndReloadsAfterCommit(t *testing.T) {
+	f := newIntegrationFixture(t)
+	const mid = "shopping"
+	t.Run("busy household barrier", func(t *testing.T) {
+		barrier, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = barrier.Rollback(context.WithoutCancel(f.ctx)) }()
+		if _, err = barrier.Exec(f.ctx, "SELECT id FROM core.households FOR SHARE"); err != nil {
+			t.Fatal(err)
+		}
+		state := f.app.Store.States()[mid]
+		started := time.Now()
+		err = f.app.Store.SetModule(f.ctx, f.identity, mid, false, state.Version, value.UUID())
+		if elapsed := time.Since(started); !errors.Is(err, store.ErrBusy) || elapsed > 6*time.Second {
+			t.Fatalf("module change behind a held household barrier: %v after %s", err, elapsed)
+		}
+		if !f.app.Store.TryReadGate() {
+			t.Fatal("a failed module change kept the module gate")
+		}
+		f.app.Store.Gate.RUnlock()
+		if err = barrier.Rollback(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err = f.app.Store.SetModule(f.ctx, f.identity, mid, false, state.Version, value.UUID()); err != nil {
+			t.Fatalf("module change after the barrier: %v", err)
+		}
+		if err = f.app.Store.LoadStates(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("reload after commit", func(t *testing.T) {
+		config, err := pgxpool.ParseConfig(os.Getenv("HOUSEHOLD_TEST_APP_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		tracer := &commitCanceller{cancel: cancel}
+		config.ConnConfig.Tracer = tracer
+		config.MaxConns = 2
+		pool, err := pgxpool.NewWithConfig(f.ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		records := store.New(pool, f.app.Store.Modules)
+		if err = records.LoadStates(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		state := records.States()[mid]
+		enable, want := state.State != "enabled", "enabled"
+		if !enable {
+			want = "disabled"
+		}
+		tracer.armed.Store(true)
+		if err = records.SetModule(request, f.identity, mid, enable, state.Version, value.UUID()); err != nil {
+			t.Fatalf("committed module change reported failure: %v", err)
+		}
+		if request.Err() == nil {
+			t.Fatal("the request context was not cancelled after the commit")
+		}
+		if got := records.States()[mid]; got.State != want || got.Version != state.Version+1 {
+			t.Fatalf("state snapshot after the committed change: %+v, want %s", got, want)
+		}
+	})
 }

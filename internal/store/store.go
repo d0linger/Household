@@ -41,6 +41,10 @@ var ErrMaintenanceBusy = fmt.Errorf("sicherung oder wartung läuft gerade; %w", 
 // occupying a connection until the statement timeout.
 const barrierWait = "3s"
 
+// moduleLockWait bounds each lock wait of a module change, which holds the
+// module gate meanwhile.
+const moduleLockWait = "2s"
+
 // UploadQuotaUsedQuery sums every attachment the household still stores. Rows
 // leave core.attachments only when the file tombstone worker removes the file,
 // so orphaned and purged bytes keep counting until they are really gone;
@@ -164,11 +168,33 @@ func (s *Store) SetModule(ctx context.Context, id auth.Identity, mid string, ena
 		return err
 	}
 	defer s.Gate.Unlock()
+	if err := s.changeModule(ctx, id, mid, enabled, version, requestID); err != nil {
+		if lockNotAvailable(err) {
+			return ErrBusy
+		}
+		return err
+	}
+	// The change is committed: reload the snapshot even when the request ended
+	// meanwhile, so a disconnecting client never reports a committed change as
+	// failed.
+	reload, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.LoadStates(reload)
+}
+
+// changeModule commits one module state change. Every request waits for the
+// module gate the caller holds, so each lock wait inside is bounded: behind a
+// backup snapshot start, a purge or a long mutation the change answers busy
+// instead of stalling the application until the statement timeout.
+func (s *Store) changeModule(ctx context.Context, id auth.Identity, mid string, enabled bool, version int64, requestID string) error {
 	tx, err := audit.Begin(ctx, s.Pool)
 	if err != nil {
 		return err
 	}
 	defer rollback(tx)
+	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout = '"+moduleLockWait+"'"); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR UPDATE", id.HouseholdID); err != nil {
 		return err
 	}
@@ -192,10 +218,7 @@ func (s *Store) SetModule(ctx context.Context, id auth.Identity, mid string, ena
 	if err = Audit(ctx, tx, id, mid, "module", "", "module_"+state, requestID); err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
-	}
-	return s.LoadStates(ctx)
+	return tx.Commit(ctx)
 }
 
 // lockGate takes the module gate for writing without queueing behind readers.
