@@ -187,9 +187,9 @@ test('local race and integration runners use the CI build tags and escape databa
   assert.match(shard, /tags: 'integration,testtools'/, 'CI shards define the reference tags');
   for (const file of ['scripts/test-race.ps1', 'scripts/test-integration.ps1']) {
     const text = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
-    const commands = [...text.matchAll(/go test [^'\r\n]*/g)].map(match => match[0]);
+    const commands = [...text.matchAll(/go test [^\r\n]*/g)].map(match => match[0]);
     assert.ok(commands.length > 0, file + ' runs go test');
-    for (const command of commands) assert.match(command, /-tags=integration,testtools(?=\s|$)/, file + ': ' + command);
+    for (const command of commands) assert.match(command, /-tags=integration,testtools(?=['\s]|$)/, file + ': ' + command);
     // Secret files end with a newline, and generated passwords may contain URL syntax.
     const reads = text.split(/\r?\n/).filter(line => line.includes(".local/secrets/") && line.includes('ReadAllText'));
     assert.ok(reads.length >= 3, file + ' reads the database passwords');
@@ -328,6 +328,21 @@ test('the recovery test replaces the fixture environment after --env-file, not a
   // Reordering the base docker arguments must not overwrite another argument silently.
   assert.doesNotMatch(text, /\$taskAutoArguments\[\d+\]\s*=/);
   assert.match(text, /\$taskEnvironmentIndex=\$taskAutoArguments\.IndexOf\('--env-file'\)\+1\r?\n\s*if\(\$taskEnvironmentIndex -lt 1 -or \$taskAutoArguments\[\$taskEnvironmentIndex\] -ne \$taskEnvironment\)\{throw/);
+});
+
+test('PowerShell scripts quote native arguments that contain a comma', async () => {
+  const root = path.resolve(__dirname, '..');
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.ps1'], {cwd: root, encoding: 'utf8', windowsHide: true}).split('\0').filter(Boolean);
+  assert.ok(files.length >= 5, 'the PowerShell scripts were found');
+  const unquoted = [];
+  for (const file of files) {
+    (await fs.readFile(path.join(root, file), 'utf8')).split(/\r?\n/).forEach((line, index) => {
+      const bare = line.replace(/'(?:[^']|'')*'/g, "''").replace(/"(?:[^"`]|`.)*"/g, '""');
+      // PowerShell parses an unquoted -name=a,b as a parameter followed by an array and refuses the script.
+      if (/(?:^|[\s(])-[A-Za-z][\w-]*=[^\s'"]*,/.test(bare)) unquoted.push(file + ':' + (index + 1));
+    });
+  }
+  assert.deepEqual(unquoted, []);
 });
 
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
