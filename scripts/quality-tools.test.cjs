@@ -8,7 +8,7 @@ const {createHash} = require('node:crypto');
 const {execFileSync, spawnSync} = require('node:child_process');
 const {summarize} = require('./check-coverage.cjs');
 const {inspect} = require('./check-oci.cjs');
-const {checkActions, checkWorkflow} = require('./check-workflows.cjs');
+const {checkActions, checkWorkflow, productionRoleStatements} = require('./check-workflows.cjs');
 const {parseDocument} = require('yaml');
 const {resolveBrowserPrivateRoot} = require('./browser-private-root.cjs');
 const {PG_IMAGE} = require('./notification-browser-fixture.cjs');
@@ -307,6 +307,54 @@ test('workflow policy rejects unbounded runner jobs and uncancelled superseded c
     assert.match(checkWorkflow(JSON.stringify(workflow)).join('\n'), /cancel superseded/);
   }
   assert.deepEqual(checkWorkflow('name: first\nname: duplicate'), ['Invalid workflow YAML']);
+});
+
+const CI_ROLE_SQL = [
+  "CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-owner-only';",
+  "CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-app-only';",
+  'ALTER DATABASE household_test OWNER TO household_owner;',
+  'REVOKE ALL ON DATABASE household_test FROM PUBLIC;',
+  'GRANT CONNECT ON DATABASE household_test TO household_app,household_owner;',
+  'REVOKE CREATE ON SCHEMA public FROM PUBLIC;',
+];
+
+function roleWorkflow(sql, ports = ['127.0.0.1:5432:5432']) {
+  const workflow = workflowFixture(), job = workflow.jobs.Checks;
+  job.services = {postgres: {image: 'postgres:18-alpine@sha256:' + 'a'.repeat(64), ports}};
+  job.steps.push({name: 'Initialize isolated roles', env: {PGPASSWORD: 'ci-database-only'},
+    run: "psql -h localhost -U postgres -d household_test -v ON_ERROR_STOP=1 <<'SQL'\n" + sql.join('\n') + '\nSQL\n'});
+  return JSON.stringify(workflow);
+}
+
+test('workflow policy creates CI database roles exactly like production', async () => {
+  const init = await fs.readFile(path.join(__dirname, '..', 'deploy/postgres/init.sh'), 'utf8');
+  assert.deepEqual(productionRoleStatements(init), [
+    'CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD <password>',
+    'CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD <password>',
+    'ALTER DATABASE <database> OWNER TO household_owner',
+    'REVOKE ALL ON DATABASE <database> FROM PUBLIC',
+    'GRANT CONNECT ON DATABASE <database> TO household_app,household_owner',
+    'REVOKE CREATE ON SCHEMA public FROM PUBLIC',
+  ]);
+  assert.deepEqual(checkWorkflow(roleWorkflow(CI_ROLE_SQL)), []);
+  const weakened = [
+    CI_ROLE_SQL.map(line => line.replace(' NOINHERIT', '')),
+    CI_ROLE_SQL.map(line => line.replace('NOCREATEROLE', 'CREATEROLE')),
+    [...CI_ROLE_SQL, 'GRANT CREATE ON DATABASE household_test TO household_app;'],
+    [...CI_ROLE_SQL].reverse(),
+    ...CI_ROLE_SQL.map((_, index) => CI_ROLE_SQL.filter((__, other) => other !== index)),
+  ];
+  for (const sql of weakened) assert.match(checkWorkflow(roleWorkflow(sql)).join('\n'), /exactly like deploy\/postgres\/init\.sh/);
+  const unparsable = JSON.parse(roleWorkflow(CI_ROLE_SQL));
+  unparsable.jobs.Checks.steps.at(-1).run = 'psql -c "CREATE ROLE household_app LOGIN"';
+  assert.match(checkWorkflow(JSON.stringify(unparsable)).join('\n'), /exactly like deploy\/postgres\/init\.sh/);
+});
+
+test('workflow policy publishes CI service ports on loopback only', () => {
+  assert.deepEqual(checkWorkflow(roleWorkflow(CI_ROLE_SQL, ['127.0.0.1:55434:5432'])), []);
+  for (const ports of [['5432:5432'], ['0.0.0.0:5432:5432'], ['[::]:5432:5432'], [5432], '127.0.0.1:5432:5432', ['127.0.0.1:5432:5432', '5433:5432']]) {
+    assert.match(checkWorkflow(roleWorkflow(CI_ROLE_SQL, ports)).join('\n'), /127\.0\.0\.1 only/, JSON.stringify(ports));
+  }
 });
 
 test('coverage weights statements and merges duplicate instrumentation', () => {

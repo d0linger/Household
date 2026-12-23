@@ -18,7 +18,7 @@ jobs:
       postgres:
         image: postgres:18-alpine@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff
         env: {POSTGRES_DB: household_test, POSTGRES_PASSWORD: ci-database-only}
-        ports: ['5432:5432']
+        ports: ['127.0.0.1:5432:5432']
         options: --health-cmd="pg_isready -U postgres -d household_test" --health-interval=3s --health-timeout=3s --health-retries=15
     env:
       HOUSEHOLD_TEST_OWNER_URL: postgres://household_owner:ci-owner-only@localhost:5432/household_test?sslmode=disable
@@ -48,9 +48,11 @@ jobs:
         env: {PGPASSWORD: ci-database-only}
         run: |
           psql -h localhost -U postgres -d household_test -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-owner-only';
-          CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-app-only';
+          CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-owner-only';
+          CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-app-only';
           ALTER DATABASE household_test OWNER TO household_owner;
+          REVOKE ALL ON DATABASE household_test FROM PUBLIC;
+          GRANT CONNECT ON DATABASE household_test TO household_app,household_owner;
           REVOKE CREATE ON SCHEMA public FROM PUBLIC;
           SQL
       - run: go build -o bin/household ./cmd/household
@@ -165,9 +167,11 @@ jobs:
         env: {PGPASSWORD: ci-database-only}
         run: |
           psql -h localhost -p 55434 -U postgres -d household_test -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-owner-only';
-          CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-app-only';
+          CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-owner-only';
+          CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-app-only';
           ALTER DATABASE household_test OWNER TO household_owner;
+          REVOKE ALL ON DATABASE household_test FROM PUBLIC;
+          GRANT CONNECT ON DATABASE household_test TO household_app,household_owner;
           REVOKE CREATE ON SCHEMA public FROM PUBLIC;
           SQL
       - name: Build production application for notification browser checks
