@@ -822,12 +822,11 @@ func moveFile(from, to string) error {
 
 // RecoverRestore completes or undoes a live restore interrupted by a crash
 // or restart, using its journal. Without a journal it only fails restore
-// work whose service stopped.
+// work whose service stopped. While another process holds the restore lock,
+// it returns errRestoreBusy: that process may be restoring or rolling back
+// right now, so nothing was recovered.
 func (s *Service) RecoverRestore(ctx context.Context) error {
 	unlock, err := acquireRestoreLock()
-	if errors.Is(err, errRestoreBusy) {
-		return nil // another process is restoring right now
-	}
 	if err != nil {
 		return err
 	}

@@ -59,13 +59,20 @@ func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superu
 		if journalErr != nil || pending == nil {
 			return nil, errors.Join(err, journalErr)
 		}
-		if recoverErr := service.RecoverRestore(ctx); recoverErr != nil {
+		recoverErr := service.RecoverRestore(ctx)
+		switch {
+		case recoverErr == nil:
+			service.Recovered = true
+		case errors.Is(recoverErr, errRestoreBusy):
+			// Another process holds the restore lock and finishes its own
+			// switch; the live database may be back already. Nothing was
+			// recovered here, so Recovered stays false.
+		default:
 			return nil, errors.Join(err, recoverErr)
 		}
-		service.Recovered = true
 		if service.Pool() == nil {
 			if err = service.reopen(ctx); err != nil {
-				return nil, err
+				return nil, errors.Join(err, recoverErr)
 			}
 		}
 		return service, nil
@@ -121,7 +128,9 @@ const tickBudget = 6 * time.Hour
 // Run completes an interrupted live restore, then ticks every 30 seconds
 // until ctx ends.
 func (s *Service) Run(ctx context.Context) error {
-	if err := s.RecoverRestore(ctx); err != nil {
+	// A busy restore lock belongs to a restore in another process; Tick
+	// waits for that lock and recovers a journal that remains.
+	if err := s.RecoverRestore(ctx); err != nil && !errors.Is(err, errRestoreBusy) {
 		s.Log.Error("interrupted restore recovery failed", "code", ResultCode(err))
 	}
 	go s.reportLiveness(ctx)
