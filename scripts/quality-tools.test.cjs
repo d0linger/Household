@@ -323,6 +323,13 @@ test('every fuzzing job keeps the failing inputs of its packages', async () => {
   assert.ok(fuzzJobs >= 2, 'the fuzzing jobs were found');
 });
 
+test('the recovery test replaces the fixture environment after --env-file, not at a fixed index', async () => {
+  const text = await fs.readFile(path.join(__dirname, 'test-recovery.ps1'), 'utf8');
+  // Reordering the base docker arguments must not overwrite another argument silently.
+  assert.doesNotMatch(text, /\$taskAutoArguments\[\d+\]\s*=/);
+  assert.match(text, /\$taskEnvironmentIndex=\$taskAutoArguments\.IndexOf\('--env-file'\)\+1\r?\n\s*if\(\$taskEnvironmentIndex -lt 1 -or \$taskAutoArguments\[\$taskEnvironmentIndex\] -ne \$taskEnvironment\)\{throw/);
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
