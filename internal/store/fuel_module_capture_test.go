@@ -45,6 +45,35 @@ func TestFuelModuleCaptureReceiptRetainsExactSourceEvidence(t *testing.T) {
 	}
 }
 
+func TestFuelModuleCaptureReadsGermanDigitGrouping(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, text string
+		want             map[string]string
+	}{
+		{"receipt grouping", "receipt", "KM-Stand: 123.456 km\nGesamt 1.234,56 EUR\nDiesel 12.345 l",
+			map[string]string{"odometer": "123456", "total_minor": "123456", "quantity": "12.345"}},
+		{"receipt several groups", "receipt", "Summe 1.234.567,89\nKilometerstand 1.234.567",
+			map[string]string{"total_minor": "123456789", "odometer": "1234567"}},
+		{"receipt ungrouped total", "receipt", "Summe EUR 1234,56", map[string]string{"total_minor": "123456"}},
+		{"odometer display grouping", "odometer", "123.456", map[string]string{"odometer": "123456"}},
+		{"odometer grouping with decimal comma", "odometer", "123.456,7", map[string]string{"odometer": "123456.7"}},
+		{"odometer decimal point", "odometer", "123.4", map[string]string{"odometer": "123.4"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := fuelModuleCaptureSuggestions(tc.kind, tc.text, fuelUnitAttachmentID, Record{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := got["values"].(Record)
+			for field, want := range tc.want {
+				if values[field] != want {
+					t.Fatalf("%s = %#v; want %s", field, values[field], want)
+				}
+			}
+		})
+	}
+}
+
 func TestFuelModuleCaptureAmbiguityNeverChoosesLastCandidate(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, field string
