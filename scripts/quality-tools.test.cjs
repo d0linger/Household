@@ -214,6 +214,27 @@ test('the Docker build context leaves out tests and stale exceptions', async () 
   for (const pattern of embeds) assert.doesNotMatch(pattern, /_test\.go$|\*\.go$/, 'an embedded file would be missing from the image: ' + pattern);
 });
 
+test('local database runners read trimmed secrets and restore the caller session', async () => {
+  for (const file of ['run-review-server.ps1', 'test-integration.ps1']) {
+    const text = await fs.readFile(path.join(__dirname, file), 'utf8');
+    const reads = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.includes('.local/secrets/') && line.includes('ReadAllText'));
+    assert.ok(reads.length >= 3, file + ' reads the local secrets');
+    for (const line of reads) {
+      assert.match(line, /\)\)\.TrimEnd\("`r","`n"\)\)?$/, file + ' trims: ' + line);
+      if (/_password'/.test(line)) assert.match(line, /^\$task\w+=\[uri\]::EscapeDataString\(/, file + ' escapes: ' + line);
+    }
+    // Leaked values would override .env for later commands in the same session.
+    const assigned = new Set([...text.matchAll(/^\s*\$env:([A-Z_]+)=/gm)].map(match => match[1]));
+    const snapshot = text.match(/foreach\(\$taskName in @\(([^)]*)\)\)\{\$taskPrevious\[\$taskName\]=\[Environment\]::GetEnvironmentVariable\(\$taskName\)\}/);
+    assert.ok(snapshot, file + ' saves the variables it sets');
+    const saved = new Set([...snapshot[1].matchAll(/'([A-Z_]+)'/g)].map(match => match[1]));
+    assert.ok(assigned.size >= 4, file + ' sets the runner variables');
+    assert.deepEqual([...assigned].filter(name => !saved.has(name)), [], file + ' restores every variable it sets');
+    assert.match(text, /\}\s*finally\s*\{\s*foreach\(\$taskName in \$taskPrevious\.Keys\)\{\[Environment\]::SetEnvironmentVariable\(\$taskName,\$taskPrevious\[\$taskName\]\)\}\s*Pop-Location\s*\}\s*$/, file + ' restores in finally');
+    assert.ok(text.indexOf('Push-Location $taskRoot') < text.indexOf('try {') && !/Set-Location/.test(text), file + ' returns to the caller directory');
+  }
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
