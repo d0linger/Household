@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
+const {execFileSync, spawnSync} = require('node:child_process');
 const {summarize} = require('./check-coverage.cjs');
 const {inspect} = require('./check-oci.cjs');
 const {checkActions, checkWorkflow} = require('./check-workflows.cjs');
@@ -412,3 +413,75 @@ for (const [name, change, message] of [
   ['invalid SBOM structure', {badSBOM:{spdxVersion:'garbage',packages:'not packages'}}, /no populated SPDX/],
   ['invalid provenance structure', {badProvenance:{builder:{}}}, /no build provenance/],
 ]) test('OCI rejects ' + name, async t => assert.rejects(inspect(await fixture(t, change)), message));
+
+// A throwaway repository with its own empty Git configuration, so user settings
+// such as autocrlf, hooks or signing never change what the fixture records.
+async function migrationHistory(t) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'household-migration-guard-'));
+  t.after(async () => {
+    if (path.dirname(directory) !== os.tmpdir() || !path.basename(directory).startsWith('household-migration-guard-')) throw Error('Unsafe fixture cleanup');
+    await fs.rm(directory, {recursive: true, force: true});
+  });
+  const repo = path.join(directory, 'repo'), migrations = 'internal/database/migrations/core';
+  await fs.mkdir(path.join(repo, migrations), {recursive: true});
+  await fs.mkdir(path.join(repo, 'deploy'));
+  await fs.writeFile(path.join(directory, 'gitconfig'), '');
+  const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(directory, 'gitconfig'),
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid'};
+  delete env.MIGRATION_BASE;
+  const git = (args, input) => execFileSync('git', args, {cwd: repo, env, input, encoding: 'utf8', timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']}).trim();
+  const write = (name, text) => fs.writeFile(path.join(repo, migrations, name), text);
+  // The manifest always matches the working tree, so only the history check can object.
+  const commit = async ({add = true} = {}) => {
+    const manifest = {};
+    for (const name of (await fs.readdir(path.join(repo, migrations))).sort()) {
+      manifest['core/' + name] = createHash('sha256').update(await fs.readFile(path.join(repo, migrations, name))).digest('hex');
+    }
+    await fs.writeFile(path.join(repo, 'deploy/migration-checksums.json'), JSON.stringify(manifest, null, 2) + '\n');
+    git(add ? ['add', '--all', '--', 'internal', 'deploy'] : ['add', '--', 'deploy']);
+    git(['commit', '--quiet', '--message', 'fixture change']);
+  };
+  git(['init', '--quiet']);
+  await write('000001_init.up.sql', 'CREATE TABLE core.example (id bigint);\n');
+  await write('000001_init.down.sql', 'DROP TABLE core.example;\n');
+  await commit();
+  const base = git(['rev-parse', 'HEAD']);
+  const check = () => spawnSync(process.execPath, [path.join(__dirname, 'check-migrations.cjs')], {
+    cwd: repo, env: {...env, MIGRATION_BASE: base}, encoding: 'utf8', timeout: 15000, windowsHide: true,
+  });
+  return {repo, migrations, git, write, commit, check};
+}
+
+for (const [name, change] of [
+  ['modification', async f => { await f.write('000001_init.up.sql', 'CREATE TABLE core.example (id bigint, note text);\n'); await f.commit(); }],
+  ['deletion', async f => { await fs.rm(path.join(f.repo, f.migrations, '000001_init.down.sql')); await f.commit(); }],
+  ['rename', async f => { f.git(['mv', f.migrations + '/000001_init.up.sql', f.migrations + '/000002_init.up.sql']); await f.commit(); }],
+  ['rename with an edit', async f => {
+    f.git(['mv', f.migrations + '/000001_init.up.sql', f.migrations + '/000002_init.up.sql']);
+    await f.write('000002_init.up.sql', 'CREATE TABLE core.example (id bigint);\n-- renumbered\n');
+    await f.commit();
+  }],
+  ['type change', async f => {
+    // Record a symbolic link in place of the file without needing symlink rights.
+    const oid = f.git(['hash-object', '-w', '--stdin'], '000001_init.down.sql');
+    f.git(['update-index', '--cacheinfo', '120000,' + oid + ',' + f.migrations + '/000001_init.up.sql']);
+    await f.commit({add: false});
+  }],
+]) test('migration guard rejects a ' + name + ' of a shipped migration', async t => {
+  const fixture = await migrationHistory(t);
+  await change(fixture);
+  const result = fixture.check();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Existing migrations must not be modified/);
+  assert.match(result.stderr, /core\/000001_init\.(?:up|down)\.sql/);
+});
+
+test('migration guard accepts a change that only adds migrations', async t => {
+  const fixture = await migrationHistory(t);
+  await fixture.write('000002_note.up.sql', 'ALTER TABLE core.example ADD COLUMN note text;\n');
+  await fixture.write('000002_note.down.sql', 'ALTER TABLE core.example DROP COLUMN note;\n');
+  await fixture.commit();
+  const result = fixture.check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Verified 4 migration checksums and immutable history\./);
+});
