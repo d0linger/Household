@@ -22,6 +22,27 @@ test('CI PostgreSQL services match the browser fixture identity guard', async ()
   }
 });
 
+// The digest is copied into Compose files, CI services and rehearsal scripts. Every
+// copy must move together: an update that reaches only some of them tests and ships
+// different database images. Documentation keeps historical digests on purpose.
+test('every PostgreSQL image reference in tracked files uses the one pinned digest', async () => {
+  const root = path.resolve(__dirname, '..');
+  const files = execFileSync('git', ['ls-files', '-z'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0')
+    .filter(file => file && !file.startsWith('docs/') && !file.endsWith('.test.cjs') && !/\.(?:png|jpe?g|webp|gif|ico|zip|pdf|woff2?|ttf)$/i.test(file));
+  const references = [];
+  for (const file of files) {
+    const text = await fs.readFile(path.join(root, file), 'utf8').catch(error => error.code === 'ENOENT' ? '' : Promise.reject(error));
+    for (const match of text.matchAll(/\bpostgres:[0-9][^\s'"`)]*/g)) references.push({file, image: match[0]});
+  }
+  const located = references.map(reference => reference.file).sort();
+  for (const file of ['compose.yaml', 'compose.portainer.yaml', 'compose.test.yaml', 'scripts/notification-browser-fixture.cjs',
+    'scripts/run-fuel-module-browser.ps1', 'scripts/test-backup-operations.sh', 'scripts/test-recovery.ps1']) {
+    assert.ok(located.includes(file), file + ' must keep its pinned PostgreSQL image');
+  }
+  assert.ok(references.length >= 11, 'expected every known copy, found:\n' + located.join('\n'));
+  for (const {file, image} of references) assert.equal(image, PG_IMAGE, file);
+});
+
 // Compose merge keys (<<) must be resolved; otherwise anchored settings stay a
 // literal "<<" entry and every assertion about them passes vacuously.
 async function composeServices(file) {
@@ -143,6 +164,26 @@ test('the Portainer backup service accepts the repository password from a file a
     assert.ok(Object.hasOwn(backup.environment, name), name);
   }
   for (const name of Object.keys(backup.environment)) assert.doesNotMatch(name, APP_ONLY, name + ' belongs to the app');
+});
+
+test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
+  const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
+  assert.equal(document.errors.length, 0);
+  const {updates} = document.toJS();
+  const ecosystems = updates.map(update => update['package-ecosystem']);
+  assert.deepEqual([...ecosystems].sort(), ['docker', 'docker-compose', 'github-actions', 'gomod', 'npm']);
+  for (const update of updates) {
+    assert.equal(update['target-branch'], 'dev');
+    assert.equal(update.directory, '/');
+    assert.deepEqual(update.schedule, {interval: 'weekly', day: 'monday'});
+    assert.ok(Number.isInteger(update['open-pull-requests-limit']) && update['open-pull-requests-limit'] <= 5);
+  }
+  const byEcosystem = Object.fromEntries(updates.map(update => [update['package-ecosystem'], update]));
+  // The golang.org/x modules require each other; separate PRs conflict in go.mod and go.sum.
+  assert.deepEqual(byEcosystem.gomod.groups, {'golang-x': {patterns: ['golang.org/x/*']}});
+  assert.deepEqual(byEcosystem.npm.groups, {'browser-tooling': {patterns: ['playwright', '@axe-core/playwright']}});
+  // A new PostgreSQL major cannot open an existing data directory.
+  assert.deepEqual(byEcosystem['docker-compose'].ignore, [{'dependency-name': 'postgres', 'update-types': ['version-update:semver-major']}]);
 });
 
 test('Gosec keeps every package below the loader argument boundary without omitting source', async () => {
