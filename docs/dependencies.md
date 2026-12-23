@@ -2,6 +2,40 @@
 
 Household pins production dependencies and images so a release can be rebuilt and reviewed. Check the versions that are **declared and actually used**; the Go module graph also lists modules mentioned only by dependencies' `go.mod` files. Those graph entries do not become Household runtime dependencies merely by appearing in `go list -m all`.
 
+## Security update on 23 December 2026
+
+The scheduled security maintenance on `main` failed on 15 and 21 December. The production image published on 2 December was built with Go 1.27.4 and `golang.org/x/net` 0.63.0. govulncheck found six standard-library vulnerabilities that Household calls, all fixed in Go 1.27.5:
+
+| Advisory | Package | Example call path in Household |
+| --- | --- | --- |
+| GO-2026-7037 | `net/http` | Form parsing of the sign-in page (`web.Server.login`), so it is reachable before sign-in; also attachment uploads. |
+| GO-2026-7038 | `encoding/json` | Decoding stored records and the fuel export. |
+| GO-2026-7039 | `mime/multipart` | Multipart upload parsing (`web.require`). |
+| GO-2026-7049 | `net/http` | Outgoing requests of the meter feed and the update check. |
+| GO-2026-7051 | `net/http`, `golang.org/x/net` | Outgoing requests of the meter feed and the update check. |
+| GO-2026-7052 | `net/http` HTTP/2, `golang.org/x/net` | The HTTP/2 server and client code. |
+
+GO-2026-7051 and GO-2026-7052 also affect `golang.org/x/net` before 0.64.0. The update:
+
+| Surface | Change |
+| --- | --- |
+| Go toolchain | `go 1.27.5` in `go.mod`; the builder image is `golang:1.27.5-alpine3.24`, pinned to its registry digest. CI derives its Go version from `go.mod`, and `check-workflows` requires the builder to match. |
+| Go modules | `golang.org/x/net` 0.65.0, `golang.org/x/crypto` 0.62.0, `golang.org/x/text` 0.45.0 and `filippo.io/age` 1.4.0. `go mod tidy` raised `golang.org/x/sys` to 0.51.0 and `golang.org/x/term` to 0.49.0. |
+| age 1.4.0 | Household encrypts portable archives with age's scrypt recipient at work factor 17. Files written by 1.3.2 decrypt with 1.4.0, and files written by 1.4.0 decrypt with 1.3.2. Both versions write the same `age-encryption.org/v1` scrypt header. Existing archives stay readable, and an older image can still read new archives after a rollback. |
+| Node tooling | `playwright` 1.66.1 and `@axe-core/playwright` 4.14.1, both development-only. |
+| GitHub Actions | `actions/setup-node` 7.2.0, pinned to its commit SHA in every workflow. |
+| Runtime base | The runtime stays on `alpine:3.24` and still runs `apk upgrade` at build time. |
+
+### Why Alpine 3.25 waits
+
+Dependabot PR #38 (Alpine 3.25) also changes the backup tools:
+- restic moves from 0.18.1 to 0.20.0. Since restic 0.19, a missing top-level backup source and a failed `forget` exit with code 3.
+- The PostgreSQL client and Tesseract are updated.
+
+The backup rehearsal passed against a 3.25 image. It does not show that restic 0.20 reads a repository written by 0.18.1, or that a rollback can read back. The base image change therefore ships separately, together with:
+- the rehearsal as a CI job;
+- a cross-version repository check in both directions.
+
 ## Audit on 16 November 2026
 
 | Surface | Result |
