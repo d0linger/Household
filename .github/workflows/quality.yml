@@ -189,9 +189,15 @@ jobs:
       - name: Render Go statement coverage HTML
         run: go tool cover -html=outputs/qa/coverage.out -o outputs/qa/coverage.html
       - name: Fuzz exact money parsing
+        id: fuzz-minor
         run: go test ./internal/value -run=^$ -fuzz=FuzzMinor -fuzztime=15s -parallel=2
       - name: Fuzz exact decimal parsing
+        id: fuzz-decimal
         run: go test ./internal/value -run=^$ -fuzz=FuzzDecimal -fuzztime=15s -parallel=2
+      # Go saves a failing input below testdata/fuzz; keep it to reproduce the failure locally.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && (steps.fuzz-minor.outcome == 'failure' || steps.fuzz-decimal.outcome == 'failure')
+        with: {name: go-fuzz-regressions, path: internal/value/testdata/fuzz, retention-days: 14, if-no-files-found: warn}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: go-coverage-evidence, path: outputs/qa, retention-days: 14, if-no-files-found: error}

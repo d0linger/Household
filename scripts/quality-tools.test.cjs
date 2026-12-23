@@ -302,6 +302,27 @@ test('every tracked script is used by another tracked file', async () => {
   assert.deepEqual(scripts.filter(script => !used.has(script)), []);
 });
 
+test('every fuzzing job keeps the failing inputs of its packages', async () => {
+  const dir = path.join(__dirname, '..', '.github', 'workflows');
+  let fuzzJobs = 0;
+  for (const name of await fs.readdir(dir)) {
+    const jobs = parseDocument(await fs.readFile(path.join(dir, name), 'utf8')).toJS().jobs || {};
+    for (const [jobName, job] of Object.entries(jobs)) {
+      const steps = job.steps || [];
+      const last = steps.findLastIndex(step => typeof step.run === 'string' && /\bgo test\b.*\s-fuzz=/.test(step.run));
+      if (last < 0) continue;
+      fuzzJobs++;
+      const packages = new Set(steps.filter(step => typeof step.run === 'string' && /\s-fuzz=/.test(step.run)).map(step => step.run.match(/go test \.\/(\S+)/)[1]));
+      // Go writes a failing input to testdata/fuzz of the package; the runner discards it unless uploaded.
+      const uploads = steps.slice(last + 1).filter(step => /^actions\/upload-artifact@/.test(step.uses || '') && /\bfailure\(\)/.test(step.if || ''));
+      for (const pkg of packages) {
+        assert.ok(uploads.some(step => String(step.with?.path).split('\n').map(entry => entry.trim()).includes(pkg + '/testdata/fuzz')), `${name} ${jobName} must upload ${pkg}/testdata/fuzz after a failure`);
+      }
+    }
+  }
+  assert.ok(fuzzJobs >= 2, 'the fuzzing jobs were found');
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
