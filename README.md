@@ -10,7 +10,7 @@
   <a href="https://github.com/d0linger/Household/actions/workflows/quality.yml"><img src="https://github.com/d0linger/Household/actions/workflows/quality.yml/badge.svg" alt="Go quality and security"></a>
   <a href="https://github.com/d0linger/Household/actions/workflows/browser.yml"><img src="https://github.com/d0linger/Household/actions/workflows/browser.yml/badge.svg" alt="Browser checks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-913f29.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Go-1.27.4-00ADD8?logo=go&logoColor=white" alt="Go 1.27.4">
+  <img src="https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5">
   <img src="https://img.shields.io/badge/PostgreSQL-18-336791?logo=postgresql&logoColor=white" alt="PostgreSQL 18">
 </p>
 
@@ -355,7 +355,7 @@ container. [Monitoring](docs/monitoring/README.md) lists every series and ships
 
 ## Development and tests
 
-Go **1.27.4**, PostgreSQL **18** and Docker Compose. Node dependencies are only
+Go **1.27.5**, PostgreSQL **18** and Docker Compose. Node dependencies are only
 for browser and documentation tooling; production frontend assets are embedded in
 the Go binary, so rebuild the binary or image after changing them.
 
