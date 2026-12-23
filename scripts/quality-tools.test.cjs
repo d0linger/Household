@@ -265,6 +265,20 @@ test('CI tools pinned outside Dependabot are listed for the manual review', asyn
   }
 });
 
+test('Go sources use the standard library instead of superseded x/crypto packages', async () => {
+  const root = path.resolve(__dirname, '..');
+  // These packages moved into the standard library; production code already uses the std versions.
+  const superseded = ['golang.org/x/crypto/hkdf', 'golang.org/x/crypto/pbkdf2', 'golang.org/x/crypto/sha3'];
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.go'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0').filter(Boolean);
+  assert.ok(files.length > 300, 'the Go sources were found');
+  const offenders = [];
+  for (const file of files) {
+    const text = await fs.readFile(path.join(root, file), 'utf8');
+    for (const name of superseded) if (text.includes('"' + name + '"')) offenders.push(file + ': ' + name);
+  }
+  assert.deepEqual(offenders, []);
+});
+
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
   const document = parseDocument(await fs.readFile(path.join(__dirname, '..', '.github/dependabot.yml'), 'utf8'), {uniqueKeys: true});
   assert.equal(document.errors.length, 0);
