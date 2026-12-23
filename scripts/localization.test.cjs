@@ -46,3 +46,16 @@ test('typed Recipe import diagnostics preserve numbered positions and leave impo
   const de=actualFunction(runtime('de-AT'),'recipe-import-review.js',' function importMessage(','\n function losses(','importMessage');
   assert.equal(de('beschreibung: unzulässiger oder zu langer Text'),'beschreibung: unzulässiger oder zu langer Text');
 });
+test('spoon units use the reviewed English abbreviations in every unit display',()=>{
+  for(const [file,start,end] of [['recipe-import-review.js',' const unit=value=>','\n function expiry('],['recipe-insights.js',' const unit=value=>','\n const PRICE_REASO'],['recipe-offline.js',' const unit=value=>','\n const NUTRIENT_NA']]){
+    for(const [lang,expected] of [['en-GB',['tsp','tbsp']],['de-AT',['TL','EL']]]){
+      const context=runtime(lang);context.text=value=>String(value??'');
+      const unit=actualFunction(context,file,start,end,'unit');
+      assert.deepEqual([unit('tsp'),unit('tbsp')],expected,file+' '+lang);
+    }
+  }
+  for(const [lang,expected] of [['en-GB',['tsp','tbsp']],['de-AT',['TL','EL']]]){
+    const choice=actualFunction(runtime(lang),'app.js','  const choiceText=','\n  function localDate(','choiceText');
+    assert.deepEqual([choice('tsp'),choice('tbsp')],expected,'app.js '+lang);
+  }
+});
