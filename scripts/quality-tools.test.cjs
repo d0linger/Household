@@ -407,29 +407,27 @@ test('notification handoff accepts bounded owned files and rejects escaped, alia
   assert.throws(() => boundedJSON(file), /bounded/);
 });
 
-test('all explicit Node entry points cover every current pure test suite exactly once', async () => {
+test('npm test is the one Node test list and covers every pure test suite exactly once', async () => {
   const root = path.resolve(__dirname, '..');
   const sources = (await fs.readdir(__dirname, {withFileTypes: true}))
     .filter(entry => entry.isFile() && /^[a-z0-9-]+\.test\.cjs$/.test(entry.name))
     .map(entry => 'scripts/' + entry.name).sort();
   assert.ok(sources.length > 0, 'the pure test inventory must not be empty');
   const packageJSON = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  const lists = [...packageJSON.scripts.test.matchAll(/^\s*node --test ([^\r\n]+)$/gm)];
+  assert.equal(lists.length, 1, 'npm test must have one explicit Node test invocation');
+  const paths = lists[0][1].trim().split(/\s+/);
+  assert.ok(paths.every(file => /^scripts\/[a-z0-9-]+\.test\.cjs$/.test(file)), 'npm test must name concrete test sources');
+  assert.equal(new Set(paths).size, paths.length, 'npm test must not repeat a test source');
+  assert.deepEqual(paths.sort(), sources, 'npm test must not omit or invent a pure test suite');
+  // Local verification and CI run that list instead of keeping copies of it.
   const verify = await fs.readFile(path.join(root, 'scripts/verify.ps1'), 'utf8');
   const workflow = parseDocument(await fs.readFile(path.join(root, '.github/workflows/quality.yml'), 'utf8'));
   assert.equal(workflow.errors.length, 0, 'quality workflow must be valid YAML');
   const steps = workflow.toJS().jobs.WorkflowAndSecrets.steps;
-  const commands = [
-    ['npm test', packageJSON.scripts.test],
-    ['verify.ps1', verify],
-    ['quality WorkflowAndSecrets', steps.map(step => step.run || '').join('\n')]
-  ];
-  for (const [name, text] of commands) {
-    const lists = [...text.matchAll(/^\s*node --test ([^\r\n]+)$/gm)];
-    assert.equal(lists.length, 1, name + ' must have one explicit Node test invocation');
-    const paths = lists[0][1].trim().split(/\s+/);
-    assert.ok(paths.every(file => /^scripts\/[a-z0-9-]+\.test\.cjs$/.test(file)), name + ' must name concrete test sources');
-    assert.equal(new Set(paths).size, paths.length, name + ' must not repeat a test source');
-    assert.deepEqual(paths.sort(), sources, name + ' must not omit or invent a pure test suite');
+  for (const [name, text] of [['verify.ps1', verify], ['quality WorkflowAndSecrets', steps.map(step => step.run || '').join('\n')]]) {
+    assert.doesNotMatch(text, /\bnode --test\b/, name + ' must not keep its own test list');
+    assert.match(text, /^\s*npm test\s*$/m, name + ' must run npm test');
   }
 });
 
