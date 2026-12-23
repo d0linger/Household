@@ -214,6 +214,20 @@ test('the Docker build context leaves out tests and stale exceptions', async () 
   for (const pattern of embeds) assert.doesNotMatch(pattern, /_test\.go$|\*\.go$/, 'an embedded file would be missing from the image: ' + pattern);
 });
 
+test('Go sources use the standard library instead of superseded x/crypto packages', async () => {
+  const root = path.resolve(__dirname, '..');
+  // These packages moved into the standard library; production code already uses the std versions.
+  const superseded = ['golang.org/x/crypto/hkdf', 'golang.org/x/crypto/pbkdf2', 'golang.org/x/crypto/sha3'];
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.go'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0').filter(Boolean);
+  assert.ok(files.length > 300, 'the Go sources were found');
+  const offenders = [];
+  for (const file of files) {
+    const text = await fs.readFile(path.join(root, file), 'utf8');
+    for (const name of superseded) if (text.includes('"' + name + '"')) offenders.push(file + ': ' + name);
+  }
+  assert.deepEqual(offenders, []);
+});
+
 test('local database runners read trimmed secrets and restore the caller session', async () => {
   for (const file of ['run-review-server.ps1', 'test-integration.ps1']) {
     const text = await fs.readFile(path.join(__dirname, file), 'utf8');
@@ -265,18 +279,27 @@ test('CI tools pinned outside Dependabot are listed for the manual review', asyn
   }
 });
 
-test('Go sources use the standard library instead of superseded x/crypto packages', async () => {
+test('every tracked script is used by another tracked file', async () => {
   const root = path.resolve(__dirname, '..');
-  // These packages moved into the standard library; production code already uses the std versions.
-  const superseded = ['golang.org/x/crypto/hkdf', 'golang.org/x/crypto/pbkdf2', 'golang.org/x/crypto/sha3'];
-  const files = execFileSync('git', ['ls-files', '-z', '--', '*.go'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0').filter(Boolean);
-  assert.ok(files.length > 300, 'the Go sources were found');
-  const offenders = [];
-  for (const file of files) {
-    const text = await fs.readFile(path.join(root, file), 'utf8');
-    for (const name of superseded) if (text.includes('"' + name + '"')) offenders.push(file + ': ' + name);
+  const tracked = execFileSync('git', ['ls-files', '-z'], {cwd: root, encoding: 'utf8', maxBuffer: 16 << 20, windowsHide: true}).split('\0').filter(Boolean);
+  const scripts = tracked.filter(file => file.startsWith('scripts/'));
+  assert.ok(scripts.length > 50, 'the scripts were found');
+  // Callers name a script with or without its extension (browser-suite.cjs lists stems).
+  const names = new Map();
+  for (const file of scripts) {
+    const base = path.posix.basename(file);
+    for (const name of [base, base.replace(/\.[^.]+$/, '')]) names.set(name, [...(names.get(name) || []), file]);
   }
-  assert.deepEqual(offenders, []);
+  const escaped = [...names.keys()].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp('(?<![\\w-])(' + escaped.join('|') + ')(?![\\w-])', 'g');
+  const used = new Set();
+  for (const file of tracked) {
+    if (/\.(?:png|jpe?g|webp|gif|ico|woff2?|zip|pdf|mp4|webm)$/i.test(file)) continue;
+    const text = await fs.readFile(path.join(root, file), 'utf8');
+    for (const match of text.matchAll(pattern)) for (const script of names.get(match[1])) if (script !== file) used.add(script);
+  }
+  // A script nobody calls, documents or tests is dead code that still has to be maintained.
+  assert.deepEqual(scripts.filter(script => !used.has(script)), []);
 });
 
 test('Dependabot covers every pinned image source and groups interdependent updates', async () => {
