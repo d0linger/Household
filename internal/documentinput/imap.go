@@ -27,6 +27,7 @@ var imapValidity = regexp.MustCompile(`\[UIDVALIDITY ([0-9]{1,20})\]`)
 var imapNextUID = regexp.MustCompile(`\[UIDNEXT ([0-9]{1,20})\]`)
 var imapExists = regexp.MustCompile(`^\* ([0-9]{1,10}) EXISTS$`)
 var imapFetchedUID = regexp.MustCompile(`\bUID ([0-9]{1,10})\b`)
+var imapFetchStart = regexp.MustCompile(`^\* [0-9]{1,10} FETCH \(`)
 
 // imapMessageLimit bounds one fetched message literal.
 const imapMessageLimit = 15 << 20
@@ -42,8 +43,13 @@ const imapSearchWindows = 40
 
 // errIMAPMessageLimit reports a literal over imapMessageLimit. The reader does
 // not read it, so the rest of that response stays unread and the connection
-// cannot be reused.
+// cannot be reused. The command returns the lines read so far with it; the
+// last one announced the literal.
 var errIMAPMessageLimit = errors.New("IMAP message limit reached")
+
+// errIMAPOtherMessage reports FETCH data that belongs to another message than
+// the requested one, or to no message the reader can name.
+var errIMAPOtherMessage = errors.New("IMAP returned data of another message")
 
 type imapReader struct {
 	conn     net.Conn
@@ -89,7 +95,7 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 				return nil, nil, errors.New("IMAP response literal limit reached")
 			}
 			if size > imapMessageLimit {
-				return nil, nil, errIMAPMessageLimit
+				return lines, nil, errIMAPMessageLimit
 			}
 			body := make([]byte, size)
 			if _, err = io.ReadFull(c.reader, body); err != nil {
@@ -180,11 +186,19 @@ func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, erro
 	out := []Candidate{}
 	total := 0
 	for _, uid := range uids {
-		messageKey := strconv.FormatUint(validity, 10) + "/" + strconv.FormatUint(uid, 10)
-		fetched, literal, e := client.command("UID FETCH " + strconv.FormatUint(uid, 10) + " (UID BODY.PEEK[])")
+		want := strconv.FormatUint(uid, 10)
+		messageKey := strconv.FormatUint(validity, 10) + "/" + want
+		fetched, literal, e := client.command("UID FETCH " + want + " (UID BODY.PEEK[])")
 		if errors.Is(e, errIMAPMessageLimit) {
-			// Too large to read: reject this message only. Its response stays
-			// unread, so the session ends here; the next poll continues after it.
+			// Too large to read: reject this message only, unless the literal
+			// belongs to another message. Its response stays unread, so the
+			// session ends here; the next poll continues after it.
+			if len(fetched) == 0 {
+				return nil, cursor, errIMAPOtherMessage
+			}
+			if f, ok := imapFetchOf(fetched[len(fetched)-1], true); !ok || f.uid != "" && f.uid != want {
+				return nil, cursor, errIMAPOtherMessage
+			}
 			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message exceeds the message size limit"})
 			next.LastUID = uid
 			break
@@ -192,15 +206,18 @@ func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, erro
 		if e != nil {
 			return nil, cursor, e
 		}
-		match := imapFetchedUID.FindStringSubmatch(strings.Join(fetched, " "))
-		if len(literal) != 1 || match == nil || match[1] != strconv.FormatUint(uid, 10) {
-			// The server completed the FETCH without this message's body, for
-			// example because it was expunged meanwhile; a retry cannot help.
+		body, e := imapRequestedBody(fetched, literal, want)
+		if e != nil {
+			return nil, cursor, e
+		}
+		if body == nil {
+			// The server completed the FETCH without this message's body (a NIL
+			// body, or the message was expunged meanwhile); a retry cannot help.
 			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message body or requested UID missing"})
 			next.LastUID = uid
 			continue
 		}
-		attachments, e := messageAttachments(literal[0])
+		attachments, e := messageAttachments(body)
 		if e != nil {
 			// A malformed message can never import; record it and move on.
 			out = append(out, Candidate{Key: messageKey + "/0", Rejected: e.Error()})
@@ -229,6 +246,93 @@ func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, erro
 		next.LastUID = uid
 	}
 	return out, next, nil
+}
+
+// imapFetch is what one untagged FETCH response says about a message.
+type imapFetch struct {
+	uid  string // empty without a UID item
+	body string // empty without a BODY[] item, else "literal", "nil" or "other"
+}
+
+// imapFetchOf reads one untagged response; ok is false for one that is not a
+// FETCH. literal reports whether the reader read a literal for it. A body in
+// any form other than a literal or NIL, and a literal that is not the body,
+// count as "other": this reader cannot use them.
+func imapFetchOf(text string, literal bool) (f imapFetch, ok bool) {
+	if !imapFetchStart.MatchString(text) {
+		return f, false
+	}
+	if match := imapFetchedUID.FindStringSubmatch(text); match != nil {
+		f.uid = match[1]
+	}
+	at := strings.Index(text, "BODY[]")
+	rest := ""
+	if at >= 0 {
+		rest = text[at+len("BODY[]"):]
+	}
+	switch {
+	case at < 0 && !literal:
+	case at >= 0 && literal && strings.HasPrefix(rest, " {"):
+		f.body = "literal"
+	case at >= 0 && !literal && (rest == " NIL" || strings.HasPrefix(rest, " NIL ") || strings.HasPrefix(rest, " NIL)")):
+		f.body = "nil"
+	default:
+		f.body = "other"
+	}
+	return f, true
+}
+
+// imapRequestedBody returns the body of the message with UID want from the
+// untagged responses of its UID FETCH, or nil when the server completed the
+// FETCH without it (a NIL body, or the message was expunged meanwhile).
+// Updates for other messages without a body, such as new flags, are ignored.
+// A body or literal of another message, and a body in a form this reader
+// cannot parse, fail the poll: skipping the message would lose it.
+func imapRequestedBody(lines []string, literals [][]byte, want string) ([]byte, error) {
+	type response struct {
+		text    string
+		literal bool
+	}
+	responses := []response{}
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "* "):
+			responses = append(responses, response{text: line})
+		case len(responses) == 0 || !responses[len(responses)-1].literal:
+			// Only a literal continues a response on the next line.
+			return nil, errors.New("IMAP fetch response malformed")
+		default:
+			responses[len(responses)-1].text += " " + line
+		}
+		if imapLiteral.MatchString(line) {
+			responses[len(responses)-1].literal = true
+		}
+	}
+	found := false
+	for _, r := range responses {
+		f, ok := imapFetchOf(r.text, r.literal)
+		switch {
+		case !ok && r.literal:
+			return nil, errIMAPOtherMessage
+		case !ok:
+			// EXISTS, EXPUNGE and other status responses.
+		case f.uid != want && f.body != "":
+			return nil, errIMAPOtherMessage
+		case f.uid != want:
+			// An update for another message, such as new flags.
+		case f.body == "other":
+			return nil, errors.New("IMAP message body in an unsupported form")
+		case f.body == "literal":
+			found = true
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	if len(literals) != 1 {
+		return nil, errors.New("IMAP fetch response malformed")
+	}
+	return literals[0], nil
 }
 
 // newUIDs returns the UIDs of the first non-empty search window above

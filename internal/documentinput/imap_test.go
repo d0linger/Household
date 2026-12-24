@@ -314,9 +314,10 @@ func TestIMAPPollRejectsAnOversizedMessageAndMovesOn(t *testing.T) {
 func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
 	t.Parallel()
 	for name, data := range map[string]string{
-		"nil body":            "* 1 FETCH (UID 5 BODY[] NIL)\r\n",
-		"expunged":            "",
-		"other message's UID": fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
+		"nil body":     "* 1 FETCH (UID 5 BODY[] NIL)\r\n",
+		"expunged":     "",
+		"flags only":   "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n",
+		"expunge note": "* 1 EXPUNGE\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -327,6 +328,49 @@ func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
 				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 			}
 		})
+	}
+}
+
+// Data for another message, or a body this reader cannot parse, means the
+// session and the mailbox disagree; skipping the requested message would lose
+// it for good. Such a FETCH fails the poll and keeps the cursor, as it did
+// before per-message rejections.
+func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]string{
+		"body of another UID":       fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
+		"body without a UID":        fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"oversized another UID":     fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"quoted body":               "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
+		"literal of another item":   fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"literal outside any FETCH": fmt.Sprintf("* OK [ALERT] {%d}\r\n%s\r\n", len(pipeMail(5)), pipeMail(5)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}}
+			start := Cursor{UIDValidity: 9, LastUID: 4}
+			rows, cursor, _, err := server.poll(t, start)
+			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+}
+
+// Servers may report flag changes of other messages in any response. Such
+// updates carry no body and do not affect the requested message.
+func TestIMAPPollIgnoresUpdatesForOtherMessages(t *testing.T) {
+	t.Parallel()
+	body := pipeMail(5)
+	data := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 4 FETCH (FLAGS (\\Deleted))\r\n* 2 EXISTS\r\n" +
+		fmt.Sprintf("* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n", len(body), body) + "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n"
+	server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}}
+	rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 {
+		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+	}
+	if string(rows[0].Bytes) != "%PDF-1.4\nmessage 5\n" {
+		t.Fatalf("attachment %q", rows[0].Bytes)
 	}
 }
 
