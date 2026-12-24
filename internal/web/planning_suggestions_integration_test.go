@@ -303,9 +303,28 @@ func TestRecipeSuggestionsTotalIngredientSentinelAndContextRecovery(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	var invalid store.Invalid
-	if _, err := f.app.Store.RecipeSuggestions(f.ctx, f.identity, store.RecipeSuggestionQuery{Servings: "1"}); !errors.As(err, &invalid) {
-		t.Fatal("page ingredient total silently truncated", err)
+	// Two recipes fit the 500-ingredient evaluation budget. The page ends before
+	// the third instead of failing, and the cursor continues with it; no
+	// recipe is evaluated partially.
+	query := store.RecipeSuggestionQuery{Servings: "1"}
+	first, err := f.app.Store.RecipeSuggestions(f.ctx, f.identity, query)
+	if err != nil || len(first.Candidates) != 2 || !first.More {
+		t.Fatal("ingredient budget did not end the page before the recipe that exceeds it", len(first.Candidates), first.More, err)
+	}
+	query.AfterCreated, query.AfterID = first.AfterCreated, first.AfterID
+	scope := first.Scope()
+	query.ExpectedScope, query.CursorExpiresAt = &scope, first.ReadAt.Add(30*time.Minute)
+	second, err := f.app.Store.RecipeSuggestions(f.ctx, f.identity, query)
+	if err != nil || len(second.Candidates) != 1 || second.More {
+		t.Fatal("next page did not continue with the recipe that did not fit", second, err)
+	}
+	for _, candidate := range append(first.Candidates, second.Candidates...) {
+		if candidate.SourceIssue != "" || candidate.RecipeID == "" {
+			t.Fatal("budgeted page skipped a recipe instead of evaluating it", candidate)
+		}
+	}
+	if first.Candidates[0].RecipeID == second.Candidates[0].RecipeID || first.Candidates[1].RecipeID == second.Candidates[0].RecipeID {
+		t.Fatal("next page repeated an evaluated recipe", first.Candidates, second.Candidates)
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	cancel()
