@@ -50,7 +50,7 @@ func (s *Server) rejectBreachedPassword(ctx context.Context, password string) er
 }
 
 // WatchUpdates refreshes the optional update lookup; the checker itself asks
-// at most once a day.
+// at most once a day, or once an hour after a failed lookup.
 func (s *Server) WatchUpdates(ctx context.Context) {
 	if s.checks.updates == nil {
 		return

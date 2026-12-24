@@ -66,3 +66,40 @@ func TestCheckReportsFailureWithoutAvailability(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+// A failed lookup is retried after an hour instead of a day; a successful
+// one waits the full interval again.
+func TestCheckRetriesSoonerAfterFailure(t *testing.T) {
+	main := strings.Repeat("b", 40)
+	var failing atomic.Bool
+	failing.Store(true)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"sha":"` + main + `"}`))
+	}))
+	defer server.Close()
+	old := Endpoint
+	Endpoint = server.URL
+	t.Cleanup(func() { Endpoint = old })
+	checker := New(func() string { return strings.Repeat("a", 40) })
+	checker.Client = server.Client()
+	now := time.Now()
+	if result := checker.Check(context.Background(), now); !result.Failed {
+		t.Fatalf("result = %+v, want a failure", result)
+	}
+	if checker.Check(context.Background(), now.Add(30*time.Minute)); calls.Load() != 1 {
+		t.Fatalf("lookups within the retry interval = %d", calls.Load())
+	}
+	failing.Store(false)
+	if result := checker.Check(context.Background(), now.Add(FailureInterval)); result.Failed || result.Latest != main {
+		t.Fatalf("a failed lookup was not retried after %v: %+v", FailureInterval, result)
+	}
+	if checker.Check(context.Background(), now.Add(FailureInterval+2*time.Hour)); calls.Load() != 2 {
+		t.Fatalf("lookups after a success = %d, want none before %v", calls.Load()-2, Interval)
+	}
+}

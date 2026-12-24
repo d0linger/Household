@@ -20,8 +20,12 @@ import (
 // Endpoint returns the head commit of main; tests replace it.
 var Endpoint = "https://api.github.com/repos/d0linger/Household/commits/main"
 
-// Interval spaces the lookups.
-const Interval = 24 * time.Hour
+// Interval spaces the lookups; FailureInterval spaces the retries after a
+// failed one, so a short outage does not hide the result for a whole day.
+const (
+	Interval        = 24 * time.Hour
+	FailureInterval = time.Hour
+)
 
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -36,7 +40,8 @@ type Result struct {
 	Failed    bool
 }
 
-// Checker performs at most one lookup per interval.
+// Checker performs at most one lookup per interval, or per failure interval
+// after a failed lookup.
 type Checker struct {
 	Client  *http.Client
 	Current func() string // running revision ("unknown" for local builds)
@@ -63,7 +68,11 @@ func (c *Checker) Result() Result {
 // Check looks up main when the interval passed since the last lookup.
 func (c *Checker) Check(ctx context.Context, now time.Time) Result {
 	c.mu.Lock()
-	if !c.result.Checked.IsZero() && now.Sub(c.result.Checked) < Interval {
+	wait := Interval
+	if c.result.Failed {
+		wait = FailureInterval
+	}
+	if !c.result.Checked.IsZero() && now.Sub(c.result.Checked) < wait {
 		result := c.result
 		c.mu.Unlock()
 		return result
