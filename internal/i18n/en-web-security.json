@@ -1,5 +1,7 @@
 {
   "%s öffnen": "Open %s",
+  "Benutzername oder Passwort stimmt nicht.": "The username or password is incorrect.",
+  "Das aktuelle Passwort stimmt nicht.": "The current password is incorrect.",
   "Eingabe enthält ungültige Zeichen": "The input contains invalid characters",
   "Unter dieser Adresse ist nichts zu finden. Vielleicht ist der Link veraltet oder der Bereich gerade pausiert.": "There is nothing at this address. The link may be out of date, or the area may be paused.",
   "datum zwischen 1900 und 2200 im Format JJJJ-MM-TT angeben": "Enter a date between 1900 and 2200 in YYYY-MM-DD format"

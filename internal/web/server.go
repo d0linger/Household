@@ -777,7 +777,9 @@ func (s *Server) page(r *http.Request, title string) Page {
 }
 func (s *Server) render(w http.ResponseWriter, r *http.Request, p Page) {
 	p.Workspace = workspaceNavigation(r, p)
-	if p.User.UserID != "" && !p.OfflineShell {
+	// During a forced password change every other page redirects back, so
+	// the notice and its link to the security settings wait until after it.
+	if p.User.UserID != "" && !p.OfflineShell && !p.User.MustChange {
 		p.MFANotice = s.mfaNotice(r, p.User)
 	}
 	p.Locale, p.LanguageTag = requestLocale(r), i18n.LanguageTag(requestLocale(r))
