@@ -19,8 +19,8 @@ import (
 )
 
 // Account edges: stored session metadata, concurrent security changes of one
-// account, the passkey sign-in generation check and the household scope of
-// notification actions.
+// account, the passkey sign-in generation check, the household scope of
+// notification actions and a session that ends while a request runs.
 func TestAccountSecurityEdgeCases(t *testing.T) {
 	f := newIntegrationFixture(t)
 
@@ -188,6 +188,25 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 		}
 		if read, dismissed := state(); !read || !dismissed {
 			t.Errorf("own notification: read %v, dismissed %v, want both", read, dismissed)
+		}
+	})
+
+	t.Run("a session that ends under the lock answers 401", func(t *testing.T) {
+		_, token := policyAccount(t, f, "ended-session", "editor", "setup")
+		id, err := f.app.Auth.Resolve(f.ctx, token, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The request resolved the session; it ends before the handler locks it.
+		if err = f.app.Auth.RevokeSession(f.ctx, id, id.SessionID, "session_revoked"); err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/pantry/extensions/context", nil)
+		request.Header.Set("Accept", "application/json")
+		recorder := httptest.NewRecorder()
+		f.app.pantryExtensionsContextAPI(recorder, request.WithContext(context.WithValue(f.ctx, identityKey, id)))
+		if recorder.Code != http.StatusUnauthorized {
+			t.Errorf("pantry context for an ended session: status %d %s, want 401 as on every other route", recorder.Code, recorder.Body)
 		}
 	})
 }
