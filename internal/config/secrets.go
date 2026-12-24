@@ -192,7 +192,7 @@ func stripTargetQuery(u *url.URL, keepLogin bool) {
 	query := u.Query()
 	for key := range query {
 		for _, target := range connectionTargetKeys {
-			if strings.EqualFold(key, target) && !(keepLogin && slices.Contains(connectionLoginKeys, target)) {
+			if strings.EqualFold(key, target) && (!keepLogin || !slices.Contains(connectionLoginKeys, target)) {
 				query.Del(key)
 			}
 		}
