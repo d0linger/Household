@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -99,12 +100,14 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 // page as Paperless serves them (an id bound is not a filter there), and
 // original downloads, which it counts. A gone document is listed, but its
 // original answers 404. It names each request in order, as "list <ordering>
-// <page>" or "download <id>", and charges a poll clock what it takes.
+// <page>" or "download <id>", charges a poll clock what it takes and answers
+// a failing request with a server error.
 type paperlessInventory struct {
 	mu        sync.Mutex
 	documents map[int64]int
 	downloads map[int64]int
 	gone      map[int64]bool
+	failing   map[string]bool
 	requests  []string
 	clock     *pollClock
 	cost      func(request string) time.Duration
@@ -162,7 +165,7 @@ func (p *paperlessInventory) record(request string) {
 
 func newPaperlessInventory(t *testing.T, sizes map[int64]int) (*paperlessInventory, Config) {
 	t.Helper()
-	inventory := &paperlessInventory{documents: map[int64]int{}, downloads: map[int64]int{}, gone: map[int64]bool{}}
+	inventory := &paperlessInventory{documents: map[int64]int{}, downloads: map[int64]int{}, gone: map[int64]bool{}, failing: map[string]bool{}}
 	for id, size := range sizes {
 		inventory.add(id, size)
 	}
@@ -181,6 +184,21 @@ func (p *paperlessInventory) setGone(id int64, gone bool) {
 	p.gone[id] = gone
 }
 
+// setFailing makes the request named request fail with a server error, or
+// answer again.
+func (p *paperlessInventory) setFailing(request string, failing bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failing[request] = failing
+}
+
+// fails reports whether request is to fail.
+func (p *paperlessInventory) fails(request string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.failing[request]
+}
+
 func (p *paperlessInventory) downloaded(id int64) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -190,7 +208,12 @@ func (p *paperlessInventory) downloaded(id int64) int {
 func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	if _, err := fmt.Sscanf(r.URL.Path, "/api/documents/%d/download/", &id); err == nil {
-		p.record("download " + strconv.FormatInt(id, 10))
+		request := "download " + strconv.FormatInt(id, 10)
+		p.record(request)
+		if p.fails(request) {
+			http.Error(w, "original unavailable", http.StatusInternalServerError)
+			return
+		}
 		p.mu.Lock()
 		size, ok := p.documents[id]
 		if ok && r.URL.Query().Get("original") == "true" {
@@ -210,7 +233,12 @@ func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	p.record("list " + query.Get("ordering") + " " + cmp.Or(query.Get("page"), "1"))
+	request := "list " + query.Get("ordering") + " " + cmp.Or(query.Get("page"), "1")
+	p.record(request)
+	if p.fails(request) {
+		http.Error(w, "list unavailable", http.StatusInternalServerError)
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if r.URL.Path != "/api/documents/" || query.Get("tags__id__all") != "17" || query.Get("page_size") != "10" {
@@ -259,6 +287,18 @@ func (p *paperlessInventory) poll(t *testing.T, cfg Config, cursor Cursor, impor
 // documents by id; the poll may ask only for keys of the instance of cfg.
 func (p *paperlessInventory) pollWith(t *testing.T, ctx context.Context, cfg Config, cursor Cursor, imported map[string]bool) ([]string, Cursor) {
 	t.Helper()
+	keys, next, err := p.pollFailing(t, ctx, cfg, cursor, imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys, next
+}
+
+// pollFailing is pollWith for a poll that may fail. It records the imports of
+// the rows that come with an error too, as the worker does for a poll that
+// failed after it completed work.
+func (p *paperlessInventory) pollFailing(t *testing.T, ctx context.Context, cfg Config, cursor Cursor, imported map[string]bool) ([]string, Cursor, error) {
+	t.Helper()
 	instance := testPaperlessInstance(t, cfg)
 	rows, next, err := Paperless(ctx, cfg, cursor, func(keys []string) (map[string]bool, error) {
 		known := map[string]bool{}
@@ -271,16 +311,13 @@ func (p *paperlessInventory) pollWith(t *testing.T, ctx context.Context, cfg Con
 		}
 		return known, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	keys := paperlessKeys(t, cfg, rows)
 	for i, row := range rows {
 		if row.Rejected == "" {
 			imported[keys[i]] = true
 		}
 	}
-	return keys, next
+	return keys, next, err
 }
 
 // paperlessKeys is candidateKeys with the instance taken off each key, after
@@ -610,6 +647,124 @@ func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 	keys, cursor = inventory.pollWith(t, clock, cfg, bound, imported)
 	if !slices.Equal(keys, []string{"12"}) || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 || !slices.Equal(inventory.seen(), []string{"list -id 1", "download 12", "list id 5"}) {
 		t.Fatalf("after a slow gone page: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	}
+}
+
+// isPartial reports whether err is the failure of a poll that completed
+// work before it.
+func isPartial(err error) bool {
+	var partial *PartialError
+	return errors.As(err, &partial)
+}
+
+// The newest documents decided whether the sweep ran at all: a failing
+// download of one new original failed the poll before the sweep read its
+// page, so a repeatable failure there held back every other document. A
+// failed original is now skipped for this poll while the newer ones still
+// import, the sweep reads its page and moves on, and the poll returns what it
+// completed with the failure. The next poll asks for the original again.
+func TestPaperlessSweepGoesOnWhenANewestDocumentFails(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 25, 64))
+	imported := map[string]bool{}
+	for _, id := range []int{1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23} {
+		imported[strconv.Itoa(id)] = true
+	}
+	inventory.setFailing("download 24", true)
+	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, Cursor{Page: 1}, imported)
+	if !isPartial(err) || !slices.Equal(keys, []string{"25", "6", "7", "8", "9", "10"}) || cursor.Page != 2 || !slices.Contains(inventory.seen(), "download 24") {
+		t.Fatalf("failing poll: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+	inventory.setFailing("download 24", false)
+	keys, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+	if err != nil || !slices.Equal(keys, []string{"24", "11", "12", "13", "14", "15"}) || cursor.Page != 3 {
+		t.Fatalf("next poll: keys=%q cursor=%+v err=%v", keys, cursor, err)
+	}
+}
+
+// A failing list of the newest documents failed the poll before the sweep
+// read its page. The sweep goes on, and the next poll lists the newest
+// documents again.
+func TestPaperlessSweepGoesOnWhenTheNewestListFails(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+	imported := map[string]bool{}
+	inventory.setFailing("list -id 1", true)
+	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, Cursor{Page: 1}, imported)
+	if !isPartial(err) || !slices.Equal(keys, []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}) || cursor.Page != 2 {
+		t.Fatalf("failing poll: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+	inventory.setFailing("list -id 1", false)
+	keys, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+	if err != nil || !slices.Equal(keys, []string{"11", "12"}) || cursor.Page != 1 {
+		t.Fatalf("next poll: keys=%q cursor=%+v err=%v", keys, cursor, err)
+	}
+}
+
+// A failure of the sweep, of its page list or of one of its originals,
+// failed the poll and dropped the newest documents the poll had downloaded.
+// They are kept, and so is the rest of the sweep page; a page that lists a
+// failed original stays the sweep's page.
+func TestPaperlessKeepsWhatItDownloadedWhenTheSweepFails(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		failing string
+		keys    []string
+	}{
+		"page list": {"list id 1", []string{"3", "4", "5", "6", "7"}},
+		"original":  {"download 8", []string{"3", "4", "5", "6", "7", "1", "2", "9", "10"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+			inventory.setFailing(test.failing, true)
+			keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, Cursor{Page: 1}, map[string]bool{})
+			if !isPartial(err) || !slices.Equal(keys, test.keys) || cursor.Page != 1 {
+				t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+			}
+		})
+	}
+}
+
+// A poll whose failing newest original used up its time must not return what
+// it holds as a poll that succeeded: the failure comes with it. Without
+// completed work the failure keeps the cursor the poll started from.
+func TestPaperlessReturnsAFailureThatUsedUpItsTime(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
+	inventory.setFailing("download 2", true)
+	slow := func(request string) time.Duration {
+		if request == "download 2" {
+			return 25 * time.Second
+		}
+		return 0
+	}
+	clock := inventory.timed(t, 40*time.Second, slow)
+	keys, cursor, err := inventory.pollFailing(t, clock, cfg, Cursor{Page: 1}, map[string]bool{})
+	if !isPartial(err) || !slices.Equal(keys, []string{"1"}) || cursor.Page != 1 || !slices.Equal(inventory.seen(), []string{"list -id 1", "download 1", "download 2"}) {
+		t.Fatalf("with work: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+	clock = inventory.timed(t, 40*time.Second, slow)
+	start := Cursor{Page: 1}
+	keys, cursor, err = inventory.pollFailing(t, clock, cfg, start, map[string]bool{"1": true})
+	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, start) {
+		t.Fatalf("without work: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+}
+
+// A sweep page whose documents were all imported moves the sweep on beside a
+// failing newest original: the failure comes with the new page and no rows.
+func TestPaperlessMovesTheSweepOnBesideAFailure(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 15, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 14; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	inventory.setFailing("download 15", true)
+	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, Cursor{Page: 1}, imported)
+	if !isPartial(err) || len(keys) != 0 || cursor.Page != 2 {
+		t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 }
 

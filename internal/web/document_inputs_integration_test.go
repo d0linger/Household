@@ -16,6 +16,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -448,19 +450,21 @@ func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testin
 // intakePaperless is a fake Paperless instance: tagged documents by id with
 // their name and original, the scoped list in id order with page_size and page
 // as Paperless serves them, and original downloads, which it counts. A gone
-// document is listed, but its original answers 404.
+// document is listed, but its original answers 404; a broken one's original
+// answers with a server error.
 type intakePaperless struct {
 	mu        sync.Mutex
 	names     map[int64]string
 	originals map[int64]string
 	gone      map[int64]bool
+	broken    map[int64]bool
 	downloads map[int64]int
 	server    *httptest.Server
 }
 
 func startIntakePaperless(t *testing.T) *intakePaperless {
 	t.Helper()
-	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, gone: map[int64]bool{}, downloads: map[int64]int{}}
+	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, gone: map[int64]bool{}, broken: map[int64]bool{}, downloads: map[int64]int{}}
 	p.server = httptest.NewTLSServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.server.Close)
 	return p
@@ -484,6 +488,12 @@ func (p *intakePaperless) setGone(id int64, gone bool) {
 	p.gone[id] = gone
 }
 
+func (p *intakePaperless) setBroken(id int64, broken bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.broken[id] = broken
+}
+
 func (p *intakePaperless) requested(id int64) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -501,6 +511,10 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ok || p.gone[id] || r.URL.Query().Get("original") != "true" {
 			http.NotFound(w, r)
+			return
+		}
+		if p.broken[id] {
+			http.Error(w, "original unavailable", http.StatusInternalServerError)
 			return
 		}
 		_, _ = io.WriteString(w, original)
@@ -534,6 +548,76 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 		next = "https://paperless.invalid/api/documents/?page=" + strconv.Itoa(page+1)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"next": next, "results": results})
+}
+
+// A failing download of one of the newest Paperless documents failed the
+// whole poll before the sweep read its page: a repeatable failure of one new
+// original held back every other document, and the poll dropped what it had
+// downloaded. The worker now stores what the poll completed with its cursor
+// and records the failure on the source in the same transaction, so the
+// failure stays visible; the next poll asks for the failed original again.
+func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	for id := int64(1); id <= 20; id++ {
+		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id))
+	}
+	paperless.setBroken(13, true)
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	titles := func(ids ...int) []string {
+		want := []string{}
+		for _, id := range ids {
+			name := fmt.Sprintf("doc-%02d.pdf", id)
+			want = append(want, name+" | "+name)
+		}
+		slices.Sort(want)
+		return want
+	}
+	jobs := func() (failed, done int) {
+		t.Helper()
+		if err := f.owner.QueryRow(f.ctx, `SELECT count(*) FILTER (WHERE state='failed' AND last_error='document input failed'),count(*) FILTER (WHERE state='done') FROM core.jobs WHERE kind='document_input'`).Scan(&failed, &done); err != nil {
+			t.Fatal(err)
+		}
+		return failed, done
+	}
+	approve(0)
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("first poll", err)
+	}
+	if got, want := f.intakeTitles(t), titles(1, 2, 3, 4, 5, 11, 12, 14, 15); !slices.Equal(got, want) {
+		t.Fatalf("first poll imported %q, want %q", got, want)
+	}
+	rows, err := f.owner.Query(f.ctx, `SELECT storage_key FROM core.attachments WHERE module_id='documents'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		if _, err := os.Stat(filepath.Join(f.app.Cfg.UploadDir, key)); err != nil {
+			t.Fatalf("stored original of the first poll: %v", err)
+		}
+	}
+	source := f.intakeSource(t, "paperless")
+	failed, done := jobs()
+	if len(keys) != 9 || source.Status != "input_failed" || source.Failures != 1 || source.Cursor.Page != 1 || source.Cursor.PaperlessSource == "" || failed != 1 || done != 0 || paperless.requested(13) != 1 {
+		t.Fatalf("after the first poll: originals=%d source=%+v failed jobs=%d done=%d requests of 13=%d", len(keys), source, failed, done, paperless.requested(13))
+	}
+	paperless.setBroken(13, false)
+	approve(1) // a new approval version schedules the next poll at once
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("second poll", err)
+	}
+	if got, want := f.intakeTitles(t), titles(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19); !slices.Equal(got, want) {
+		t.Fatalf("second poll imported %q, want %q", got, want)
+	}
+	source = f.intakeSource(t, "paperless")
+	failed, done = jobs()
+	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 2 || failed != 1 || done != 1 || paperless.requested(13) != 2 {
+		t.Fatalf("after the second poll: source=%+v failed jobs=%d done=%d requests of 13=%d", source, failed, done, paperless.requested(13))
+	}
 }
 
 // Every import receipt counted as proof that a Paperless document had been

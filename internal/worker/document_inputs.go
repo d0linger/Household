@@ -21,6 +21,7 @@ import (
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (w *Worker) scheduleDocumentInputs(ctx context.Context) error {
@@ -113,7 +114,11 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	if e != nil {
 		return e
 	}
-	if err != nil {
+	// A poll that failed after it completed work returns that work with a
+	// PartialError: it is stored like a poll that succeeded, and the failure
+	// is recorded as for any failed poll.
+	var partial *documentinput.PartialError
+	if err != nil && !errors.As(err, &partial) {
 		_, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source)
 	} else {
 		if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "upload-quota/"+household); e != nil {
@@ -237,11 +242,22 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			}
 		}
 		cursorBytes, _ := json.Marshal(next)
-		_, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='ready',failures=0,next_poll_at=clock_timestamp()+interval '60 seconds' WHERE id=$1`, source, cursorBytes)
-		if e != nil {
-			return e
+		var tag pgconn.CommandTag
+		var finishErr error
+		if partial == nil {
+			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='ready',failures=0,next_poll_at=clock_timestamp()+interval '60 seconds' WHERE id=$1`, source, cursorBytes); e != nil {
+				return e
+			}
+			tag, finishErr = tx.Exec(ctx, `UPDATE core.jobs SET state='done',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)
+		} else {
+			// The cursor goes past the stored work, and the failure counts
+			// and delays the next poll as any failure does, in one update so
+			// that the source does not pass through ready.
+			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source, cursorBytes); e != nil {
+				return e
+			}
+			tag, finishErr = tx.Exec(ctx, `UPDATE core.jobs SET state='failed',last_error='document input failed',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)
 		}
-		tag, finishErr := tx.Exec(ctx, `UPDATE core.jobs SET state='done',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)
 		if finishErr != nil {
 			return finishErr
 		}
