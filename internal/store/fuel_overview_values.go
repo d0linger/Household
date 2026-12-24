@@ -319,7 +319,7 @@ func fuelExplainedConsumption(rows []FuelOverviewFill, series FuelOverviewSeries
 
 func normalizeFuelOverviewQuery(q FuelOverviewQuery) (FuelOverviewQuery, error) {
 	q.Search = strings.TrimSpace(q.Search)
-	if len(q.Search) > 300 || strings.ContainsRune(q.Search, '\x00') || q.VehicleID != "" && !value.ValidUUID(q.VehicleID) || q.AfterID != "" && (!value.ValidUUID(q.AfterID) || q.After.IsZero()) {
+	if !value.ValidSearch(q.Search) || q.VehicleID != "" && !value.ValidUUID(q.VehicleID) || q.AfterID != "" && (!value.ValidUUID(q.AfterID) || q.After.IsZero()) {
 		return q, Invalid{"Fahrzeugauswahl erneut laden"}
 	}
 	return q, nil

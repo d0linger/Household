@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"household/internal/store"
 	"household/internal/value"
@@ -47,8 +46,7 @@ func recipeDiscoverFilter(r *http.Request) (store.RecipeDiscoverFilter, error) {
 	var filter store.RecipeDiscoverFilter
 	q := r.URL.Query()
 	filter.Query = strings.TrimSpace(q.Get("q"))
-	if utf8.RuneCountInString(filter.Query) > 100 || !utf8.ValidString(filter.Query) ||
-		strings.IndexFunc(filter.Query, unicode.IsControl) >= 0 {
+	if !value.ValidSearch(filter.Query) || strings.IndexFunc(filter.Query, unicode.IsControl) >= 0 {
 		return filter, store.Invalid{Message: "Rezeptname ist ungültig oder zu lang"}
 	}
 	filter.Tags, filter.Catalog = q["tags"], q["catalog"]

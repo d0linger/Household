@@ -193,6 +193,9 @@ func (s *Server) documentAPI(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var q url.Values
 		q, err = documentQuery(r)
+		if err == nil && !value.ValidSearch(q.Get("search")) {
+			err = errInvalidSearch
+		}
 		if err == nil {
 			switch r.PathValue("view") {
 			case "context":

@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/value"
@@ -98,7 +97,7 @@ func (s *Store) RecipeSuggestions(ctx context.Context, id auth.Identity, query R
 		return out, ErrForbidden
 	}
 	servings, err := value.Decimal(query.Servings)
-	if err != nil || servings.Sign() <= 0 || len(out.Search) > 300 || !utf8.ValidString(out.Search) || strings.ContainsRune(out.Search, '\x00') ||
+	if err != nil || servings.Sign() <= 0 || !value.ValidSearch(out.Search) ||
 		query.PlannedOn != "" && !value.Date(query.PlannedOn) || query.AfterID != "" && !value.ValidUUID(query.AfterID) ||
 		(query.AfterID == "") != query.AfterCreated.IsZero() || (query.AfterID != "") != (query.ExpectedScope != nil) ||
 		(query.ExpectedScope == nil) != query.CursorExpiresAt.IsZero() {
