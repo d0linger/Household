@@ -214,6 +214,13 @@ func (s *Server) recipeReadSnapshotGet(w http.ResponseWriter, r *http.Request) {
 // cross the offline snapshot boundary.
 func (s *Server) recipeSnapshotImages(ctx context.Context, householdID, recipeID string, generation int64) ([]store.Record, error) {
 	images := []store.Record{}
+	type candidate struct {
+		key, name, media string
+		size             int64
+		expected         []byte
+	}
+	// Read the at most three rows first: the pool connection is returned
+	// before the image slot wait and the file reads.
 	rows, err := s.Pool.Query(ctx, `SELECT storage_key,original_name,media_type,size_bytes,sha256
  FROM core.attachments WHERE household_id=$1 AND module_id='recipes'
  AND resource_type='recipes' AND resource_id=$2 AND module_generation=$3
@@ -223,22 +230,29 @@ func (s *Server) recipeSnapshotImages(ctx context.Context, householdID, recipeID
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	candidates := []candidate{}
+	for rows.Next() {
+		var c candidate
+		if err = rows.Scan(&c.key, &c.name, &c.media, &c.size, &c.expected); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, c)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
 	root, err := os.OpenRoot(s.Cfg.UploadDir)
 	if err != nil {
 		return images, nil
 	}
 	defer func() { _ = root.Close() }()
-	for rows.Next() {
+	for _, c := range candidates {
 		if len(images) == 2 {
 			break
 		}
-		var key, name, media string
-		var size int64
-		var expected []byte
-		if err := rows.Scan(&key, &name, &media, &size, &expected); err != nil {
-			return nil, err
-		}
+		key, name, media, size, expected := c.key, c.name, c.media, c.size, c.expected
 		if !value.ValidUUID(key) || len(expected) != sha256.Size || size < 1 || size > 204800 {
 			continue
 		}
@@ -275,9 +289,6 @@ func (s *Server) recipeSnapshotImages(ctx context.Context, householdID, recipeID
 			images = append(images, store.Record{"mime_type": media,
 				"base64": base64.StdEncoding.EncodeToString(raw), "alt": name, "caption": ""})
 		}()
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return images, nil
 }

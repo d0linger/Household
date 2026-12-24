@@ -69,7 +69,7 @@ type Server struct {
 	checks        optionalChecks
 	readiness     readinessCache
 	imageSlots    chan struct{}
-	recipeFetcher *recipeimport.Fetcher
+	recipeFetcher recipeURLFetcher
 }
 type Page struct {
 	Workspace    WorkspaceNavigation
