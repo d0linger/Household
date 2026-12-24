@@ -104,3 +104,28 @@ test('Finance permanent seal verifies the one real response without CDP reads or
   if(['fetch','body','fulfill'].includes(failure))assert.ok(events.includes('abort'));
  }
 });
+test('Vehicle upload answers settle the uploader even when the window context changed meanwhile',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function upload(){'));
+ assert.ok(line,'Vehicle upload exists');
+ const changed='Sitzung oder Fensterkontext wurde zwischenzeitlich geändert. Aktuellen Stand neu laden.';
+ async function attempt(answer,focusChange){
+  const status={textContent:'',replaceChildren(...nodes){this.textContent=nodes.map(node=>node.text).join('');},append(...nodes){this.textContent+=nodes.map(node=>node.text).join('');}};
+  const input={files:[{size:1024}],value:'C:\\fakepath\\receipt.pdf'},errors=[];let attachments=[];
+  const context={busy:false,uploadUncertain:false,uploads:[],authority:0,requestTicket:0,view:{context:{generation:4}},FormData,AbortController,setTimeout,clearTimeout,
+   V:{validateUUID:value=>value},unlocked:()=>true,csrf:()=>'csrf',refreshFormOptions(){},node:(tag,text)=>({tag,text:text||''}),_householdText_fuel_module_js:text=>text,
+   $:selector=>({'#fm-vehicle':{value:'11111111-1111-4111-8111-111111111111'},'#fm-upload [name=file]':input,'#fm-upload-status':status})[selector],
+   fail(message){throw Error(message);},alive(){if(context.requestTicket!==context.authority)context.fail(changed);},async json(){context.alive();return attachments;},
+   async run(fn){context.busy=true;context.requestTicket=++context.authority;try{await fn();context.alive();}catch(error){errors.push(error.message);}finally{context.busy=false;}},
+   // A focus or visibility change during the request moves the window authority, as the page handlers do.
+   async fetch(){if(focusChange)context.authority++;if(answer==='network')throw TypeError('Failed to fetch');if(answer<300)attachments=[{id:'stored',name:'receipt.pdf'}];return{ok:answer<300,status:answer};}};
+  vm.createContext(context);vm.runInContext(line+'\nthis.upload=upload;',context);await context.upload();
+  return{uncertain:context.uploadUncertain,file:input.value,status:status.textContent,errors};
+ }
+ const saved='Datei am Fahrzeug gespeichert. Wähle das Original ausdrücklich für die Erkennung. ';
+ assert.deepEqual(await attempt(201,true),{uncertain:false,file:'',status:saved,errors:[changed]});
+ assert.deepEqual(await attempt(201,false),{uncertain:false,file:'',status:saved+'receipt.pdf',errors:[]});
+ assert.deepEqual(await attempt(422,false),{uncertain:false,file:'C:\\fakepath\\receipt.pdf',status:'',errors:['Datei wurde nicht bestätigt. Vor erneutem Hochladen die Fahrzeuganhänge prüfen.']});
+ for(const answer of [503,'network'])for(const focusChange of [false,true]){
+  const result=await attempt(answer,focusChange);assert.equal(result.uncertain,true);assert.equal(result.file,'C:\\fakepath\\receipt.pdf');assert.match(result.status,/^Upload nicht bestätigt\./);
+ }
+});
