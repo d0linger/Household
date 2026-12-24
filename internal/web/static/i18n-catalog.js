@@ -8496,6 +8496,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Wird geladen …": "Loading …",
   "Wird geprüft …": "Checking …",
   "Wird gespeichert …": "Saving …",
+  "Wird gestartet …": "Starting …",
   "Wird lokal verarbeitet": "Processing locally",
   "Wird neu berechnet": "Recalculating",
   "wirksam": "in effect",

@@ -382,9 +382,9 @@ body:not([data-admin=true]) .empty{border:1px solid var(--line);border-radius:va
 #recipe-workspace .recipe-rows>li{padding-block:20px}
 #cooking-source{max-width:76ch;padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
 #cooking-source form{max-width:32rem}
-#cooking .cooking-step{--ground:var(--data-ground);--surface:var(--data-ground);--ink:var(--data-ink);--muted:var(--data-muted);--accent:var(--data-accent);--on-accent:var(--data-ground);--line:var(--data-line);--control-border:var(--data-line);--soft:var(--data-soft);--danger:var(--data-danger);--warning:var(--data-warning);color:var(--ink);padding:24px}
+#cooking .cooking-step{--ground:var(--data-ground);--surface:var(--data-ground);--paper-material:var(--data-ground);--display-ink:var(--data-ink);--text-secondary:var(--data-muted);--border:var(--data-line);--ink:var(--data-ink);--muted:var(--data-muted);--accent:var(--data-accent);--on-accent:var(--data-ground);--line:var(--data-line);--control-border:var(--data-line);--soft:var(--data-soft);--danger:var(--data-danger);--warning:var(--data-warning);color:var(--ink);padding:24px}
 #cooking .cooking-step button:not(.primary){background:var(--data-soft)}
-#cooking-instruction{font-size:clamp(20px,2vw,26px);line-height:1.6}
+#cooking-instruction{font-size:clamp(22px,2.4vw,30px);line-height:1.55;max-width:48ch}
 .cooking-timer output{font-size:32px;color:var(--accent)}
 .pantry-board{border:1px solid var(--line)}
 .pantry-board #pantry-filter{padding-bottom:20px;border-bottom:1px solid var(--line)}
@@ -538,4 +538,18 @@ dialog [data-security-status].security-error { border-inline-start-color: var(--
   .review-slip > .actions, .review-slip form > .actions { flex-direction: column-reverse; align-items: stretch; }
   .review-slip > .actions > *, .review-slip form > .actions > * { flex: 0 0 auto; }
   .review-slip .actions > .primary:last-child { margin-inline-start: 0; }
+}
+
+/* Cooking (DESIGN.md): the step is the large object on the navy data surface;
+   from 1050px the ingredients sit beside it and the rest follows below. */
+#cooking .cooking-step{background:var(--data-ground);background-image:none}
+#cooking .cooking-step h2{color:var(--data-ink)}
+.cooking-timer.is-pending{opacity:.85}
+.cooking-timer.is-pending output{font-size:18px;color:var(--muted)}
+@media (min-width: 1050px) {
+  #cooking-controls{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(17rem,1fr);column-gap:24px;align-items:start}
+  #cooking-controls>*{grid-column:1/-1;min-width:0}
+  #cooking-controls>.cooking-step{grid-column:1;grid-row:2}
+  #cooking-controls>.cooking-ingredients-panel{grid-column:2;grid-row:2 / span 2;margin-block:var(--space-4)}
+  #cooking-controls>.cooking-tools{grid-column:1;grid-row:3}
 }

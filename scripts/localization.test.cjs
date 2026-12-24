@@ -169,6 +169,19 @@ test('step timers, cooking history and booking views show durations, servings an
  assert.match(cooking,/confirm\(_householdText_cooking_js\("Zubereitung verbindlich abschließen\?"\),[^\n]*\[_householdText_cooking_js\("Tatsächliche Portionen"\),portions\(values\.actual_servings\)\],\[_householdText_cooking_js\("Zubereitet am"\),civilDay\(values\.cooked_on\)\]/,'The finish review slip shows servings and the civil date naturally');
  assert.match(expense,/"Datum"\),day\(h\.occurred_on\)\]/);assert.match(expense,/\$\{day\(state\.review\.header\.occurred_on\)\}/);
 });
+test('consumption marks expired batches by their priority date',()=>{
+ const lines=fs.readFileSync(path.join(root,'internal/web/static/cooking-stock.js'),'utf8').split('\n'),line=lines.find(text=>text.trimStart().startsWith('const lotWarning='));
+ assert.ok(line,'cooking-stock.js defines lotWarning');
+ for(const [lang,useBy,other] of [['de-AT','Verbrauchsdatum überschritten','Abgelaufen'],['en-GB','Use-by date exceeded','Expired']]){
+  const context=runtime(lang);vm.runInContext([lines.find(text=>text.startsWith('const _householdText_'))||'',line].join('\n')+'\nthis.result=lotWarning;',context);const warning=context.result;
+  assert.equal(warning({priority_date:'2026-12-01',priority_kind:'use_by'},'2026-12-24'),useBy);
+  assert.equal(warning({priority_date:'2026-12-23',priority_kind:'best_before'},'2026-12-24'),other);
+  assert.equal(warning({priority_date:'2026-12-24',priority_kind:'use_by'},'2026-12-24'),'','A batch due today is not expired yet');
+  assert.equal(warning({priority_date:'2027-01-02',priority_kind:'best_before'},'2026-12-24'),'');
+  assert.equal(warning({priority_date:'',priority_kind:'unknown'},'2026-12-24'),'');
+  assert.equal(warning({priority_date:'2026-12-01',priority_kind:'use_by'},''),'','Without the household day nothing is claimed');
+ }
+});
 test('checkout change review names planned quantities without six-decimal tails',()=>{
  const lines=fs.readFileSync(path.join(root,'internal/web/static/shopping-checkout.js'),'utf8').split('\n'),line=lines.find(text=>text.trimStart().startsWith('const fields=[[_householdText_shopping_checkout_js("Artikel")'));
  assert.ok(line,'The change review defines its compared fields');
