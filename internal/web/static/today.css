@@ -24,7 +24,7 @@
 .today-section .tile-link svg{width:18px;height:18px}.today-section .tile-link{display:inline-flex;gap:4px;align-self:start;align-items:center;margin-top:auto;padding-top:8px;min-height:44px;color:var(--accent);font-weight:650;text-underline-offset:4px;overflow-wrap:anywhere}
 .today-shopping .shopping-art{position:absolute;z-index:-1;bottom:15px;right:12px;width:min(34%,195px);height:auto;pointer-events:none}
 .today-shopping:has(.shopping-art)>div,.today-shopping:has(.shopping-art) .tile-link{max-width:68%}
-.today-shopping .today-list a{min-height:39px}.today-shopping .today-item-text{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.today-shopping .today-item-text{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
 .today-meals:has(>.today-meal-cover){padding-inline-start:calc(39% + 17px);overflow:hidden;min-height:175px}
 .today-meal-cover{position:absolute;left:0;top:0;width:39%;height:100%;object-fit:cover}
 .today-tasks .today-item-text{display:flex;gap:4px 10px;justify-content:space-between;align-items:baseline;flex-wrap:wrap}

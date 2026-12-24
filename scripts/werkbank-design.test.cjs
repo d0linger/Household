@@ -112,3 +112,32 @@ test('create dialogs name the action and user creation is confirmed', () => {
   assert.match(users, /'Benutzer „%s“ wurde angelegt\.'/);
   assert.match(users, /sessionStorage\.removeItem\(flashKey\)/, 'the name is kept for one reload only');
 });
+
+test('standalone text links carry the 44px text-action target', () => {
+  // Links that stand alone (in an action row, or opening a management page in a new tab) are
+  // touch targets, not inline prose links (F-N19).
+  const bare = [];
+  for (const file of templates) {
+    const source = read(file);
+    for (const row of source.matchAll(/<(div|p|footer)[^>]*class="[^"]*\bactions\b[^"]*"[^>]*>([\s\S]*?)<\/\1>/g)) {
+      for (const link of row[2].matchAll(/<a(?![^>]*\bclass=)[^>]*>/g)) bare.push(file + ': ' + link[0]);
+    }
+    for (const link of source.matchAll(/<a(?![^>]*\bclass=)[^>]*target="_blank"[^>]*>/g)) bare.push(file + ': ' + link[0]);
+  }
+  assert.deepEqual(bare, []);
+});
+
+test('links, buttons and summaries keep 44px minimum targets in CSS', () => {
+  // Small form inputs (checkboxes, radios) sit inside larger labels; everything a finger aims at
+  // directly keeps the 44px minimum from DESIGN.md.
+  const small = [];
+  for (const file of fs.readdirSync(path.join(root, 'internal/web/static')).filter(name => name.endsWith('.css'))) {
+    for (const rule of read('internal/web/static/' + file).matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      const height = /min-height:\s*(\d+)px/.exec(rule[2]);
+      if (!height || Number(height[1]) >= 44) continue;
+      if (/(^|[\s,>+~(])(a|button|summary)(?=$|[\s,.:#[>+~)])|\.button\b|\.text-action\b|\.back-link\b/.test(rule[1])) small.push(file + ': ' + rule[1].trim() + ' ' + height[0]);
+    }
+  }
+  assert.deepEqual(small, []);
+  assert.doesNotMatch(read('internal/web/static/today.css'), /\.today-list a\{min-height:39px\}/);
+});

@@ -77,6 +77,12 @@ window.HouseholdConfirm = (() => {
     return turn;
   };
 })();
+// A focused destination in the scrolling phone bar stays fully in view when the
+// viewport changes (rotation), so its whole 44px target remains reachable (F-N19).
+addEventListener('resize', () => {
+  const link = document.activeElement;
+  if (link instanceof HTMLElement && link.parentElement?.classList.contains('mobile-nav')) link.scrollIntoView({block: 'nearest', inline: 'nearest'});
+});
 // Backdrop policy (DESIGN.md): only dialogs marked data-light-dismiss, which hold
 // no input and decide nothing, close when a press starts and ends on the backdrop.
 (() => {

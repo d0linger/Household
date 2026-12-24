@@ -75,7 +75,7 @@ async function setLocale(page, locale) {
 // Item 1: page title sizes, no kickers or glyph icons, sprig clearance,
 // 44px standalone links and primary capture actions.
 async function checkTokens(page, locale, fixture) {
-  const pages = [['today', '/'], ['shopping', '/m/shopping/lists'], ['search', '/search?q=Werkbank'], ['fuel', '/m/fuel/workspace/overview'], ['meters', '/m/meters/workspace/overview'], ['store', '/m/shopping/stores/' + fixture.store], ['settings-modules', '/settings/modules']];
+  const pages = [['today', '/'], ['shopping', '/m/shopping/lists'], ['search', '/search?q=Werkbank'], ['fuel', '/m/fuel/workspace/overview'], ['meters', '/m/meters/workspace/overview'], ['store', '/m/shopping/stores/' + fixture.store], ['settings-modules', '/settings/modules'], ['recipe-editor', '/m/recipes/new'], ['expenses', '/m/expenses/editor'], ['pantry-stock', '/m/pantry/stock'], ['pantry-priority', '/m/pantry/priority']];
   for (const [viewportName, size] of Object.entries({desktop: viewports.desktop, phone: viewports.phone})) {
     await page.setViewportSize(size);
     for (const [name, url] of pages) {
@@ -89,7 +89,9 @@ async function checkTokens(page, locale, fixture) {
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) { const value = walker.currentNode.nodeValue.trim(); if (value) texts.push(value); }
         const visible = node => { const rect = node.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(node).visibility !== 'hidden'; };
-        const small = [...document.querySelectorAll('main a.text-action, main a.back-link, main .workspace-object-context a, main .workspace-actions a, main .workspace-context a, #today-refresh, .today-shortcuts a')]
+        // Known standalone patterns, plus any unclassed link that is the only content of its block.
+        const alone = [...document.querySelectorAll('main a[href]:not([class])')].filter(node => node.parentElement?.children.length === 1 && node.parentElement.textContent.trim() === node.textContent.trim() && !node.closest('nav, h1, h2, h3, table'));
+        const small = [...new Set([...document.querySelectorAll('main a.text-action, main a.back-link, main .workspace-object-context a, main .workspace-actions a, main .workspace-context a, main summary, #today-refresh, .today-shortcuts a'), ...alone])]
           .filter(visible).map(node => ({text: node.textContent.trim().slice(0, 40), height: node.getBoundingClientRect().height, width: node.getBoundingClientRect().width}))
           .filter(row => row.height < 43.5 || row.width < 24);
         const admin = document.body.dataset.admin === 'true';
@@ -136,6 +138,19 @@ async function checkTokens(page, locale, fixture) {
   await page.setViewportSize(viewports.laptop);
   await page.goto(base + '/');
   await shot(page, 'item1-sidebar-1280x800');
+}
+
+// Standalone links that only appear inside a dialog (F-N19).
+async function checkDialogLinks(page) {
+  await page.setViewportSize(viewports.phone);
+  await page.goto(base + '/m/expenses/editor');
+  await page.locator('#expense-add-line:not([disabled])').click();
+  const link = page.locator('#expense-category-dialog[open] a[href="/m/expenses/categories"]');
+  await link.waitFor();
+  const box = await link.boundingBox();
+  must(box && box.height >= 43.5, 'Category management link in the picker has a 44px target (got ' + (box && box.height) + ')');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize(viewports.desktop);
 }
 
 // Item 2: one shared confirmation dialog and one backdrop policy.
@@ -265,6 +280,7 @@ async function checkConfirmations(page, fixture) {
     }
     await setLocale(page, 'de');
     await checkConfirmations(page, fixture);
+    await checkDialogLinks(page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;
