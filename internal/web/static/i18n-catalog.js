@@ -2654,7 +2654,6 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Diese Auswahl steuert deine Einkaufs-Gerätehinweise jetzt dauerhaft. Beim Ausschalten bleibt der frühere Listenversand aus; In-App-Hinweise und Listenfreigaben bleiben unabhängig davon erhalten.": "This selection now permanently controls your Shopping device notifications. Turning it off keeps the previous list delivery off; in-app notifications and list permissions remain independent.",
   "Diese Auswahl zuerst vollständig laden oder ausdrücklich ersetzen.": "Fully load this selection first or explicitly replace it.",
   "Diese Auswertung unterstützt höchstens 10.000 Tankvorgänge. Es werden keine unvollständigen Ergebnisse angezeigt; für den vollständigen Datenbestand die Betreiber-Sicherung verwenden.": "This analysis supports up to 10,000 refueling entries. Incomplete results are not displayed; use the operator backup for the complete dataset.",
-  "Diese Auswertung unterstützt höchstens 10.000 Zählerstände. Es werden keine unvollständigen Ergebnisse angezeigt; für den vollständigen Datenbestand die Betreiber-Sicherung verwenden.": "This analysis supports up to 10,000 meter readings. Incomplete results are not displayed; use the operator backup for the complete dataset.",
   "Diese Beitragsaktion ist aktuell nicht verfügbar.": "This contribution action is currently unavailable.",
   "Diese Belegseite ist aktuell nicht verfügbar.": "This receipt page is currently unavailable.",
   "Diese Benachrichtigungskategorie ist noch nicht verfügbar": "This notification category is not available yet",

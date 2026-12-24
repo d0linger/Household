@@ -57,7 +57,6 @@
   "Die gemeinsame Entnahme mehrerer Zutaten überschreitet den Chargenbestand.": "The combined withdrawal of several ingredients exceeds the batch stock.",
   "Die ursprüngliche Quelle ist gelöscht, deaktiviert oder wurde neu angelegt. Der gespeicherte Rezeptstand bleibt erhalten.": "The original source has been deleted, disabled or recreated. The saved recipe version is retained.",
   "Diese Auswertung unterstützt höchstens 10.000 Tankvorgänge. Es werden keine unvollständigen Ergebnisse angezeigt; für den vollständigen Datenbestand die Betreiber-Sicherung verwenden.": "This analysis supports up to 10,000 refueling entries. Incomplete results are not displayed; use the operator backup for the complete dataset.",
-  "Diese Auswertung unterstützt höchstens 10.000 Zählerstände. Es werden keine unvollständigen Ergebnisse angezeigt; für den vollständigen Datenbestand die Betreiber-Sicherung verwenden.": "This analysis supports up to 10,000 meter readings. Incomplete results are not displayed; use the operator backup for the complete dataset.",
   "Diese PDF-Seite kann lokal derzeit nicht dargestellt werden": "This PDF page cannot currently be displayed locally",
   "Diese Umrechnung ist nicht mit belegter Dichte möglich": "This conversion is not possible using documented density",
   "Diese Verlustbuchung wurde bereits zurückgenommen. Gespeicherte Gegenbuchung prüfen.": "This waste entry has already been reversed. Check the saved reversal.",

@@ -729,13 +729,9 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result["months"] = months
-	case "meters":
-		readings, err := s.Store.MeterConsumption(r.Context(), identity(r))
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		result["consumption"] = readings
+	// Meters has no legacy summary: consecutive device readings cannot be
+	// subtracted across registers, measurement kinds or device periods. The
+	// Energy workspace computes consumption per register from its intervals.
 	case "fuel":
 		rows, err := s.Pool.Query(r.Context(), `SELECT f.id,f.vehicle_id,f.odometer_series_id,f.occurred_on,f.odometer::text,f.quantity::text,f.full_tank,f.previous_fill_missing,f.fuel_type,f.total_minor,v.name,s.reason,s.started_on FROM fuel.fillups f JOIN fuel.vehicles v ON v.household_id=f.household_id AND v.id=f.vehicle_id JOIN fuel.odometer_series s ON s.household_id=f.household_id AND s.id=f.odometer_series_id WHERE f.household_id=$1 ORDER BY f.vehicle_id,f.odometer_series_id,f.occurred_on,f.odometer,f.id LIMIT $2`, identity(r).HouseholdID, store.ReportHistoryLimit+1)
 		if err != nil {
