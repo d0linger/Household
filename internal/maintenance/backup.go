@@ -315,10 +315,11 @@ func newManifest(uploadDirectory string, created time.Time) (Manifest, error) {
 	return manifest, nil
 }
 
-// Backup creates one local snapshot with the household's retention settings.
-// It is the operator CLI `household backup`; scheduled and requested work uses
-// RunBackup. The repository lock is taken before any configuration or tool
-// access, so a canceled call never reaches restic.
+// Backup creates one local snapshot with the household's retention settings,
+// without an offsite copy or a job link. It is a shorthand for RunBackup that
+// tests use; the operator CLI `household backup` calls RunOperatorBackup. The
+// repository lock is taken before any configuration or tool access, so a
+// canceled call never reaches restic.
 func Backup(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) (string, error) {
 	result, err := RunBackup(ctx, pool, cfg, BackupOptions{})
 	return result.Snapshot, err
