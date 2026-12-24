@@ -385,14 +385,17 @@ func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
 // Data for another message, or a body this reader cannot parse, means the
 // session and the mailbox disagree; skipping the requested message would lose
 // it for good. Such a FETCH fails the poll and keeps the cursor, as it did
-// before per-message rejections.
+// before per-message rejections. A response that names two different UIDs
+// names no message the reader can charge its body to.
 func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 	t.Parallel()
 	for name, data := range map[string]string{
 		"body of another UID":       fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
 		"body without a UID":        fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"body naming two UIDs":      fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
 		"oversized another UID":     fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
 		"oversized without a UID":   fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized naming two UIDs": fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
 		"oversized another item":    fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n", imapMessageLimit+1),
 		"quoted body":               "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
 		"literal of another item":   fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
@@ -456,15 +459,22 @@ func TestIMAPPollRejectsAMessageWithoutASize(t *testing.T) {
 // A size the reader cannot attribute to the requested message, or cannot
 // read, fails the poll and keeps the cursor: rejecting the message on such an
 // answer could lose a message that fits, and reading on could lose another.
+// That includes a response with two different sizes or UIDs, or a size beside
+// one it cannot read: the reader used to take the first of each, so the
+// message was rejected for good by a size over the limit that the same
+// response contradicted.
 func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
 	t.Parallel()
 	for name, data := range map[string]string{
-		"size of another UID":       "* 1 FETCH (UID 4 RFC822.SIZE 100)\r\n",
-		"size without a UID":        "* 1 FETCH (RFC822.SIZE 100)\r\n",
-		"unreadable size":           "* 1 FETCH (UID 5 RFC822.SIZE NIL)\r\n",
-		"flags without the size":    "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n",
-		"two different sizes":       "* 1 FETCH (UID 5 RFC822.SIZE 100)\r\n* 1 FETCH (UID 5 RFC822.SIZE 200)\r\n",
-		"literal in the size reply": "* 1 FETCH (UID 5 RFC822.SIZE 3 BODY[] {3}\r\nabc)\r\n",
+		"size of another UID":                "* 1 FETCH (UID 4 RFC822.SIZE 100)\r\n",
+		"size without a UID":                 "* 1 FETCH (RFC822.SIZE 100)\r\n",
+		"unreadable size":                    "* 1 FETCH (UID 5 RFC822.SIZE NIL)\r\n",
+		"flags without the size":             "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n",
+		"two different sizes":                "* 1 FETCH (UID 5 RFC822.SIZE 100)\r\n* 1 FETCH (UID 5 RFC822.SIZE 200)\r\n",
+		"two different sizes in one":         "* 1 FETCH (UID 5 RFC822.SIZE 15728641 RFC822.SIZE 100)\r\n",
+		"a size beside an unreadable one":    "* 1 FETCH (UID 5 RFC822.SIZE 15728641 RFC822.SIZE NIL)\r\n",
+		"two different UIDs beside the size": "* 1 FETCH (UID 5 UID 6 RFC822.SIZE 15728641)\r\n",
+		"literal in the size reply":          "* 1 FETCH (UID 5 RFC822.SIZE 3 BODY[] {3}\r\nabc)\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

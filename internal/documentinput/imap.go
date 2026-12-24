@@ -279,8 +279,22 @@ func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, erro
 
 // imapFetch is what one untagged FETCH response says about a message.
 type imapFetch struct {
-	uid  string // empty without a UID item
+	uid  string // empty without a UID item, or with two different ones
 	body string // empty without a BODY[] item, else "literal", "nil" or "other"
+}
+
+// imapFetchUID returns the UID that the FETCH response text names, or ""
+// when it names none or two different ones: such a response names no
+// message the reader can charge its data to.
+func imapFetchUID(text string) string {
+	uid := ""
+	for _, match := range imapFetchedUID.FindAllStringSubmatch(text, -1) {
+		if uid != "" && match[1] != uid {
+			return ""
+		}
+		uid = match[1]
+	}
+	return uid
 }
 
 // imapFetchOf reads one untagged response; ok is false for one that is not a
@@ -291,9 +305,7 @@ func imapFetchOf(text string, literal bool) (f imapFetch, ok bool) {
 	if !imapFetchStart.MatchString(text) {
 		return f, false
 	}
-	if match := imapFetchedUID.FindStringSubmatch(text); match != nil {
-		f.uid = match[1]
-	}
+	f.uid = imapFetchUID(text)
 	at := strings.Index(text, "BODY[]")
 	rest := ""
 	if at >= 0 {
@@ -370,9 +382,10 @@ func imapRequestedBody(lines []string, literals [][]byte, want string) ([]byte, 
 // message, for example because it was expunged since the search. Updates
 // without a size, such as new flags, are ignored, also for this message as
 // long as its size comes in the same answer. A size of another message or of
-// none the reader can name, a size it cannot read, an answer that names this
-// message but not its size, and any literal fail the poll: rejecting or
-// reading on could lose a message.
+// none the reader can name, a size it cannot read, sizes that disagree, also
+// within one response, an answer that names this message but not its size,
+// and any literal fail the poll: rejecting or reading on could lose a
+// message.
 func (c *imapReader) messageSize(want string) (size uint64, sized bool, err error) {
 	lines, literals, err := c.command("UID FETCH " + want + " (UID RFC822.SIZE)")
 	if errors.Is(err, errIMAPMessageLimit) || err == nil && len(literals) > 0 {
@@ -387,26 +400,26 @@ func (c *imapReader) messageSize(want string) (size uint64, sized bool, err erro
 			// EXISTS, EXPUNGE and other status responses.
 			continue
 		}
-		uid := ""
-		if match := imapFetchedUID.FindStringSubmatch(line); match != nil {
-			uid = match[1]
-		}
-		match := imapFetchedSize.FindStringSubmatch(line)
+		uid := imapFetchUID(line)
+		matches := imapFetchedSize.FindAllStringSubmatch(line, -1)
 		switch {
-		case match == nil && strings.Contains(line, "RFC822.SIZE"):
+		case len(matches) != strings.Count(line, "RFC822.SIZE"):
+			// A size item the reader cannot read.
 			return 0, false, errors.New("IMAP fetch response malformed")
-		case match == nil:
+		case len(matches) == 0:
 			// An update without a size, such as new flags.
 			named = named || uid == want
 			continue
 		case uid != want:
 			return 0, false, errIMAPOtherMessage
 		}
-		n, e := strconv.ParseUint(match[1], 10, 64)
-		if e != nil || sized && n != size {
-			return 0, false, errors.New("IMAP fetch response malformed")
+		for _, match := range matches {
+			n, e := strconv.ParseUint(match[1], 10, 64)
+			if e != nil || sized && n != size {
+				return 0, false, errors.New("IMAP fetch response malformed")
+			}
+			size, sized = n, true
 		}
-		size, sized = n, true
 	}
 	if named && !sized {
 		return 0, false, errors.New("IMAP fetch response malformed")
