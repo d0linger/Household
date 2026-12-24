@@ -75,13 +75,16 @@ func financeEntryCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 		if parseErr != nil || capacityErr != nil || amount >= 0 || in.Entry.Money.Currency != currency {
 			return nil, Invalid{"Erstattungsbetrag in der ursprünglichen Währung prüfen"}
 		}
-		var refunded string
-		err = tx.QueryRow(ctx, `SELECT coalesce(sum(-coalesce(f.original_minor,e.amount_minor)),0)::text FROM expenses.entry_relations r JOIN expenses.entries e ON e.household_id=r.household_id AND e.id=r.entry_id LEFT JOIN expenses.entry_finance f ON f.household_id=e.household_id AND f.entry_id=e.id WHERE r.household_id=$1 AND r.original_entry_id=$2 AND r.relation='refund_of' AND e.state='posted' AND NOT EXISTS(SELECT 1 FROM expenses.entries reversal WHERE reversal.household_id=e.household_id AND reversal.reverses_entry_id=e.id AND reversal.state='posted')`, id.HouseholdID, in.OriginalEntryID).Scan(&refunded)
-		if err != nil {
-			return nil, err
+		// A correction keeps the predecessor's refunds, so they still use the
+		// replacement's capacity, as do replacements of corrected refunds.
+		refunds, refundErr := financeActiveRefunds(ctx, tx, id.HouseholdID, in.OriginalEntryID)
+		if refundErr != nil {
+			return nil, refundErr
 		}
-		used, parseErr := strconv.ParseInt(refunded, 10, 64)
-		if parseErr != nil || used-amount > capacity {
+		if refunds.Count > 0 && refunds.Currency != currency {
+			return nil, Invalid{"Erstattungsbetrag in der ursprünglichen Währung prüfen"}
+		}
+		if refunds.Refunded-amount > capacity {
 			return nil, Invalid{"Erstattung überschreitet den noch offenen Originalbetrag"}
 		}
 		relation.Kind = "refund_of"
@@ -113,15 +116,12 @@ func financeEntryCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 	return result, nil
 }
 
+// financeOriginalForAction locks a posted original for a refund, reversal or
+// correction. Related entries are read only after the row lock: a refund,
+// reversal or correction of this entry locks it before it commits, so the
+// sources and their authority check cannot miss one committed in between.
 func financeOriginalForAction(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, rid string, version int64) (Record, error) {
 	if _, err := financeResourceAccess(ctx, tx, id, scope, "entries", rid, "edit"); err != nil {
-		return nil, err
-	}
-	refs, err := financeRelatedActionSources(ctx, tx, id, scope, rid)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = financeProspectiveAccess(ctx, tx, id, scope, refs, "edit"); err != nil {
 		return nil, err
 	}
 	var account *string
@@ -135,6 +135,13 @@ func financeOriginalForAction(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 	}
 	record, err := financeLedgerRecord(ctx, tx, id.HouseholdID, "entries", rid, true)
 	if err != nil {
+		return nil, err
+	}
+	refs, err := financeRelatedActionSources(ctx, tx, id, scope, rid)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = financeProspectiveAccess(ctx, tx, id, scope, refs, "edit"); err != nil {
 		return nil, err
 	}
 	if record["state"] != "posted" || Int(record["version"]) != version {
