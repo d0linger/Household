@@ -11,8 +11,6 @@ const _householdText_meters_forms_js = (source, ...args) => { const i18n = globa
  const required={required:true,maxLength:200};
  const registerData=()=>{const r=M.register();if(!r)throw Error(_householdText_meters_forms_js("Zuerst ein Zählerregister auswählen."));return r;};
  const pad=n=>String(n).padStart(2,'0');
- // A stored decimal such as "455.000000" is edited as "455"; the dot stays the input separator.
- const editable=value=>/^-?\d+\.\d+$/.test(String(value))?String(value).replace(/\.?0+$/,''):String(value??'');
  function localValue(at){const d=new Date(at);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());}
  const offsetText=minutes=>{const sign=minutes<=0?'+':'-',n=Math.abs(minutes);return sign+pad(Math.floor(n/60))+':'+pad(n%60);};
  function clockFields(parent,label,name,instant=new Date().toISOString()){
@@ -57,6 +55,8 @@ const _householdText_meters_forms_js = (source, ...args) => { const i18n = globa
 
 (() => {
  'use strict';const M=window.HouseholdMeters;if(!M)return;const {S,node,content,editor}=M;
+ // A stored decimal such as "455.000000" is edited as "455"; the dot stays the input separator.
+ const editable=value=>/^-?\d+\.\d+$/.test(String(value))?String(value).replace(/\.?0+$/,''):String(value??'');
  const required={required:true,maxLength:200},raw=value=>String(value??'').replace(',','.');
  function needRegister(){const r=M.register();if(!r)throw Error(_householdText_meters_forms_js("Zuerst ein Register auswählen."));return r;}
  M.editSource=async source=>{const r=needRegister();if(!S.isAdmin)throw Error(_householdText_meters_forms_js("Datenquellen werden administrativ freigegeben."));

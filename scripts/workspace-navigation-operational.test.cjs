@@ -137,14 +137,17 @@ test('Meter forms edit stored decimals without trailing zeros and show the UTC o
   const node=(tag,text)=>({tag,textContent:text,value:''});
   const select=()=>{const label={hidden:false},input={parentElement:label,options:[],required:false,value:'',replaceChildren(){this.options=[];},append(option){this.options.push(option);}};return input;};
   const context={M:{field:(parent,label,name,value)=>({value,events:{},addEventListener(type,fn){this.events[type]=fn;}}),select},node,Intl,Date,Number,_householdText_meters_forms_js:text=>text};
-  vm.createContext(context);vm.runInContext(source.slice(start,end)+'\nthis.clockFields=clockFields;this.editable=typeof editable===\'function\'?editable:null;',context);
+  vm.createContext(context);vm.runInContext(source.slice(start,end)+'\nthis.clockFields=clockFields;',context);
+  // The reading editor lives in the second meters-forms block, so its helper must be defined in that same block.
+  const blocks=source.split('\n})();'),editor=blocks.find(block=>block.includes('editable(row.value)'))||'',helper=editor.split('\n').find(line=>line.startsWith(' const editable='));
+  if(helper)vm.runInContext(helper+'\nthis.editable=editable;',context);
   const summer=context.clockFields({}, 'Abgelesen am','measured_at','2026-07-01T08:00:00Z');
   assert.equal(summer.offset.value,'+02:00');assert.equal(summer.offset.parentElement.hidden,true,'One possible offset is not shown');assert.equal(summer.value(),'2026-07-01T08:00:00Z');
   const overlap=context.clockFields({}, 'Abgelesen am','measured_at','2026-10-25T00:30:00Z');
   assert.deepEqual(overlap.offset.options.map(option=>option.value).sort(),['','+01:00','+02:00'],'The overlap asks for an explicit offset');assert.equal(overlap.offset.parentElement.hidden,false,'A repeated wall time asks for its offset');
   summer.input.value='2026-03-29T02:30:00';summer.input.events.change();
   assert.equal(summer.offset.value,'');assert.equal(summer.offset.parentElement.hidden,false,'A wall time in a gap is shown with its explanation');
-  assert.ok(context.editable,'Stored meter values have an editing form');
+  assert.ok(editor&&context.editable,'The reading editor defines its stored-value helper in its own block');
   for(const [stored,shown] of [['455.000000','455'],['455.250000','455.25'],['100','100'],['0.000000','0'],['-1.50','-1.5']])assert.equal(context.editable(stored),shown);
  }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });
