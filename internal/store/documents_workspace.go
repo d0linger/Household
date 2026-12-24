@@ -84,7 +84,12 @@ func (s *Store) DocumentContext(ctx context.Context, id auth.Identity) (Record, 
 		return nil, err
 	}
 	defer q.close()
-	views, err := energyRows(q.ctx, q.tx, 100, `SELECT to_jsonb(v) FROM documents.saved_views v WHERE household_id=$1 AND user_id=$2 ORDER BY name,id LIMIT 101`, id.HouseholdID, id.UserID)
+	// A view saved while views allowed longer searches than the library is
+	// listed with the first value.SearchLimit characters of its search, so
+	// selecting it searches instead of failing; saving it again keeps those.
+	views, err := energyRows(q.ctx, q.tx, 100, `SELECT to_jsonb(v) || jsonb_build_object('filters', CASE WHEN char_length(v.filters->>'search') > $3
+ THEN jsonb_set(v.filters, '{search}', to_jsonb(left(v.filters->>'search', $3))) ELSE v.filters END)
+ FROM documents.saved_views v WHERE household_id=$1 AND user_id=$2 ORDER BY name,id LIMIT 101`, id.HouseholdID, id.UserID, value.SearchLimit)
 	if err != nil {
 		return nil, err
 	}

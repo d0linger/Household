@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -323,5 +324,41 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 	var cancelled bool
 	if err = f.owner.QueryRow(f.ctx, `SELECT cancelled_at IS NOT NULL AND due_on='2201-01-01' FROM documents.deadlines WHERE id=$1`, deadlineID).Scan(&cancelled); err != nil || !cancelled {
 		t.Fatal("the legacy deadline was not cancelled with its stored date", err)
+	}
+}
+
+// Saved views took searches of up to 200 characters while the library takes
+// value.SearchLimit, so selecting such a view failed every time. Saving uses
+// the library rule now, and a view saved before is listed with the part of its
+// search that the library accepts.
+func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	long := strings.Repeat("ä", value.SearchLimit+1)
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, Record{"name": "Too long", "filters": Record{"search": long}})); err == nil {
+		t.Fatal("a view with a search the library rejects was saved")
+	}
+	documentNativeWrite(t, f, "view", "", 0, Record{"name": "At the limit", "filters": Record{"search": long[:len(long)-len("ä")]}})
+	old := strings.Repeat("ö", 150)
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) VALUES($1,$2,'Saved before',jsonb_build_object('search',$3::text,'document_type','invoice'))`, f.identity.HouseholdID, f.identity.UserID, old); err != nil {
+		t.Fatal(err)
+	}
+	context, err := f.store.DocumentContext(f.ctx, f.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	searches := map[string]string{}
+	for _, view := range context["views"].([]Record) {
+		filters, _ := view["filters"].(map[string]any)
+		search, _ := filters["search"].(string)
+		searches[String(view["name"])] = search
+		if String(view["name"]) == "Saved before" && filters["document_type"] != "invoice" {
+			t.Fatal("listing the view changed its other filters", filters)
+		}
+	}
+	if searches["At the limit"] != long[:len(long)-len("ä")] {
+		t.Fatal("a search at the limit was changed", len([]rune(searches["At the limit"])))
+	}
+	if searches["Saved before"] != old[:value.SearchLimit*len("ö")] {
+		t.Fatalf("the older view lists %d characters, want %d", len([]rune(searches["Saved before"])), value.SearchLimit)
 	}
 }

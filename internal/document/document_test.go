@@ -7,6 +7,8 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+
+	"household/internal/value"
 )
 
 func TestMetadataRejectsIncompatibleAndInexactFields(t *testing.T) {
@@ -54,13 +56,18 @@ func TestFiltersAndPagesRejectUnboundedOrAmbiguousInput(t *testing.T) {
 		name    string
 		filters Filters
 	}{
-		{"unknown type", Filters{Type: "secret"}}, {"invalid date", Filters{DueBefore: "2026-13-01"}}, {"too long", Filters{Search: strings.Repeat("x", 201)}},
+		{"unknown type", Filters{Type: "secret"}}, {"invalid date", Filters{DueBefore: "2026-13-01"}}, {"too long", Filters{Search: strings.Repeat("ä", value.SearchLimit+1)}},
+		{"NUL", Filters{Search: "a\x00b"}}, {"invalid UTF-8", Filters{Search: "\xff"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.filters.Validate() == nil {
 				t.Fatal("invalid filter accepted")
 			}
 		})
+	}
+	// A saved view takes the same search as the library, counted in characters.
+	if err := (Filters{Search: strings.Repeat("ä", value.SearchLimit)}).Validate(); err != nil {
+		t.Fatal("a search the library accepts was rejected", err)
 	}
 	if ValidatePages(nil) == nil || ValidatePages(make([]Page, 101)) == nil {
 		t.Fatal("unbounded page selection")
