@@ -12,7 +12,6 @@ import (
 )
 
 const MaximumPoints = 10000
-const MaximumBuckets = 2500
 
 var ErrInvalid = errors.New("invalid energy measurement or period")
 var decimalPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$`)
@@ -150,14 +149,6 @@ func Between(kind, unit string, previous, next Point, rollover string, maxGap ti
 	return out, nil
 }
 
-type Bucket struct {
-	From             time.Time
-	Through          time.Time
-	Quantity         *big.Rat
-	CoveredSeconds   int64
-	EstimatedSeconds int64
-}
-
 func BucketSpan(at time.Time, zone, kind string) (time.Time, time.Time, error) {
 	location, err := time.LoadLocation(zone)
 	if err != nil || !validInstant(at) {
@@ -220,67 +211,4 @@ func boundary(at time.Time, location *time.Location, kind string) (time.Time, ti
 		return start, end, ErrInvalid
 	}
 	return start, end, nil
-}
-
-// Buckets apportions only the observed interval. Split quantities are estimates.
-func Buckets(intervals []Interval, zone, kind string, from, through time.Time) ([]Bucket, error) {
-	location, err := time.LoadLocation(zone)
-	if err != nil || !validInstant(from) || !validInstant(through) || !from.Before(through) || len(intervals) > MaximumPoints {
-		return nil, ErrInvalid
-	}
-	result := []Bucket{}
-	indices := map[int64]int{}
-	for at := from; at.Before(through); {
-		start, end, err := boundary(at, location, kind)
-		if err != nil || len(result) >= MaximumBuckets {
-			return nil, ErrInvalid
-		}
-		indices[start.UnixNano()] = len(result)
-		result = append(result, Bucket{From: start, Through: end, Quantity: new(big.Rat)})
-		at = end
-	}
-	lastEnd := time.Time{}
-	for _, interval := range intervals {
-		if !interval.From.Before(interval.Through) || !lastEnd.IsZero() && interval.From.Before(lastEnd) {
-			return nil, ErrInvalid
-		}
-		lastEnd = interval.Through
-		left, right := interval.From, interval.Through
-		if left.Before(from) {
-			left = from
-		}
-		if right.After(through) {
-			right = through
-		}
-		for at := left; at.Before(right); {
-			start, end, err := boundary(at, location, kind)
-			if err != nil {
-				return nil, err
-			}
-			if end.After(right) {
-				end = right
-			}
-			index, ok := indices[start.UnixNano()]
-			if !ok {
-				return nil, ErrInvalid
-			}
-			bucket := &result[index]
-			if interval.Quantity != nil {
-				part := new(big.Rat).Mul(interval.Quantity, big.NewRat(end.Sub(at).Nanoseconds(), interval.Through.Sub(interval.From).Nanoseconds()))
-				bucket.Quantity.Add(bucket.Quantity, part)
-				seconds := int64(end.Sub(at) / time.Second)
-				bucket.CoveredSeconds += seconds
-				if interval.Quality != "actual" || !at.Equal(interval.From) || !end.Equal(interval.Through) {
-					bucket.EstimatedSeconds += seconds
-				}
-			}
-			at = end
-		}
-	}
-	for index := range result {
-		if result[index].CoveredSeconds == 0 {
-			result[index].Quantity = nil
-		}
-	}
-	return result, nil
 }
