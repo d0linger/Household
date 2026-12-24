@@ -96,13 +96,11 @@ type Cursor struct {
 	PaperlessRejected []int64 `json:"paperless_rejected,omitempty"`
 	// PaperlessPassed lists recent Paperless documents the sweep passes over
 	// until it has been through all tagged documents: those whose original
-	// was missing, and those imported before the source moved to another
-	// instance.
+	// was missing.
 	PaperlessPassed []int64 `json:"paperless_passed,omitempty"`
 	// PaperlessSource identifies the Paperless instance the cursor belongs
-	// to. The source's import receipts count as imports from PaperlessSince,
-	// the database time when the source moved to this instance; a zero time
-	// counts all of them.
-	PaperlessSource string    `json:"paperless_source,omitempty"`
-	PaperlessSince  time.Time `json:"paperless_since,omitzero"`
+	// to, so that both lists are cleared and the sweep starts over when the
+	// source moves to another one. Import receipts name their instance
+	// themselves.
+	PaperlessSource string `json:"paperless_source,omitempty"`
 }

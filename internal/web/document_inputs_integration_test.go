@@ -249,6 +249,32 @@ func (f *integrationFixture) intakeTitles(t *testing.T) []string {
 	return titles
 }
 
+// intakeReceipts lists the import receipt keys of each imported document by
+// its title, sorted.
+func (f *integrationFixture) intakeReceipts(t *testing.T) map[string][]string {
+	t.Helper()
+	rows, err := f.owner.Query(f.ctx, `SELECT d.title,r.remote_key FROM documents.import_receipts r JOIN documents.documents d ON d.id=r.document_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		err := row.Scan(&pair[0], &pair[1])
+		return pair, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := map[string][]string{}
+	for _, pair := range pairs {
+		receipts[pair[0]] = append(receipts[pair[0]], pair[1])
+	}
+	for _, keys := range receipts {
+		slices.Sort(keys)
+	}
+	return receipts
+}
+
 // intakeWorker enables Documents, approves the adapter and returns a worker
 // that polls it with inputs.
 func (f *integrationFixture) intakeWorker(t *testing.T, adapter string, inputs documentinput.Config) (*worker.Worker, func(version int64)) {
@@ -514,9 +540,12 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 // imported. After the operator pointed the source at another Paperless
 // instance, whose ids name other documents, a document whose id had been
 // imported from the old one was never downloaded. An original that answered
-// 404 once was skipped for good. Receipts now count from the time the source
-// moved; originals the new instance shares with the old one are compared and
-// not imported again, and a 404 is tried again in the next sweep.
+// 404 once was skipped for good. Then receipts counted from the time the
+// source moved, and an original the new instance shares with the old one was
+// downloaded again in every sweep. Receipts now name the instance: a shared
+// original is downloaded once, compared and kept with a receipt for the new
+// instance, and a 404 is tried again in the next sweep. Each import also
+// keeps a receipt by document id alone for an image rolled back to.
 func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 	f := newIntegrationFixture(t)
 	documents := func() map[string]int {
@@ -558,6 +587,7 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 	if got := documents(); !maps.Equal(got, want) {
 		t.Fatalf("old instance documents %v", got)
 	}
+	oldInstance := f.intakeSource(t, "paperless").Cursor.PaperlessSource
 
 	moved := startIntakePaperless(t)
 	for id := int64(1); id <= 11; id++ {
@@ -584,9 +614,38 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 	if got := documents(); !maps.Equal(got, want) {
 		t.Fatalf("new instance documents %v, want %v", got, want)
 	}
+	// Two more polls go once through the sweep: nothing is downloaded again.
+	for range 2 {
+		poll(w, approve)
+	}
+	for id := int64(1); id <= 14; id++ {
+		downloads := 1
+		if id == 14 {
+			downloads = 2 // once gone, once served
+		}
+		if got := moved.requested(id); got != downloads {
+			t.Errorf("new instance document %d downloaded %d times, want %d", id, got, downloads)
+		}
+	}
 	source := f.intakeSource(t, "paperless")
-	if source.Status != "ready" || source.Failures != 0 {
+	if source.Status != "ready" || source.Failures != 0 || source.Cursor.PaperlessSource == oldInstance {
 		t.Fatalf("source %+v", source)
+	}
+	newInstance := source.Cursor.PaperlessSource
+	receipts := map[string][]string{"paperless-12.pdf": {"12", "12/" + oldInstance}}
+	for id := int64(1); id <= 11; id++ {
+		key := strconv.FormatInt(id, 10)
+		receipts["paperless-"+key+".pdf"] = []string{key, key + "/" + oldInstance, key + "/" + newInstance}
+	}
+	for id := int64(12); id <= 14; id++ {
+		key := strconv.FormatInt(id, 10)
+		receipts["moved-"+key+".pdf"] = []string{key, key + "/" + newInstance}
+	}
+	for _, keys := range receipts {
+		slices.Sort(keys)
+	}
+	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
+		t.Fatalf("receipts %v, want %v", got, receipts)
 	}
 	// The fullest cursor the source can write passes the column's check.
 	full := source.Cursor
@@ -602,5 +661,76 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 	}
 	if _, err = f.owner.Exec(f.ctx, `UPDATE documents.integration_sources SET cursor=$1 WHERE adapter='paperless'`, raw); err != nil {
 		t.Fatal("the fullest Paperless cursor does not fit its column:", err)
+	}
+}
+
+// A source from an image before receipts named their Paperless instance has
+// receipts by document id alone and a cursor that names no instance. When it
+// was pointed at another instance on its upgrade, those receipts counted for
+// the documents that the same ids name there, so they were never downloaded.
+// Receipts by id alone no longer count: one verification sweep downloads each
+// such document once, imports what differs and keeps what does not with a
+// receipt for the new instance.
+func TestDocumentInputsWorkerVerifiesLegacyReceiptsAfterAMove(t *testing.T) {
+	f := newIntegrationFixture(t)
+	old := startIntakePaperless(t)
+	for id := int64(1); id <= 3; id++ {
+		key := strconv.FormatInt(id, 10)
+		old.add(id, "old-"+key+".pdf", "%PDF-1.4\nold instance "+key+"\n")
+	}
+	w, approve := f.intakeWorker(t, "paperless", old.config())
+	approve(0)
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("old instance poll", err)
+	}
+	if got := f.intakeTitles(t); len(got) != 3 {
+		t.Fatalf("old instance imported %q", got)
+	}
+	// What the earlier image left: receipts by id alone and a cursor without
+	// the instance or its document lists.
+	if _, err := f.owner.Exec(f.ctx, `DELETE FROM documents.import_receipts WHERE remote_key LIKE '%/%'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `UPDATE documents.integration_sources SET cursor=cursor-'paperless_source'-'paperless_since'-'paperless_rejected'-'paperless_passed' WHERE adapter='paperless'`); err != nil {
+		t.Fatal(err)
+	}
+
+	moved := startIntakePaperless(t)
+	moved.add(1, "old-1.pdf", "%PDF-1.4\nold instance 1\n")
+	for id := int64(2); id <= 4; id++ {
+		key := strconv.FormatInt(id, 10)
+		moved.add(id, "moved-"+key+".pdf", "%PDF-1.4\nnew instance "+key+"\n")
+	}
+	w, approve = f.intakeWorker(t, "paperless", moved.config())
+	for version := int64(1); version <= 3; version++ {
+		approve(version) // a new approval version schedules the next poll at once
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("new instance poll", version, err)
+		}
+	}
+	want := []string{"moved-2.pdf | moved-2.pdf", "moved-3.pdf | moved-3.pdf", "moved-4.pdf | moved-4.pdf", "old-1.pdf | old-1.pdf", "old-2.pdf | old-2.pdf", "old-3.pdf | old-3.pdf"}
+	if got := f.intakeTitles(t); !slices.Equal(got, want) {
+		t.Fatalf("imported %q, want %q", got, want)
+	}
+	for id := int64(1); id <= 4; id++ {
+		if got := moved.requested(id); got != 1 {
+			t.Errorf("new instance document %d downloaded %d times, want once", id, got)
+		}
+	}
+	source := f.intakeSource(t, "paperless")
+	if source.Status != "ready" || source.Failures != 0 || len(source.Cursor.PaperlessSource) != 32 {
+		t.Fatalf("source %+v", source)
+	}
+	instance := source.Cursor.PaperlessSource
+	receipts := map[string][]string{
+		"old-1.pdf":   {"1", "1/" + instance},
+		"old-2.pdf":   {"2"},
+		"old-3.pdf":   {"3"},
+		"moved-2.pdf": {"2", "2/" + instance},
+		"moved-3.pdf": {"3", "3/" + instance},
+		"moved-4.pdf": {"4", "4/" + instance},
+	}
+	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
+		t.Fatalf("receipts %v, want %v", got, receipts)
 	}
 }

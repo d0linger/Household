@@ -43,14 +43,13 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	var source, household, adapter, actor string
 	var generation, version int64
 	var raw []byte
-	var now time.Time
-	err := w.Pool.QueryRow(ctx, `SELECT s.id,s.household_id,s.adapter,s.approved_by,s.module_generation,s.version,s.cursor,clock_timestamp() FROM documents.integration_sources s
+	err := w.Pool.QueryRow(ctx, `SELECT s.id,s.household_id,s.adapter,s.approved_by,s.module_generation,s.version,s.cursor FROM documents.integration_sources s
  JOIN core.jobs j ON j.payload->>'source_id'=s.id::text AND (j.payload->>'source_version')::bigint=s.version
  JOIN core.module_states m ON m.household_id=s.household_id AND m.module_id='documents'
  JOIN core.memberships member ON member.household_id=s.household_id AND member.user_id=s.approved_by JOIN core.users u ON u.id=member.user_id
  WHERE j.id=$1 AND j.lease_token=$2 AND j.state='running' AND j.lease_until>clock_timestamp() AND s.enabled
  AND m.state='enabled' AND m.data_generation=s.module_generation AND j.module_generation=s.module_generation
- AND member.role='admin' AND member.inactive_at IS NULL AND u.disabled_at IS NULL AND NOT u.must_change_password`, job, lease).Scan(&source, &household, &adapter, &actor, &generation, &version, &raw, &now)
+ AND member.role='admin' AND member.inactive_at IS NULL AND u.disabled_at IS NULL AND NOT u.must_change_password`, job, lease).Scan(&source, &household, &adapter, &actor, &generation, &version, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return w.retireDocumentJob(ctx, job, lease, "authorization_changed")
 	}
@@ -83,10 +82,8 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	case "imap":
 		candidates, next, err = documentinput.IMAP(ctx, w.Cfg.DocumentInputs, cursor)
 	case "paperless":
-		// The database clock dates a move to another Paperless instance, as it
-		// dates the import receipts.
-		candidates, next, err = documentinput.Paperless(ctx, w.Cfg.DocumentInputs, cursor, now, func(keys []string, since time.Time) (map[string]bool, error) {
-			return w.importedDocumentKeys(ctx, source, keys, since)
+		candidates, next, err = documentinput.Paperless(ctx, w.Cfg.DocumentInputs, cursor, func(keys []string) (map[string]bool, error) {
+			return w.importedDocumentKeys(ctx, source, keys)
 		})
 	}
 	if ctx.Err() != nil {
@@ -169,17 +166,26 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 				continue
 			}
 			sum := sha256.Sum256(candidate.Bytes)
-			var duplicate bool
-			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents.import_receipts WHERE source_id=$1 AND remote_key=$2 AND content_sha256=$3)`, source, candidate.Key, sum[:]).Scan(&duplicate); e != nil {
+			duplicate := false
+			if adapter == "paperless" {
+				// The same original under this document id, imported from this
+				// or another instance, or by an image whose receipts named no
+				// instance: a receipt for this instance counts it as imported
+				// from now on, so the sweep does not download it again.
+				var document string
+				switch lookupErr := tx.QueryRow(ctx, `SELECT document_id FROM documents.import_receipts WHERE source_id=$1 AND content_sha256=$2 AND split_part(remote_key,'/',1)=$3 ORDER BY imported_at,id LIMIT 1`, source, sum[:], documentinput.PaperlessDocumentKey(candidate.Key)).Scan(&document); {
+				case lookupErr == nil:
+					duplicate = true
+					if _, e = tx.Exec(ctx, `INSERT INTO documents.import_receipts(household_id,source_id,remote_key,content_sha256,document_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, household, source, candidate.Key, sum[:], document); e != nil {
+						return e
+					}
+				case !errors.Is(lookupErr, pgx.ErrNoRows):
+					return lookupErr
+				}
+			} else if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents.import_receipts WHERE source_id=$1 AND remote_key=$2 AND content_sha256=$3)`, source, candidate.Key, sum[:]).Scan(&duplicate); e != nil {
 				return e
 			}
 			if duplicate {
-				if adapter == "paperless" {
-					// Imported before the source moved to another Paperless
-					// instance, so not counted as imported since: the sweep passes
-					// over it until it starts over.
-					next.PassPaperless(candidate.Key)
-				}
 				continue
 			}
 			var used int64
@@ -211,6 +217,15 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			_, e = tx.Exec(ctx, `INSERT INTO documents.import_receipts(household_id,source_id,remote_key,content_sha256,document_id) VALUES($1,$2,$3,$4,$5)`, household, source, candidate.Key, sum[:], rid)
 			if e != nil {
 				return e
+			}
+			if adapter == "paperless" {
+				// A receipt by the document id alone, as images before receipts
+				// named their instance look for it, so one rolled back to does not
+				// import the document again.
+				_, e = tx.Exec(ctx, `INSERT INTO documents.import_receipts(household_id,source_id,remote_key,content_sha256,document_id) VALUES($1,$2,$3,$4,$5)`, household, source, documentinput.PaperlessDocumentKey(candidate.Key), sum[:], rid)
+				if e != nil {
+					return e
+				}
 			}
 			if media != "application/pdf" {
 				// The origin keeps automatic intake out of the approver's manual upload budget.
@@ -264,10 +279,12 @@ func documentInputMedia(raw []byte) (string, error) {
 	return "image/" + format, nil
 }
 
-// importedDocumentKeys reports which of keys the source has imported since
-// the given time, so its Paperless sweep does not download them again.
-func (w *Worker) importedDocumentKeys(ctx context.Context, source string, keys []string, since time.Time) (map[string]bool, error) {
-	rows, err := w.Pool.Query(ctx, `SELECT DISTINCT remote_key FROM documents.import_receipts WHERE source_id=$1 AND remote_key=ANY($2) AND imported_at>=$3`, source, keys, since)
+// importedDocumentKeys reports which of keys the source has imported, so its
+// Paperless sweep does not download them again. Paperless keys name their
+// instance, so receipts of another instance and receipts by document id
+// alone do not count.
+func (w *Worker) importedDocumentKeys(ctx context.Context, source string, keys []string) (map[string]bool, error) {
+	rows, err := w.Pool.Query(ctx, `SELECT DISTINCT remote_key FROM documents.import_receipts WHERE source_id=$1 AND remote_key=ANY($2)`, source, keys)
 	if err != nil {
 		return nil, err
 	}

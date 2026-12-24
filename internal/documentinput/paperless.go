@@ -63,9 +63,9 @@ const paperlessMemory = 50
 // there starts over, as one does that has been through all tagged documents.
 const paperlessPageLimit = 10000
 
-// Imported reports which of keys the source has imported since the given
-// time. A nil Imported reports none.
-type Imported func(keys []string, since time.Time) (map[string]bool, error)
+// Imported reports which of keys the source has imported. A nil Imported
+// reports none.
+type Imported func(keys []string) (map[string]bool, error)
 
 type paperlessDocument struct {
 	ID    int64  `json:"id"`
@@ -82,9 +82,12 @@ type paperlessDocument struct {
 // ten downloads holding at most 30 MiB, of which the newest documents get at
 // most five and 15 MiB and only time that leaves the sweep its page list. It
 // starts no request close to its deadline but returns what it holds; a page
-// that this cuts short is continued by the next poll. now is the database
-// time; it dates a move of the source to another Paperless instance.
-func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, imported Imported) ([]Candidate, Cursor, error) {
+// that this cuts short is continued by the next poll.
+//
+// A candidate's key names the document and the instance it was read from,
+// "<id>/<instance digest>": ids of another instance name other documents, so
+// only receipts of the current instance count as imports.
+func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) ([]Candidate, Cursor, error) {
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
 	}
@@ -147,7 +150,8 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	next := cursor
 	next.PaperlessRejected = slices.Clone(cursor.PaperlessRejected)
 	next.PaperlessPassed = slices.Clone(cursor.PaperlessPassed)
-	next.bindPaperless(paperlessInstance(u), now)
+	instance := paperlessInstance(u)
+	next.bindPaperless(instance)
 	if next.Page < 1 || next.Page > paperlessPageLimit {
 		// No sweep yet, or one past the page limit: it starts over before the
 		// newest documents add to the passed ones.
@@ -169,12 +173,12 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	fetch := func(items []paperlessDocument, maxDownloads int, maxBytes int64, reserve time.Duration) (bool, error) {
 		keys := make([]string, len(items))
 		for i, item := range items {
-			keys[i] = strconv.FormatInt(item.ID, 10)
+			keys[i] = strconv.FormatInt(item.ID, 10) + "/" + instance
 		}
 		known := map[string]bool{}
 		if imported != nil && len(keys) > 0 {
 			var e error
-			if known, e = imported(keys, next.PaperlessSince); e != nil {
+			if known, e = imported(keys); e != nil {
 				return false, e
 			}
 		}
@@ -187,7 +191,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 			}
 			seen[item.ID] = true
 			downloads++
-			body, header, e := get("/api/documents/"+keys[i]+"/download/?original=true", paperlessFileLimit)
+			body, header, e := get("/api/documents/"+strconv.FormatInt(item.ID, 10)+"/download/?original=true", paperlessFileLimit)
 			switch {
 			case errors.Is(e, errPaperlessTooLarge):
 				// It can never be imported: report it once, then skip it. The
@@ -286,18 +290,18 @@ func paperlessInstance(u *url.URL) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// bindPaperless ties the cursor to the Paperless instance it reads. A cursor
-// written before instances were recorded takes the current one and keeps
-// counting all import receipts. After a move to another instance, whose ids
-// name other documents, receipts count from now, both document lists empty
-// and the sweep starts over.
-func (c *Cursor) bindPaperless(instance string, now time.Time) {
+// bindPaperless ties the cursor to the Paperless instance it reads. Ids of
+// another instance name other documents, so neither document list is kept
+// from a cursor written before instances were recorded, which may come from
+// any instance; after a move to another instance the sweep also starts over.
+func (c *Cursor) bindPaperless(instance string) {
 	switch c.PaperlessSource {
 	case instance:
 	case "":
 		c.PaperlessSource = instance
+		c.PaperlessRejected, c.PaperlessPassed = nil, nil
 	default:
-		c.PaperlessSource, c.PaperlessSince = instance, now
+		c.PaperlessSource = instance
 		c.PaperlessRejected = nil
 		c.restartPaperlessSweep()
 	}
@@ -318,17 +322,24 @@ func (c *Cursor) RejectPaperless(key string) {
 
 // PassPaperless remembers a Paperless document that the sweep passes over
 // until it has been through all tagged documents: one whose original was
-// missing, or one the worker found imported before the source moved to
-// another instance. The cursor keeps the 50 most recent; an older one is
-// downloaded again within the same sweep.
+// missing. The cursor keeps the 50 most recent; an older one is downloaded
+// again within the same sweep.
 func (c *Cursor) PassPaperless(key string) {
 	c.PaperlessPassed = rememberPaperless(c.PaperlessPassed, key)
 }
 
-// rememberPaperless adds the document named by key to ids, which keeps the
-// paperlessMemory most recent ones.
+// PaperlessDocumentKey returns the part of a Paperless key that names the
+// document, "<id>" of "<id>/<instance digest>". Import receipts of images
+// before keys named their instance carry only that part.
+func PaperlessDocumentKey(key string) string {
+	id, _, _ := strings.Cut(key, "/")
+	return id
+}
+
+// rememberPaperless adds the document named by key, in either form, to ids,
+// which keeps the paperlessMemory most recent ones.
 func rememberPaperless(ids []int64, key string) []int64 {
-	id, err := strconv.ParseInt(key, 10, 64)
+	id, err := strconv.ParseInt(PaperlessDocumentKey(key), 10, 64)
 	if err != nil || id < 1 || slices.Contains(ids, id) {
 		return ids
 	}
