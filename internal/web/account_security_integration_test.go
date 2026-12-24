@@ -3,8 +3,12 @@
 package web
 
 import (
+	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"household/internal/auth"
 )
@@ -36,6 +40,60 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 			if network != tc.network || agent != tc.agent {
 				t.Errorf("%s: stored %q and %q, want %q and %q", tc.name, network, agent, tc.network, tc.agent)
 			}
+		}
+	})
+
+	t.Run("concurrent password changes of one account", func(t *testing.T) {
+		user, first := policyAccount(t, f, "concurrent-change", "editor", "first device")
+		second, _, err := f.app.Auth.Login(f.ctx, "concurrent-change", integrationPassword, "", "127.0.0.1", "second device")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A share lock on the account holds both changes at their first
+		// exclusive lock, so they overlap however fast either one runs.
+		holder, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(f.ctx) }()
+		if _, err = holder.Exec(f.ctx, "SELECT id FROM core.users WHERE id=$1 FOR SHARE", user); err != nil {
+			t.Fatal(err)
+		}
+		statuses := make(chan int, 2)
+		for i, token := range []string{first, second} {
+			go func() {
+				form := url.Values{"current": {integrationPassword}, "next": {"replacement passphrase " + string(rune('a'+i))}}
+				response, _, err := f.request(http.MethodPost, "/change-password", token, f.app.Auth.CSRF(token, "session"),
+					"application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil)
+				if err != nil {
+					statuses <- 0
+					return
+				}
+				statuses <- response.StatusCode
+			}()
+		}
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			// pg_locks, unlike pg_stat_activity, shows other roles' waits.
+			var waiting int
+			if err = f.owner.QueryRow(f.ctx, "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the two password changes never waited together (%d waiting)", waiting)
+			}
+		}
+		if err = holder.Rollback(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		got := []int{<-statuses, <-statuses}
+		slices.Sort(got)
+		// One change wins; the other finds its session ended by it. A deadlock
+		// between the two would answer 409 instead.
+		if !slices.Equal(got, []int{http.StatusSeeOther, http.StatusUnauthorized}) {
+			t.Fatalf("concurrent password changes answered %v, want one 303 and one 401", got)
 		}
 	})
 }

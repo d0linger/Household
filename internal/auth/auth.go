@@ -502,6 +502,9 @@ func (s *Service) ChangePassword(ctx context.Context, id Identity, current, next
 		return err
 	}
 	defer rollback(ctx, tx)
+	if err = lockAccountRows(ctx, tx, id, true); err != nil {
+		return err
+	}
 	if err = LockSession(ctx, tx, id); err != nil {
 		return err
 	}
@@ -588,6 +591,9 @@ func (s *Service) EnableTOTP(ctx context.Context, id Identity, code string) ([]s
 		return nil, err
 	}
 	defer rollback(ctx, tx)
+	if err = lockAccountRows(ctx, tx, id, false); err != nil {
+		return nil, err
+	}
 	if err = LockRecentSession(ctx, tx, id); err != nil {
 		return nil, err
 	}
@@ -695,6 +701,25 @@ func (s *Service) verifyFactor(ctx context.Context, tx pgx.Tx, user, code string
 		return false, err
 	}
 	return true, nil
+}
+
+// lockAccountRows takes the row locks of a security change that updates the
+// user's sessions and, with user, the user row, before LockSession validates
+// the session. LockSession only share-locks those rows; two changes that
+// share-lock a row and then both update it deadlock. The order matches
+// LockSession: household, sessions (by id), then the user.
+func lockAccountRows(ctx context.Context, tx pgx.Tx, id Identity, user bool) error {
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.sessions WHERE user_id=$1 ORDER BY id FOR NO KEY UPDATE", id.UserID); err != nil {
+		return err
+	}
+	if !user {
+		return nil
+	}
+	_, err := tx.Exec(ctx, "SELECT id FROM core.users WHERE id=$1 FOR NO KEY UPDATE", id.UserID)
+	return err
 }
 
 // LockSession linearizes account, membership, and session changes with mutations.
