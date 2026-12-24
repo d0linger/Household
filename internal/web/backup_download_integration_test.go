@@ -57,6 +57,11 @@ func TestBackupArchiveDownloadNeedsRecentSignIn(t *testing.T) {
 	if err != nil || response.StatusCode != http.StatusOK || !strings.Contains(string(body), form) {
 		t.Errorf("backup page: %v %v, want the download as a confirmation form", response, err)
 	}
+	// A purge request names the verified backup by its full ID, so the page
+	// offers that ID for a backup file too, not only for restic snapshots.
+	if copyID := `<button type="button" data-copy="` + snapshot + `">`; !strings.Contains(string(body), copyID) {
+		t.Errorf("backup page: no Copy ID button with the full ID of the backup file")
+	}
 
 	setFreshness("1 hour")
 	response, body, err = f.request(http.MethodGet, path, f.token, "", "", nil, nil)

@@ -14,7 +14,7 @@
 {{if .Archive}}<p class="fine break">{{.Archive}}</p>{{end}}
 <p class="fine">{{if .Verified}}<span class="badge active">{{t "Geprüft"}}</span> {{$page.When .Verified}}{{else}}<span class="badge">{{t "Ungeprüft"}}</span>{{end}}</p></div>
 <div class="backup-snapshot-actions">
-{{if .DownloadReady}}<form method="get" action="/settings/backup/files/{{$target}}/{{.Snapshot}}" data-security-form data-security-document><button>{{t "Herunterladen"}}</button></form>{{else if not .Archive}}<button type="button" data-copy="{{.Snapshot}}">{{t "ID kopieren"}}</button>{{end}}
+{{if .DownloadReady}}<form method="get" action="/settings/backup/files/{{$target}}/{{.Snapshot}}" data-security-form data-security-document><button>{{t "Herunterladen"}}</button></form>{{end}}<button type="button" data-copy="{{.Snapshot}}">{{t "ID kopieren"}}</button>
 {{if or .Compatible (and .Archive (eq $target "offsite") (not .DownloadReady))}}<form method="post" action="/settings/backup/jobs" data-security-form>{{template "csrf" $page.Page}}<input type="hidden" name="kind" value="verify"><input type="hidden" name="target" value="{{$target}}"><input type="hidden" name="snapshot" value="{{.Snapshot}}"><button>{{if and .Archive (eq $target "offsite") (not .DownloadReady)}}{{t "Prüfen und Download vorbereiten"}}{{else}}{{t "Prüfen"}}{{end}}</button></form>{{end}}
 {{if .Compatible}}<button type="button" class="danger" data-restore-open data-snapshot="{{.Snapshot}}" data-target="{{$target}}" data-when="{{$page.At .Started}}" data-confirmation="{{.Confirmation}}">{{t "Wiederherstellen"}}</button>
 {{else}}<p class="fine">{{t "Andere Version: nur mit dieser Version per Wartungsbefehl."}}</p>{{end}}
