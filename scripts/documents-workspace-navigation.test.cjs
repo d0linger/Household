@@ -46,3 +46,30 @@ test('Every documents JSON read tolerates a non-JSON proxy page',()=>{
  assert.ok(reads.length>=3,'Documents reads JSON answers');
  for(const match of reads)assert.ok(match[1],'documents-workspace.js reads JSON without a fallback');
 });
+test('A confirmed retry replaces any earlier conflict panel, also when the retried command has no document',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.includes("$('retry').addEventListener('click',"));
+ assert.ok(line,'Document retry handler exists');
+ for(const [out,want] of [[{accepted:true},0],[{document:{title:'Saved',version:4}},1]]){
+  const conflict={children:['stale conflict'],replaceChildren(...nodes){this.children=nodes;}};let handler;
+  const context={$:id=>id==='conflict'?conflict:{addEventListener:(type,callback)=>{handler=callback;}},run:async action=>action(),retry:async()=>out,say(){},facts:rows=>({rows}),_householdText_documents_workspace_js:text=>text};
+  vm.runInNewContext(line,context);await handler();
+  assert.equal(conflict.children.length,want);assert.ok(!conflict.children.includes('stale conflict'));
+ }
+});
+test('A definite refusal ends a certain documents request, while an uncertain one stays pending through a refused retry',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function retry(){'));
+ assert.ok(line,'Document command retry exists');
+ const answer=status=>({ok:status<300,status,json:async()=>status<300?{accepted:true}:{error:'Stand geändert'}});
+ const attempt=async answers=>{
+  const keys=[],context={S:{pending:{key:'synthetic-key',body:{action:'save'}},requesting:false},csrf:'private-csrf-fixture',$:()=>({hidden:false}),say(){},_householdText_documents_workspace_js:text=>text,
+   fetch:async(url,options)=>{keys.push(options.headers['Idempotency-Key']);const next=answers.shift();if(next==='lost')throw TypeError('response lost');return answer(next);}};
+  vm.createContext(context);vm.runInContext(line+'\nthis.retry=retry;',context);
+  const pending=[];while(answers.length){await context.retry().catch(()=>{});pending.push(!!context.S.pending);}
+  return {pending,keys};
+ };
+ assert.deepEqual((await attempt([409])).pending,[false]);
+ assert.deepEqual((await attempt([422])).pending,[false]);
+ const lost=await attempt(['lost',409,503,200]);
+ assert.deepEqual(lost.pending,[true,true,true,false]);assert.ok(lost.keys.every(key=>key==='synthetic-key'));
+ assert.deepEqual((await attempt([503,409])).pending,[true,true]);
+});
