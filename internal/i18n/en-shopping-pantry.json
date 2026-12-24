@@ -1515,5 +1515,6 @@
   "„Physischen Vorrat vergleichen“ öffnet denselben unveränderlichen Rezeptstand mit den gewählten Portionen. Dort wird der physische Bestand frisch verglichen; dieser kann von den hier bewerteten freien Mengen abweichen.": "“Compare physical pantry stock” opens the same immutable recipe version with the selected portions. Physical stock is compared afresh there; it may differ from the available quantities assessed here.",
   "← Zur Übersicht": "← Back to overview",
   "← Zurück": "← Back",
-  "＋ Hinzufügen": "＋ Add"
+  "＋ Hinzufügen": "＋ Add",
+  "Code nicht unterstützt. Die Kamera sucht weiter nach einem Barcode.": "Code not supported. The camera keeps looking for a barcode."
 }

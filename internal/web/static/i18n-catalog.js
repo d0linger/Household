@@ -2087,6 +2087,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Code als lokale Zeile speichern": "Save code as a local row",
   "Code erfasst. Menge selbst prüfen und die Zeile ausdrücklich speichern.": "Code captured. Check the quantity yourself and explicitly save the row.",
   "Code mit lokaler Kamera erfassen": "Capture code with local camera",
+  "Code nicht unterstützt. Die Kamera sucht weiter nach einem Barcode.": "Code not supported. The camera keeps looking for a barcode.",
   "Code übernommen, Kamera gestoppt. Jetzt lokal nachschlagen und prüfen.": "Code applied, camera stopped. Now look it up locally and review it.",
   "Code: ": "Code: ",
   "Codes erfassen": "Capture codes",
