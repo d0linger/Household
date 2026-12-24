@@ -1089,12 +1089,14 @@ func reclaimArchives(ctx context.Context, pool *pgxpool.Pool, local config.Backu
 		rows, queryErr := pool.Query(ctx, `SELECT DISTINCT snapshot_reference FROM core.backup_runs
  WHERE (repository_kind='local' OR repository_reference=$2) AND snapshot_reference=ANY($1::text[])
  AND state IN('complete','retention_pending')`, ids, local.Label())
+		// A failed lookup keeps every candidate and reports the failures
+		// already met, such as a retention or partial-file removal error.
 		if queryErr != nil {
-			return queryErr
+			return errors.Join(append(failures, queryErr)...)
 		}
 		referenced, collectErr := pgx.CollectRows(rows, pgx.RowTo[string])
 		if collectErr != nil {
-			return collectErr
+			return errors.Join(append(failures, collectErr)...)
 		}
 		for _, id := range referenced {
 			delete(candidates, id)

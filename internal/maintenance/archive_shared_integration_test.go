@@ -4,6 +4,7 @@ package maintenance
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,12 +14,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"household/internal/backupplan"
 	"household/internal/config"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // writeSyntheticArchive writes age ciphertext of synthetic bytes, which
@@ -255,5 +260,63 @@ func TestDecideArchivesProbesOutsideBarrier(t *testing.T) {
 	}
 	if !slices.Equal(requests, []string{http.MethodHead + " " + key}) {
 		t.Errorf("presence probe sent %v, want one HEAD of %s", requests, key)
+	}
+}
+
+// reclaimFaults fails the queries of reclaimArchives recognizably: the lookup
+// of unreferenced files is cancelled, and every query before it, the
+// retention run's, has run out of time.
+type reclaimFaults struct{}
+
+func (reclaimFaults) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "SELECT DISTINCT snapshot_reference FROM core.backup_runs") {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		return cancelled
+	}
+	expired, cancel := context.WithDeadline(ctx, time.Unix(1, 0))
+	cancel()
+	return expired
+}
+
+func (reclaimFaults) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A failed lookup of unreferenced backup files keeps every file and reports
+// the failures met before it, here the failed retention run, with its own.
+func TestReclaimArchivesKeepsEarlierFailuresWithALookupFailure(t *testing.T) {
+	f := newRestoreBarcodeFixture(t)
+	repository := t.TempDir()
+	t.Setenv(config.SecretsDirVariable, "")
+	t.Setenv("RESTIC_REPOSITORY", repository)
+	t.Setenv("RESTIC_PASSWORD", "test backup file encryption key")
+	t.Setenv("RESTIC_PASSWORD_FILE", "")
+	local, err := config.LocalBackupTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := backupplan.ArchiveDirectory(repository)
+	if err = os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	unreferenced := filepath.Join(directory, backupplan.ArchiveName(backupplan.ArchiveID(time.Now())))
+	if err = os.WriteFile(unreferenced, []byte("synthetic unreferenced archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.owner.Config()
+	cfg.ConnConfig.Tracer = reclaimFaults{}
+	pool, err := pgxpool.NewWithConfig(f.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	err = reclaimArchives(f.ctx, pool, local, time.Now().Add(archiveReclaimGrace+time.Hour))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the failed lookup was not reported: %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the retention failure before the lookup was dropped: %v", err)
+	}
+	if _, statErr := os.Stat(unreferenced); statErr != nil {
+		t.Fatalf("a failed lookup removed an unreferenced file: %v", statErr)
 	}
 }
