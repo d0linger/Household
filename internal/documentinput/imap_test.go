@@ -106,7 +106,7 @@ func (s *pipeIMAP) poll(t *testing.T, cursor Cursor) ([]Candidate, Cursor, []str
 		t.Fatal(err)
 	}
 	cfg := Config{IMAPAddress: "imap.test:993", IMAPUser: "reader", IMAPPassword: "pipe-test-password", IMAPMailbox: "Household"}
-	rows, next, err := imapPoll(client, cfg, cursor)
+	rows, next, err := imapPoll(t.Context(), client, cfg, cursor)
 	_ = client.Close()
 	<-done
 	return rows, next, s.commands, err

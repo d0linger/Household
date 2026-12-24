@@ -137,15 +137,16 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 	if err = conn.SetDeadline(time.Now().Add(35 * time.Second)); err != nil {
 		return nil, cursor, err
 	}
-	return imapPoll(conn, c, cursor)
+	return imapPoll(ctx, conn, c, cursor)
 }
 
-// imapPoll runs one read-only intake session on an established connection.
-// Transport, authentication and protocol failures fail the poll and keep the
-// cursor. A failure that belongs to one message (over the size limit, body
-// missing, malformed MIME, over the attachment caps) becomes a Rejected
-// candidate and the cursor moves past it, so one message cannot stall intake.
-func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
+// imapPoll runs one read-only intake session on an established connection,
+// in the session's context ctx. Transport, authentication and protocol
+// failures fail the poll and keep the cursor. A failure that belongs to one
+// message (over the size limit, body missing, malformed MIME, over the
+// attachment caps) becomes a Rejected candidate and the cursor moves past it,
+// so one message cannot stall intake.
+func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
 	client := imapReader{conn: conn, reader: bufio.NewReaderSize(conn, 8193)}
 	greeting, err := client.line()
 	if err != nil || !strings.HasPrefix(greeting, "* OK") {
