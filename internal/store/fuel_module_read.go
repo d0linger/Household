@@ -36,6 +36,10 @@ func fuelModuleFullExport(ctx context.Context) bool {
 
 // Versioned database readiness admits only reviewed Core transitions, including
 // the financial visibility contract; it still refuses unknown future schemas.
+// The Fuel contract (fuel.module_ready) is verified by database.Ready when the
+// process starts and by the readiness probe, as for every module. It is not
+// re-evaluated per request: one evaluation inspects the catalog for about a
+// second, which made every Fuel pane, preview and execute that much slower.
 func fuelModuleScope(ctx context.Context, tx pgx.Tx, id auth.Identity) (FuelModuleContext, error) {
 	var scope FuelModuleContext
 	if !value.ValidUUID(id.HouseholdID) || !value.ValidUUID(id.UserID) || !value.ValidUUID(id.MembershipID) ||
@@ -54,8 +58,7 @@ func fuelModuleScope(ctx context.Context, tx pgx.Tx, id auth.Identity) (FuelModu
  AND s.absolute_expires_at>transaction_timestamp() JOIN core.module_states ms ON ms.household_id=h.id AND ms.module_id='fuel'
  LEFT JOIN fuel.household_state state ON state.household_id=h.id
  LEFT JOIN fuel.user_settings settings ON settings.household_id=h.id AND settings.user_id=u.id AND settings.generation=ms.data_generation
- WHERE h.id=$1
- AND fuel.module_ready()`,
+ WHERE h.id=$1`,
 		id.HouseholdID, id.MembershipID, id.UserID, id.Role, id.AuthVersion, id.SessionID).Scan(
 		&scope.Generation, &scope.Timezone, &scope.Currency, &scope.Today, &enabled, &revision, &settingsVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
