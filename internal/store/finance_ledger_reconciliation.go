@@ -11,6 +11,7 @@ import (
 
 	"household/internal/auth"
 	"household/internal/finance"
+	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -39,7 +40,7 @@ func financeReconciliationCommand(ctx context.Context, tx pgx.Tx, id auth.Identi
 		return nil, err
 	}
 	external, err := finance.ParseMinor(in.ExternalMinor)
-	if err != nil || !finance.CivilDate(in.Cutoff) {
+	if err != nil || !value.Date(in.Cutoff) {
 		return nil, Invalid{"Externen Stichtag und exakten nativen Saldo prüfen"}
 	}
 	var openingMinor *int64
@@ -48,7 +49,7 @@ func financeReconciliationCommand(ctx context.Context, tx pgx.Tx, id auth.Identi
 	}
 	if in.StartsOn != nil {
 		parsed, parseErr := finance.ParseMinor(*in.OpeningMinor)
-		if parseErr != nil || !finance.CivilDate(*in.StartsOn) || *in.StartsOn > in.Cutoff {
+		if parseErr != nil || !value.Date(*in.StartsOn) || *in.StartsOn > in.Cutoff {
 			return nil, Invalid{"Externen Abstimmungszeitraum und Anfangsstand prüfen"}
 		}
 		openingMinor = &parsed

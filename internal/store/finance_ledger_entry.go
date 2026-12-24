@@ -16,7 +16,7 @@ import (
 
 func financeWriteEntry(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, entryID string, expectedVersion int64, action string, in FinanceEntryInput) (Record, error) {
 	if !value.ValidUUID(entryID) || expectedVersion < 0 || action != "save" && action != "post" ||
-		!finance.CivilDate(in.OccurredOn) || !financeText(in.Description, 1, 300) || !financeText(in.Payee, 0, 200) ||
+		!value.Date(in.OccurredOn) || !financeText(in.Description, 1, 300) || !financeText(in.Payee, 0, 200) ||
 		in.Kind != "expense" && in.Kind != "refund" || len(in.Lines) > 100 || len(in.Baseline) > 100 || len(in.Removed) > 100 {
 		return nil, Invalid{"Vollständige begrenzte Buchung mit Datum und Aktion prüfen"}
 	}

@@ -13,7 +13,6 @@ import (
 
 	"household/internal/audit"
 	"household/internal/auth"
-	"household/internal/finance"
 	"household/internal/notification"
 	"household/internal/value"
 
@@ -25,7 +24,7 @@ func validateFinancePaymentReminder(in FinancePaymentReminderInput) error {
 	if err != nil || len(stamp) != 32 || in.AccessVersion != strings.ToLower(in.AccessVersion) ||
 		!slices.Contains([]string{"save", "confirm", "complete", "cancel"}, in.Action) ||
 		in.Version < 0 || in.Version >= notification.MaxRevision || in.EntryVersion <= 0 || in.Generation <= 0 ||
-		!finance.CivilDate(in.DueOn) || !value.ValidUUID(in.ResponsibleMemberID) || !value.ValidUUID(in.RequestID) {
+		!value.Date(in.DueOn) || !value.ValidUUID(in.ResponsibleMemberID) || !value.ValidUUID(in.RequestID) {
 		return Invalid{"Zahlungserinnerung, Fälligkeit, Zuständigkeit und aktuellen Stand prüfen"}
 	}
 	return nil

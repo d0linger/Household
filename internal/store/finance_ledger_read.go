@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"household/internal/auth"
-	"household/internal/finance"
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
@@ -32,7 +31,7 @@ func financePageRead(raw string) (financePage, error) {
 		return financePage{}, Invalid{"Finanzseite erneut öffnen"}
 	}
 	var page financePage
-	if err = json.Unmarshal(bytes, &page); err != nil || !value.ValidUUID(page.ID) || page.Date != "" && !finance.CivilDate(page.Date) {
+	if err = json.Unmarshal(bytes, &page); err != nil || !value.ValidUUID(page.ID) || page.Date != "" && !value.Date(page.Date) {
 		return financePage{}, Invalid{"Finanzseite erneut öffnen"}
 	}
 	return page, nil

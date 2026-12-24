@@ -8,6 +8,7 @@ import (
 
 	"household/internal/auth"
 	"household/internal/finance"
+	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -296,7 +297,7 @@ func financeReverseEntry(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 }
 
 func financeReversalOriginal(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, originalID string, version int64, on, reason string) (Record, error) {
-	if !finance.CivilDate(on) || !financeText(reason, 1, 200) {
+	if !value.Date(on) || !financeText(reason, 1, 200) {
 		return nil, Invalid{"Stornodatum und Grund erforderlich"}
 	}
 	return financeOriginalForAction(ctx, tx, id, scope, originalID, version)

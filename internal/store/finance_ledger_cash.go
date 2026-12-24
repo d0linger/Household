@@ -57,7 +57,7 @@ func financeCashCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, scope 
 	if err := decodeFinancePayload(c.Payload, &in); err != nil {
 		return nil, err
 	}
-	if c.Action != "transfer" || !finance.CivilDate(in.OccurredOn) || !financeText(in.Description, 1, 300) || in.From == nil || in.To == nil || in.From.AccountID == in.To.AccountID {
+	if c.Action != "transfer" || !value.Date(in.OccurredOn) || !financeText(in.Description, 1, 300) || in.From == nil || in.To == nil || in.From.AccountID == in.To.AccountID {
 		return nil, Invalid{"Umbuchung zwischen zwei verschiedenen Konten prüfen"}
 	}
 	refs := []FinanceResourceRef{{Kind: "accounts", ID: in.From.AccountID}, {Kind: "accounts", ID: in.To.AccountID}}
@@ -135,7 +135,7 @@ func financeOpening(ctx context.Context, tx pgx.Tx, id auth.Identity, scope fina
 	if err := decodeFinancePayload(c.Payload, &in); err != nil {
 		return nil, err
 	}
-	if !finance.CivilDate(in.OccurredOn) || !financeText(in.Description, 1, 300) {
+	if !value.Date(in.OccurredOn) || !financeText(in.Description, 1, 300) {
 		return nil, Invalid{"Anfangsdatum und Erklärung prüfen"}
 	}
 	if _, err := financeResourceAccess(ctx, tx, id, scope, "accounts", in.AccountID, "edit"); err != nil {
@@ -210,7 +210,7 @@ func financeSettlement(ctx context.Context, tx pgx.Tx, id auth.Identity, scope f
 	if err := decodeFinancePayload(c.Payload, &in); err != nil {
 		return nil, err
 	}
-	if !finance.CivilDate(in.OccurredOn) || !financeText(in.Description, 1, 300) || in.Debtor == in.Creditor || len(in.ReviewedSources) == 0 || len(in.ReviewedSources) > 1000 {
+	if !value.Date(in.OccurredOn) || !financeText(in.Description, 1, 300) || in.Debtor == in.Creditor || len(in.ReviewedSources) == 0 || len(in.ReviewedSources) > 1000 {
 		return nil, Invalid{"Aktuellen Ausgleich zwischen zwei Personen prüfen"}
 	}
 	for _, member := range []string{in.Debtor, in.Creditor} {
