@@ -6772,6 +6772,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Rechnung oder Abschlag prüfen": "Review invoice or advance payment",
   "Rechnung oder Abschlag zur Prüfung erfassen": "Enter invoice or advance payment for review",
   "Rechnung oder bestätigten Abschlag auswählen": "Select an invoice or confirmed advance payment",
+  "Rechnungsbetrag höchstens 10 Milliarden Euro angeben": "Enter a bill amount of at most 10 billion euros",
   "Rechnungsdatum": "Invoice date",
   "Rechnungsnummer": "Invoice number",
   "Referenz": "Reference",

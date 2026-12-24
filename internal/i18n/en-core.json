@@ -322,6 +322,7 @@
   "Protokoll": "Audit log",
   "Prüfe alle Werte am Original. Erst deine Bestätigung erstellt einen neuen Eintrag.": "Check all values against the original. Only your confirmation creates a new entry.",
   "Rechnung oder bestätigten Abschlag auswählen": "Select an invoice or confirmed advance payment",
+  "Rechnungsbetrag höchstens 10 Milliarden Euro angeben": "Enter a bill amount of at most 10 billion euros",
   "Register erneut auswählen": "Select the register again",
   "Register und Stunden-, Tages- oder Monatsaggregation wählen": "Choose a register and hourly, daily or monthly aggregation",
   "Register und beide Kalenderdaten angeben": "Provide the register and both calendar dates",
