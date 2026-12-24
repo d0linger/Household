@@ -139,7 +139,8 @@ func readinessDatabase(t *testing.T) (ctx context.Context, owner *pgxpool.Pool, 
 		return tx.Commit(ctx)
 	}
 	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		// Dropping every schema takes over thirty seconds on a loaded host.
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer stop()
 		if err := dropSchemas(cleanup); err != nil {
 			t.Errorf("clean integration schemas: %v", err)
@@ -287,6 +288,24 @@ func TestReadinessSchemaCheckAndContractInspectionOnAMigratedDatabase(t *testing
 		exec(t, "GRANT INSERT ON shopping.schema_migrations TO household_app", "REVOKE INSERT ON shopping.schema_migrations FROM household_app")
 		if err := CheckSchemas(ctx, app); err == nil || err.Error() != "migration ledger is writable by the runtime role" {
 			t.Fatal("a writable ledger passed the schema check", err)
+		}
+	})
+
+	t.Run("a missing ledger fails the schema check", func(t *testing.T) {
+		intact(t)
+		exec(t, "ALTER TABLE mealplan.schema_migrations RENAME TO schema_migrations_hidden", "ALTER TABLE mealplan.schema_migrations_hidden RENAME TO schema_migrations")
+		// pgx prepares a batch's new statements before it runs any, so a fresh
+		// connection reports the missing relation at the first read; one that
+		// prepared the check already reports it at the ledger's own read.
+		// Either way the check fails and the PostgreSQL error names the relation.
+		fresh := tracedPool(ctx, t, appURL, 1, &readinessTrace{})
+		for _, pool := range []*pgxpool.Pool{app, fresh} {
+			var pgErr *pgconn.PgError
+			err := CheckSchemas(ctx, pool)
+			if !errors.As(err, &pgErr) || pgErr.Code != "42P01" || !strings.Contains(err.Error(), `"mealplan.schema_migrations"`) {
+				t.Fatal("a missing ledger passed the schema check or lost its relation", err)
+			}
+			t.Logf("missing ledger reported as %q", err)
 		}
 	})
 
