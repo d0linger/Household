@@ -2797,6 +2797,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Dieser Editor erfasst ausdrücklich EUR. Haushaltswährung prüfen.": "This editor explicitly records EUR. Check the household currency.",
   "Dieser Eintrag enthält technische Änderungen. Öffne die Kennungen und technischen Details.": "This entry contains technical changes. Open identifiers and technical details to view them.",
   "Dieser Eintrag kann hier nicht als Fahrzeugfakt bearbeitet werden.": "This entry cannot be edited as a vehicle record here.",
+  "Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.": "This entry has since been replaced or discarded and will not be sent. Reload the pending changes.",
   "Dieser Entwurf ist bereits gebucht. Gespeicherten Beleg über die Chargenhistorie öffnen.": "This draft has already been posted. Open the saved record through the batch history.",
   "Dieser Entwurf wurde verworfen. Einen neuen unabhängigen Entwurf beginnen.": "This draft was discarded. Start a new independent draft.",
   "Dieser Filter gehört nicht zum geöffneten Fahrzeugbereich.": "This filter does not belong to the open vehicle section.",

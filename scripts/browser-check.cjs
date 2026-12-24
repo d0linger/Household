@@ -96,6 +96,38 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
  const queuedEdits=await queueEntries();must(queuedEdits.length===1&&queuedEdits[0].method==='PATCH'&&queuedEdits[0].name===offlineEdits[1],'A second offline save of one edit form replaces its queued first save');
  await context.setOffline(false);await page.goto(base+'/settings');await page.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await page.getByRole('button',{name:'Geprüft übertragen',exact:true}).click();
  must((await waitForQueue(0)).length===0,'The replacing offline edit replays without a conflict');await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===offlineEdits[1],'The final offline edit is saved');
+ // Separate drafts of one record stay queued for review: an edit saved offline in another tab and an entry queued before drafts were named are not replaced.
+ {
+  const stamp=Date.now(),first='Erste Fassung '+stamp,other='Anderer Tab '+stamp,second='Zweite Fassung '+stamp,tab=await context.newPage();tab.on('pageerror',error=>report.errors.push(String(error)));
+  const queuedNames=async()=>JSON.stringify((await queueEntries()).map(entry=>entry.name).sort());
+  const saveOffline=async(target,name)=>{const form=target.locator('form[data-method=PATCH]');await form.locator('[name=name]').fill(name);await form.getByRole('button',{name:'Änderungen speichern'}).click();for(let attempt=0;attempt<100&&!(await queueEntries()).some(entry=>entry.name===name);attempt++)await page.waitForTimeout(50);};
+  await page.goto(itemURL);await tab.goto(itemURL);must((await queueEntries()).length===0,'Separate draft check starts without pending changes');await context.setOffline(true);
+  await saveOffline(page,first);await saveOffline(tab,other);
+  must(await queuedNames()===JSON.stringify([first,other].sort()),'An offline edit of the same record in another tab keeps the first tab\'s queued edit');
+  // The previous version queued its entries without a draft.
+  await page.evaluate(name=>new Promise((resolve,reject)=>{const open=indexedDB.open('household-offline',1);open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,tx=db.transaction('queue','readwrite'),store=tx.objectStore('queue'),rows=store.getAll();rows.onsuccess=()=>{for(const entry of rows.result)if(entry.body?.data?.name===name){delete entry.draft;store.put(entry);}};tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}),first);
+  await saveOffline(page,second);
+  must(await queuedNames()===JSON.stringify([first,other,second].sort()),'An offline save does not replace an entry queued before drafts were named');
+  await context.setOffline(false);await tab.close();
+  await page.evaluate(()=>new Promise((resolve,reject)=>{const open=indexedDB.open('household-offline',1);open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,tx=db.transaction('queue','readwrite');tx.objectStore('queue').clear();tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}));
+ }
+ // An open review does not send an edit that a later offline save of the same form replaced, and the replacing edit still replays.
+ {
+  const stamp=Date.now(),stale='Geprüfte Fassung '+stamp,final='Spätere Fassung '+stamp,review=await context.newPage();review.on('pageerror',error=>report.errors.push(String(error)));
+  await page.goto(itemURL);const saved=await editForm.locator('[name=name]').inputValue();must((await queueEntries()).length===0,'Stale review check starts without pending changes');
+  await context.setOffline(true);await editForm.locator('[name=name]').fill(stale);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();await waitForQueue(1);
+  await context.setOffline(false);await review.goto(base+'/settings');await review.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();const staleEntry=review.locator('.queue-entry').filter({hasText:stale});await staleEntry.waitFor();
+  await context.setOffline(true);await editForm.locator('[name=name]').fill(final);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();for(let attempt=0;attempt<100&&!(await queueEntries()).some(entry=>entry.name===final);attempt++)await page.waitForTimeout(50);
+  must(JSON.stringify((await queueEntries()).map(entry=>entry.name))===JSON.stringify([final]),'A later offline save of the same form replaces the entry under review');
+  await context.setOffline(false);await staleEntry.getByRole('button',{name:'Geprüft übertragen',exact:true}).click();
+  const note=staleEntry.getByText('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.',{exact:true});
+  for(let attempt=0;attempt<100&&!(await note.count())&&await staleEntry.count();attempt++)await review.waitForTimeout(50);
+  must(await note.count()===1,'An open review refuses to send an edit that a later offline save replaced');
+  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===saved,'The refused review sent nothing');
+  await review.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await review.locator('.queue-entry').filter({hasText:final}).getByRole('button',{name:'Geprüft übertragen',exact:true}).click();
+  must((await waitForQueue(0)).length===0,'The replacing edit replays after the refused one');await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===final,'The replacing edit is saved');
+  await review.close();
+ }
  if(process.env.HOUSEHOLD_LOAD_CHECK==='1'){report.load=await require('./load-check.cjs')(page,bootstrap);must(true,'Bounded 1000-row concurrent workload meets recorded local latency budgets');}
  await require('./browser-public-cache.cjs')(page);must(true,'Service worker caches exactly eight anonymous locale shells, hashed public assets and one bounded language preference');
  await context.setOffline(true);await page.goto(base+'/unavailable-while-offline');await page.getByRole('heading',{name:'Du bist offline'}).waitFor();await shot('09-offline-shell-mobile');await context.setOffline(false);

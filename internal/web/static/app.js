@@ -246,13 +246,17 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   // queued mutation is never sent again for different content: such a submit
   // gets a fresh key before its request. An identical resubmit keeps its key,
   // because the earlier request may have reached the server. A later save of
-  // the same edit form replaces its queued earlier save: both carry the same
-  // record version, so only one of them could ever apply, and the later one
-  // holds the final input.
+  // the same open edit form replaces its queued earlier save: both carry the
+  // same record version, so only one of them could ever apply, and the later
+  // one holds the final input. The form element names its draft. A form in
+  // another tab or a reset form is another draft, and so is an entry queued
+  // before drafts were named; those stay queued for review, as does an entry
+  // that a review is sending.
   const queuedMutations = new Map();
   const mutationFingerprint = (url, method, body) => JSON.stringify([url, method, body]);
   const formShape = body => JSON.stringify([body?.version, body?.generation, Object.keys(body?.data || {}).sort()]);
-  const supersedes = (entry, url, method, body) => method === 'PATCH' && entry.method === 'PATCH' && entry.format === 1 && entry.user === user && entry.household === household && entry.url === url && formShape(entry.body) === formShape(body);
+  const draftOf = form => form.dataset.offlineDraft ||= crypto.randomUUID();
+  const supersedes = (entry, url, method, body, draft) => Boolean(draft) && entry.draft === draft && !entry.sending && method === 'PATCH' && entry.method === 'PATCH' && entry.format === 1 && entry.user === user && entry.household === household && entry.url === url && formShape(entry.body) === formShape(body);
   function mutationKey(form, url, method, body) {
     const input = form.elements.idempotency_key, fingerprint = mutationFingerprint(url, method, body);
     let key = input?.value || '';
@@ -262,7 +266,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     }
     return key;
   }
-  async function queueMutation(url, method, body, key) {
+  async function queueMutation(url, method, body, key, draft) {
     if (financialMutation(url)) throw new Error((_householdText_app_js('Ausgaben werden nicht auf diesem Gerät vorgemerkt. Verbindung wiederherstellen und den unveränderten Vorgang erneut prüfen. Deine Formulareingaben bleiben erhalten.')));
     if (!user || localStorage.getItem('household-offline-owner') !== user) throw new Error((_householdText_app_js('Offline-Speicherung ist auf diesem Gerät nicht aktiviert.')));
     const fingerprint = mutationFingerprint(url, method, body), db = await dbPromise, replaced = [];
@@ -276,10 +280,10 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
         if (entry) {result = entry.user === user && entry.household === household && mutationFingerprint(entry.url, entry.method, entry.body) === fingerprint ? 'duplicate' : 'conflict'; return;}
         const entries = store.getAll();
         entries.onsuccess = () => {
-          const earlier = entries.result.filter(queued => supersedes(queued, url, method, body));
+          const earlier = entries.result.filter(queued => supersedes(queued, url, method, body, draft));
           if (entries.result.length - earlier.length >= 100) {result = 'full'; return;}
           for (const queued of earlier) {store.delete(queued.key); replaced.push(queued.key);}
-          store.add({key,user,household,url,method,body,format:1,created:new Date().toISOString()});
+          store.add({key,user,household,url,method,body,format:1,created:new Date().toISOString(),...(draft ? {draft} : {})});
         };
       };
       tx.oncomplete = () => resolve(result); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
@@ -290,6 +294,24 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     queuedMutations.set(key, fingerprint);
     toast(outcome === 'duplicate' ? (_householdText_app_js('Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')) : (_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
     return outcome;
+  }
+  // A review sends an entry only while it is still queued unchanged, and marks
+  // it as sending so that a later offline save cannot replace it meanwhile.
+  async function claimQueued(entry) {
+    const fingerprint = mutationFingerprint(entry.url, entry.method, entry.body), db = await dbPromise;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue'), current = store.get(entry.key);
+      let claimed = false;
+      current.onsuccess = () => {
+        const queued = current.result;
+        if (!queued || queued.user !== user || queued.household !== household || mutationFingerprint(queued.url, queued.method, queued.body) !== fingerprint) return;
+        store.put({...queued, sending: new Date().toISOString()}); claimed = true;
+      };
+      tx.oncomplete = () => resolve(claimed); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
+    });
+  }
+  async function releaseQueued(key) {
+    await queueOp('readwrite', store => {const current = store.get(key); current.onsuccess = () => {if (!current.result) return; const queued = {...current.result}; delete queued.sending; store.put(queued);};});
   }
   const savedKey = 'household-saved';
   const rememberSaved = () => {try {sessionStorage.setItem(savedKey, JSON.stringify({user, path: location.pathname, until: Date.now() + 10000}));} catch {}};
@@ -311,6 +333,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     return {data,version:Number(fields.get('version') || 0),generation:Number(fields.get('generation') || 0),...(targets.length?{target_generations:targetGenerations}:{})};
   }
   function actionTargets(url){const match=url.match(/\/m\/([^/]+)\/([^/]+)\/[^/]+\/actions\/([^/]+)$/);if(!match)return [];return ({'recipes/recipes/shopping':['shopping'],'pantry/products/shopping':['shopping'],'fuel/fillups/expense':['expenses'],'mealplan/plans/shopping':['shopping']})[match.slice(1).join('/')]||[];}
+  // A reset form starts a new draft.
+  all('[data-record-form]').forEach(form => form.addEventListener('reset', () => {delete form.dataset.offlineDraft;}));
   all('[data-record-form]').forEach(form => form.addEventListener('submit', async event => {
     event.preventDefault();
     if (referenceSubmissionBlocked(form)) { const notice = $('.reference-error:not([hidden])', form); if (notice) notice.focus(); return; }
@@ -322,7 +346,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if (button) button.disabled = true;
     try {const result=await request(url,method,body,key);if(result.url)location.assign(result.url);else {if(method==='PATCH')rememberSaved();location.reload();}}
     catch(error) {
-      if (!error.status && !navigator.onLine) {try {await queueMutation(url,method,body,key);form.closest('dialog')?.close();resetQueuedCreate(form,url,method);}catch(queueError){toast(queueError.message);}}
+      if (!error.status && !navigator.onLine) {try {await queueMutation(url,method,body,key,draftOf(form));form.closest('dialog')?.close();resetQueuedCreate(form,url,method);}catch(queueError){toast(queueError.message);}}
       else {if(errorBox){errorBox.textContent=error.message;errorBox.hidden=false;errorBox.focus();}else toast(error.message);if(error.status===409&&method==='PATCH')await reviewFormConflict(form,body);}
     } finally {delete form.dataset.submitting; if(button) button.disabled=false; if ($('[data-reference]', form)) syncReferenceButtons(form);}
   }));
@@ -470,7 +494,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           valid=false;problem=(_householdText_app_js('Älterer lokaler Finanzentwurf: automatische Übertragung wird nicht mehr unterstützt. Werte prüfen und im gemeinsamen Editor ausdrücklich erfassen oder diesen Entwurf verwerfen.'));
           const recovery=financialRecovery(entry.url),open=document.createElement('a');open.className='button';open.href=recovery.url;open.target='_blank';open.rel='noopener';open.textContent=recovery.label;actions.append(open);
         }
-        if(valid){const send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;try{await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));article.remove();toast((_householdText_app_js('Änderung übernommen.')));}catch(error){toast(error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));send.disabled=false;}});actions.append(send);}
+        if(valid){const send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;let claimed=false;try{claimed=await claimQueued(entry);if(!claimed){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));article.remove();toast((_householdText_app_js('Änderung übernommen.')));}catch(error){if(claimed)await releaseQueued(entry.key).catch(()=>{});toast(error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));send.disabled=false;}});actions.append(send);}
         else{const p=document.createElement('p');p.textContent=problem;article.append(p);}
         article.append(actions);box.append(article);
       }
