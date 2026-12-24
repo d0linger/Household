@@ -653,7 +653,8 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	_, err := audit.Exec(r.Context(), s.Pool, "UPDATE core.notifications SET read_at=coalesce(read_at,now()) WHERE id=$1 AND user_id=$2 AND module_id IS DISTINCT FROM 'expenses'", r.PathValue("id"), identity(r).UserID)
+	id := identity(r)
+	_, err := audit.Exec(r.Context(), s.Pool, "UPDATE core.notifications SET read_at=coalesce(read_at,now()) WHERE id=$1 AND user_id=$2 AND household_id=$3 AND module_id IS DISTINCT FROM 'expenses'", r.PathValue("id"), id.UserID, id.HouseholdID)
 	if err != nil {
 		s.fail(w, r, err)
 		return

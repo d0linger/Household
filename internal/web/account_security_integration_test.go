@@ -3,15 +3,19 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"household/internal/audit"
 	"household/internal/auth"
+	"household/internal/value"
 )
 
 // Account edges: stored session metadata, concurrent security changes of one
@@ -139,6 +143,51 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 			}
 		}); !errors.Is(err, auth.ErrCredentials) {
 			t.Errorf("a password change during the ceremony was accepted: %v", err)
+		}
+	})
+
+	t.Run("notification actions stay in the household", func(t *testing.T) {
+		own := value.UUID()
+		if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.notifications(id,household_id,user_id,kind,title,dedupe_key)
+ VALUES($1,$2,$3,'test','Scope check',$4)`, own, f.identity.HouseholdID, f.identity.UserID, "scope-check/"+own); err != nil {
+			t.Fatal(err)
+		}
+		state := func() (read, dismissed bool) {
+			if err := f.owner.QueryRow(f.ctx, "SELECT read_at IS NOT NULL,dismissed_at IS NOT NULL FROM core.notifications WHERE id=$1", own).Scan(&read, &dismissed); err != nil {
+				t.Fatal(err)
+			}
+			return read, dismissed
+		}
+		// An installation holds one household, so the same account seen from
+		// another household's identity stands in for a second household.
+		outsider := f.identity
+		outsider.HouseholdID = value.UUID()
+		for _, tc := range []struct {
+			action  string
+			handler http.HandlerFunc
+		}{{"read", f.app.readNotification}, {"dismiss", f.app.dismissNotification}} {
+			request := httptest.NewRequest(http.MethodPost, "/notifications/"+own+"/"+tc.action, nil)
+			request.Header.Set("Accept", "application/json")
+			request.SetPathValue("id", own)
+			ctx := context.WithValue(f.ctx, identityKey, outsider)
+			recorder := httptest.NewRecorder()
+			tc.handler(recorder, request.WithContext(audit.WithActor(ctx, outsider.UserID, outsider.HouseholdID)))
+			if recorder.Code != http.StatusSeeOther {
+				t.Errorf("%s from another household: status %d %s, want 303 without a change", tc.action, recorder.Code, recorder.Body)
+			}
+		}
+		if read, dismissed := state(); read || dismissed {
+			t.Errorf("another household's identity changed the notification: read %v, dismissed %v", read, dismissed)
+		}
+		csrf := f.app.Auth.CSRF(f.token, "session")
+		for _, action := range []string{"read", "dismiss"} {
+			response, body, err := f.request(http.MethodPost, "/notifications/"+own+"/"+action, f.token, csrf, "application/x-www-form-urlencoded", nil, nil)
+			if err != nil || response.StatusCode != http.StatusSeeOther {
+				t.Fatalf("%s own notification: %v %s %v", action, response, body, err)
+			}
+		}
+		if read, dismissed := state(); !read || !dismissed {
+			t.Errorf("own notification: read %v, dismissed %v, want both", read, dismissed)
 		}
 	})
 }
