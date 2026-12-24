@@ -134,3 +134,8 @@ test('English money, decimals and civil dates follow the page language while Ger
  // Generic record and finance input values use the page-language separator instead of a fixed comma.
  for(const file of ['app.js','finance-workspace.js'])assert.doesNotMatch(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),/replace\('\.',','\)|toString\(\)\+','\+/,file+' fixes the decimal comma');
 });
+test('German page and script copy keeps a space between words and numbers',()=>{
+ const {used}=audit(),glued=[];
+ for(const [file,values] of Object.entries(used))for(const source of values)if(/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source)&&!/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|[0-9]{2}:[0-9]{2}|%[sdv]|\b[A-Z]{2,}[0-9]/.test(source))glued.push(file+': '+source);
+ assert.deepEqual(glued,[]);
+});
