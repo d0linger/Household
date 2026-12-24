@@ -298,6 +298,7 @@ func (s *Server) feedFailure(w http.ResponseWriter, r *http.Request, err error) 
 func (s *Server) choreCalendarFeed(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 	token := r.PathValue("token")
 	// Cheap in-memory checks, then the per-client limit, all before the module
 	// gate: a request without a session must not occupy the gate while it waits.
@@ -335,6 +336,7 @@ func (s *Server) writeChoreCalendar(w http.ResponseWriter, r *http.Request, even
 	}
 	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 	if download {
 		w.Header().Set("Content-Disposition", `attachment; filename="household-aufgaben.ics"`)
 	}
