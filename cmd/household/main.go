@@ -217,12 +217,16 @@ func run(log *slog.Logger) error {
 	server := &http.Server{Addr: cfg.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10}
 	background := &worker.Worker{Pool: pool, Log: log, Cfg: cfg, Push: app.Push, Admit: app.AdmitWork}
 	app.CheckRestoreOnce(ctx)
+	// Readiness reports ready only after this background contract inspection
+	// passed; the start-up gate above ran the same inspection once already.
+	readinessDone := make(chan struct{})
+	go func() { defer close(readinessDone); app.WatchReadiness(ctx) }()
 	go app.WatchRestores(ctx)
 	go app.HoldPresence(ctx)
 	go app.WatchUpdates(ctx)
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); background.Run(ctx) }()
-	defer func() { stop(); <-workerDone }()
+	defer func() { stop(); <-workerDone; <-readinessDone }()
 	result := make(chan error, 1)
 	go func() {
 		log.Info("household listening", "address", cfg.Listen, "origin", cfg.Origin)
