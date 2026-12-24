@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"household/internal/auth"
 	"household/internal/module"
+	"household/internal/store"
 )
 
 func TestLanguageSwitchAccessibleNameStartsWithVisibleLabel(t *testing.T) {
@@ -57,6 +59,52 @@ func TestSidebarAndTrayNameTheRoleInThePageLanguage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestModuleListCountsOneRecordInTheSingular(t *testing.T) {
+	// The record count in the module list header comes from module.html itself, so the test renders that markup.
+	source, err := os.ReadFile("templates/module.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = `<p class="muted">{{.Entity.Title}} · `
+	header, _, found := strings.Cut(string(source)[strings.Index(string(source), start)+len(start):], "</p>")
+	if !strings.Contains(string(source), start) || !found {
+		t.Fatal("module.html must keep its record count header")
+	}
+	s := serviceWorkerTestServer(t)
+	for _, tc := range []struct {
+		locale string
+		count  int
+		want   string
+	}{
+		{"de", 0, "0 Einträge auf dieser Seite"}, {"de", 1, "1 Eintrag auf dieser Seite"}, {"de", 3, "3 Einträge auf dieser Seite"},
+		{"en", 0, "0 entries on this page"}, {"en", 1, "1 entry on this page"}, {"en", 3, "3 entries on this page"},
+	} {
+		set := s.templates
+		if tc.locale == "en" {
+			set = s.templatesEN
+		}
+		clone, err := set.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fragment, err := clone.New("record-count-header").Parse(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := struct {
+			View    string
+			Records []store.Record
+		}{View: "module", Records: make([]store.Record, tc.count)}
+		var output bytes.Buffer
+		if err := fragment.Execute(&output, data); err != nil {
+			t.Fatalf("%s/%d: %v", tc.locale, tc.count, err)
+		}
+		if got := output.String(); got != tc.want {
+			t.Errorf("%s with %d records: got %q, want %q", tc.locale, tc.count, got, tc.want)
+		}
 	}
 }
 

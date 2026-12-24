@@ -326,7 +326,7 @@
   "Detailansicht auf 1.000 Einträge begrenzt. Vollständige berechtigte Daten über die eigene Seitenfolge beziehungsweise den Export abrufen.": "Detail view limited to 1,000 entries. Retrieve all accessible data using its own pagination or export.",
   "Dezimalzeichen": "Decimal separator",
   "Dezimalzeichen am Beleg": "Decimal separator on receipt",
-  "Diagramm der aktuellen Tabellenpage. Gesamtsummen stehen getrennt darüber.": "Chart of the current table page. Overall totals are shown separately above.",
+  "Diagramm der aktuellen Tabellenseite. Gesamtsummen stehen getrennt darüber.": "Chart of the current table page. Overall totals are shown separately above.",
   "Diagramm der vom Server angegebenen Auswahl.": "Chart of the selection specified by the server.",
   "Die Abstimmung benötigt den vollständigen aktuell berechtigten Buchungssatz. Ein Zeitraum verwendet den extern bestätigten Anfangsstand und tatsächliche Bewegungen des Zeitraums; die ursprüngliche Anfangsbuchung wird nicht nochmals addiert. Bei einer zu großen Quellmenge einen kürzeren tatsächlichen Kontoauszug wählen. Eine Differenz erzeugt niemals automatisch eine Ausgleichsbuchung.": "Reconciliation requires the complete currently accessible set of postings. A period uses the externally confirmed opening balance and actual movements within that period; the original opening posting is not added again. If there are too many source records, select a shorter actual account statement. A difference never creates an adjustment posting automatically.",
   "Die Auswahl der Zahlenden zuerst vollständig laden oder erneut versuchen.": "Fully load the payer selection first, or try again.",

@@ -139,3 +139,13 @@ test('German page and script copy keeps a space between words and numbers',()=>{
  for(const [file,values] of Object.entries(used))for(const source of values)if(/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source)&&!/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|[0-9]{2}:[0-9]{2}|%[sdv]|\b[A-Z]{2,}[0-9]/.test(source))glued.push(file+': '+source);
  assert.deepEqual(glued,[]);
 });
+test('German copy names the shopping module in German and reference labels do not repeat the search verb',()=>{
+ const {used}=audit(),mixed=[];
+ // The German module is "Einkaufen"; "Shopping" and "Tabellenpage" are English words in German copy.
+ for(const [file,values] of Object.entries(used))for(const source of values)if(/Shopping|Tabellenpage/.test(source))mixed.push(file+': '+source);
+ assert.deepEqual(mixed,[]);
+ // The reference picker labels its search field "<label> durchsuchen", so a label ending in "suchen" reads twice.
+ const dir=path.join(root,'internal/web/templates'),doubled=[];
+ for(const file of fs.readdirSync(dir).filter(name=>name.endsWith('.html')))for(const match of fs.readFileSync(path.join(dir,file),'utf8').matchAll(/\{\{t "([^"]*suchen)"\}\}<select[^>]*data-reference/g))doubled.push(file+': '+match[1]);
+ assert.deepEqual(doubled,[]);
+});

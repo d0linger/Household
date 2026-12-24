@@ -151,3 +151,13 @@ test('Meter forms edit stored decimals without trailing zeros and show the UTC o
   for(const [stored,shown] of [['455.000000','455'],['455.250000','455.25'],['100','100'],['0.000000','0'],['-1.50','-1.5']])assert.equal(context.editable(stored),shown);
  }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });
+test('Fuel list status counts one entry in the singular in both languages',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8'),statement=[...source.matchAll(/\$\('#fm-status'\)\.textContent=[^;]*;/g)].map(match=>match[0]).find(text=>text.includes('auf dieser Seite'));
+ assert.ok(statement,'The fuel workspace writes its list status');
+ for(const [lang,one,three] of [['de-AT','1 Eintrag auf dieser Seite · ','3 Einträge auf dieser Seite · '],['en-GB','1 entry on this page · ','3 entries on this page · ']]){
+  const context={document:{documentElement:{lang}},Intl,Date,console};vm.createContext(context);
+  for(const file of ['i18n-catalog.js','i18n.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../internal/web/static',file),'utf8'),context);
+  const status={textContent:''};context.$=()=>status;context._householdText_fuel_module_js=(text,...args)=>context.HouseholdI18n.t(text,...args);
+  for(const [count,prefix] of [[1,one],[3,three]]){context.data={records:Array(count).fill({}),context:{today:'2026-12-24',timezone:'Europe/Vienna'},more:false};vm.runInContext(statement,context);assert.ok(status.textContent.startsWith(prefix),lang+' '+count+': '+status.textContent);}
+ }
+});
