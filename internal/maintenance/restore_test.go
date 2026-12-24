@@ -1,11 +1,14 @@
 package maintenance
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +76,30 @@ func TestJournalCause(t *testing.T) {
 				t.Fatalf("cause %q recorded as %q, want %q", tc.cause, got, tc.want)
 			}
 		})
+	}
+}
+
+// A restored manifest larger than a manifest of the restored files can be is
+// refused instead of being read whole; one within the bound reads back.
+func TestRestoredManifestIsBounded(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "manifest.json")
+	padding := bytes.Repeat([]byte(" "), archiveMetadataLimit+manifestEntryLimit)
+	if err := os.WriteFile(path, append([]byte(`{"version":"synthetic"}`), padding...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoredManifest(directory); err == nil || !strings.Contains(err.Error(), "metadata limit") {
+		t.Fatalf("oversized restored manifest: %v, want the metadata limit", err)
+	}
+	// A restic snapshot has no attachment limit: the same manifest fits a
+	// snapshot that restored enough files for it to list.
+	for i := range 8 {
+		if err := os.WriteFile(filepath.Join(directory, fmt.Sprintf("file-%d", i)), []byte("synthetic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if manifest, err := restoredManifest(directory); err != nil || manifest.Version != "synthetic" {
+		t.Fatalf("large manifest of a larger snapshot: version %q, %v", manifest.Version, err)
 	}
 }
 

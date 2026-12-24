@@ -15,7 +15,8 @@ import (
 )
 
 // A named pipe without a writer is rejected at once instead of blocking the
-// open of a recorded archive, an attachment or a restored file.
+// open of a recorded archive, an attachment, a restored file or a restored
+// manifest or key bundle.
 func TestNamedPipesAreRejectedWithoutBlocking(t *testing.T) {
 	directory := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(directory, "pipe"), 0600); err != nil {
@@ -27,6 +28,13 @@ func TestNamedPipesAreRejectedWithoutBlocking(t *testing.T) {
 	}
 	defer func() { _ = root.Close() }()
 	if err = os.WriteFile(filepath.Join(directory, "regular"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(directory, "restored")
+	if err = os.Mkdir(restored, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Mkfifo(filepath.Join(restored, "manifest.json"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	checks := map[string]func() error{
@@ -69,6 +77,18 @@ func TestNamedPipesAreRejectedWithoutBlocking(t *testing.T) {
 			}
 			return nil
 		},
+		"readSecurityBundle": func() error {
+			if _, err := readSecurityBundle(filepath.Join(directory, "pipe")); err == nil {
+				return errors.New("pipe read as a security bundle")
+			}
+			return nil
+		},
+		"restoredManifest": func() error {
+			if _, err := restoredManifest(restored); err == nil {
+				return errors.New("pipe read as a restored manifest")
+			}
+			return nil
+		},
 		"fileMatches": func() error {
 			if fileMatches(root, "pipe", File{}) {
 				return errors.New("pipe matched a manifest file")
@@ -85,7 +105,8 @@ func TestNamedPipesAreRejectedWithoutBlocking(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("%s blocked on a named pipe without a writer", name)
+			// Report every blocking reader, not only the first one.
+			t.Errorf("%s blocked on a named pipe without a writer", name)
 		}
 	}
 }

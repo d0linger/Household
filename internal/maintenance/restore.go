@@ -925,13 +925,16 @@ func journalCause(j restoreJournal) error {
 // restoredManifest rereads the manifest of a restored snapshot directory.
 func restoredManifest(directory string) (Manifest, error) {
 	var manifest Manifest
-	found := ""
+	found, files := "", 0
 	err := filepath.WalkDir(directory, func(path string, entry os.DirEntry, walkErr error) error { // #nosec G703 -- private restore directory from the journal
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("unexpected symlink in restore snapshot")
+		}
+		if entry.Type().IsRegular() {
+			files++
 		}
 		if entry.Name() == "manifest.json" {
 			if found != "" {
@@ -947,7 +950,7 @@ func restoredManifest(directory string) (Manifest, error) {
 	if found == "" {
 		return manifest, errors.New("restore manifest missing")
 	}
-	raw, err := os.ReadFile(found) // #nosec G304 -- found inside the private restore directory
+	raw, err := readRestoredManifest(found, files)
 	if err != nil {
 		return manifest, err
 	}

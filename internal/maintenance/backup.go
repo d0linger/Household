@@ -829,13 +829,16 @@ func restoreWithPayload(ctx context.Context, targetURL string, requireCompatible
 	if err = extract(dir); err != nil {
 		return result, err
 	}
-	manifestPath, dumpPath := "", ""
+	manifestPath, dumpPath, files := "", "", 0
 	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error { // #nosec G703 -- root is the newly created private restore directory; symlinks rejected
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("unexpected symlink in restore snapshot")
+		}
+		if entry.Type().IsRegular() {
+			files++
 		}
 		if entry.Name() == "manifest.json" {
 			if manifestPath != "" {
@@ -864,7 +867,7 @@ func restoreWithPayload(ctx context.Context, targetURL string, requireCompatible
 	if err != nil {
 		return result, err
 	}
-	raw, err := os.ReadFile(manifestPath)
+	raw, err := readRestoredManifest(manifestPath, files)
 	if err != nil {
 		return result, err
 	}

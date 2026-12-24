@@ -610,6 +610,7 @@
   "error pattern\ninternal/maintenance/archive.go\nencrypted backup exceeds archive limit": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nencrypted backup has an incomplete or unexpected trailer: %w": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\ninvalid attachment key": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
+  "error pattern\ninternal/maintenance/archive.go\nrestored manifest exceeds the metadata limit": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nunexpected backup file size or type": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nunexpected entry in encrypted backup": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nunsupported Household archive manifest": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
