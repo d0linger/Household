@@ -18,7 +18,12 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   // A list load in flight is dropped before a write starts or lands, so it cannot repaint older state.
   const stopLoad = () => {controller?.abort();++revision;loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;};
   if(window.matchMedia('(max-width:760px)').matches)$('#shopping-filter-panel').open=false;
-  let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', undo, completedOpen = true, resetRequested = false;
+  let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', completedOpen = true, resetRequested = false;
+  // A row checked off here stays in its place for 10 s with its own "Rückgängig" (F-N25), so rows never
+  // jump away under the finger. The write itself is sent at once; undo is the audited reverse check action.
+  const recent = new Map();
+  const pin = id => {clearTimeout(recent.get(id));recent.set(id,setTimeout(()=>{recent.delete(id);if(page)render();},10000));};
+  const unpin = id => {clearTimeout(recent.get(id));recent.delete(id);};
   const node = (tag, text, className) => {const el = document.createElement(tag); if(text !== undefined) el.textContent = text; if(className) el.className = className; return el;};
   const unit = code => code === 'piece' ? _householdText_shopping_js("Stück") : code || '';
   // English shows money as "€1,234.56" like every other English amount; German output is unchanged.
@@ -32,15 +37,16 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     if(active?.dataset.shoppingCheck)return {id:active.dataset.shoppingCheck,kind:'check'};
     if(active?.dataset.shoppingLink)return {id:active.dataset.shoppingLink,kind:'link'};
     if(active?.dataset.shoppingRetry)return {id:active.dataset.shoppingRetry,kind:'retry'};
+    if(active?.dataset.shoppingUndo)return {id:active.dataset.shoppingUndo,kind:'undo'};
     if(active?.hasAttribute('data-shopping-summary'))return {kind:'summary'};
     return null;
   }
   function restorePosition(position) {
     if(!position)return;
-    const selector=position.kind==='link'?'[data-shopping-link]':position.kind==='retry'?'[data-shopping-retry]':'[data-shopping-check]';
-    const element=position.kind==='summary'?container.querySelector('[data-shopping-summary]'):[...container.querySelectorAll(selector)].find(el=>(el.dataset.shoppingLink||el.dataset.shoppingRetry||el.dataset.shoppingCheck)===position.id)
-      // A settled retry gives focus back to the item's own check button.
-      ||(position.kind==='retry'?container.querySelector('[data-shopping-check="'+CSS.escape(position.id)+'"]'):null);
+    const selector=position.kind==='link'?'[data-shopping-link]':position.kind==='retry'?'[data-shopping-retry]':position.kind==='undo'?'[data-shopping-undo]':'[data-shopping-check]';
+    const element=position.kind==='summary'?container.querySelector('[data-shopping-summary]'):[...container.querySelectorAll(selector)].find(el=>(el.dataset.shoppingLink||el.dataset.shoppingRetry||el.dataset.shoppingUndo||el.dataset.shoppingCheck)===position.id)
+      // A settled retry or an expired undo gives focus back to the item's own check button.
+      ||(position.kind==='retry'||position.kind==='undo'?container.querySelector('[data-shopping-check="'+CSS.escape(position.id)+'"]'):null);
     if(element&&!element.closest('details:not([open])')&&!element.disabled){element.focus();return;}
     const successor=[...container.querySelectorAll('[data-shopping-check]')].find(el=>!el.disabled&&!el.closest('details:not([open])'));
     (successor||container.querySelector('[data-shopping-summary]')||refresh).focus();
@@ -63,7 +69,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     board.classList.toggle('shopping-mode', mode.checked);
     document.getElementById('shopping-list-title').textContent=page.list.name;
     const ordered = records;
-    const open = ordered.filter(row => !row.checked_at), done = ordered.filter(row => row.checked_at);
+    // Rows checked off here (pinned) or with an own write in flight or unresolved keep their place.
+    const inPlace = row => !row.checked_at || recent.has(row.id) || writes.has(row.id);
+    const open = ordered.filter(inPlace), done = ordered.filter(row => !inPlace(row));
     function groups(rows, target) {
       let current = null, section;
       for (const row of rows) {
@@ -90,12 +98,17 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         if(write&&globalThis.HouseholdPending){
           text.append(node('p',HouseholdPending.label(write.state),'row-status'+(write.state==='saving'?'':' error')));
           if(write.state!=='saving'){const retry=node('button',HouseholdPending.retryLabel(write.state),'row-retry');retry.type='button';if(globalThis.HouseholdIcon)retry.prepend(globalThis.HouseholdIcon('refresh'));retry.dataset.shoppingRetry=row.id;retry.setAttribute('aria-label',HouseholdPending.retryLabel(write.state)+': '+row.name);retry.addEventListener('click',()=>void toggle(row,write.checked,{retry:true}));article.append(retry);}
+        }else if(row.checked_at&&recent.has(row.id)){
+          article.classList.add('is-recent');
+          const reverse=node('button',_householdText_shopping_js("Rückgängig"),'row-undo');reverse.type='button';if(globalThis.HouseholdIcon)reverse.prepend(globalThis.HouseholdIcon('undo'));
+          reverse.dataset.shoppingUndo=row.id;reverse.setAttribute('aria-label',_householdText_shopping_js("%s: Abhaken rückgängig machen",row.name));
+          reverse.disabled=check.disabled;reverse.addEventListener('click',()=>void toggle(row,false));article.append(reverse);
         }
         section.append(article);
       }
     }
     groups(open,container);
-    updateMergeChoices(open);
+    updateMergeChoices(ordered.filter(row=>!row.checked_at));
     if(done.length){const completed=node('details',undefined,'shopping-completed');completed.open=completedOpen;const summary=node('summary',done.length+_householdText_shopping_js(" erledigt auf dieser Seite"));summary.setAttribute('data-shopping-summary','');completed.append(summary);completed.addEventListener('toggle',()=>{if(completed.isConnected)completedOpen=completed.open;});groups(done,completed);container.append(completed);}
     if(!ordered.length)container.append(node('p',filter.value.trim()?_householdText_shopping_js("Keine passenden Artikel. Suche ändern oder leeren."):_householdText_shopping_js("Noch keine Artikel. Füge deinen ersten Artikel hinzu."),'muted'));
     $('#shopping-percent').textContent=page.total?Math.round(page.completed*100/page.total)+'%':'';
@@ -109,7 +122,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     $('#shopping-estimate').textContent=_householdText_shopping_js("Schätzung: ")+money(context.estimate_minor)+' · '+context.unknown+_householdText_shopping_js(" Positionen ohne passenden Preis oder Menge · ")+context.unavailable+_householdText_shopping_js(" nicht verfügbar.")+(context.oldest_price?_householdText_shopping_js(" Preisbeobachtungen: ")+context.oldest_price+_householdText_shopping_js(" bis ")+context.newest_price+'.':'')+_householdText_shopping_js(" Gilt für offene und erledigte verfügbare Positionen; tatsächlicher Kassenpreis kann abweichen.");
     $('#shopping-shopper').textContent=context.shopper_name?context.shopper_name+_householdText_shopping_js(" kauft ein bis ")+new Date(context.shopper_until).toLocaleTimeString((globalThis.HouseholdI18n?.locale() || 'de-AT'),{hour:'2-digit',minute:'2-digit',timeZoneName:'short'})+'.':_householdText_shopping_js("Aktuell ist niemand als einkaufend gemeldet.");
     $('#shopping-shopper').hidden=!context.shopper_name;
-    if($('#shopping-claim')){$('#shopping-claim').disabled=Boolean(context.shopper_name)&&!context.shopper_self;$('#shopping-claim').textContent=context.shopper_self?_householdText_shopping_js("Verlängern"):_householdText_shopping_js("Ich kaufe jetzt ein");$('#shopping-claim').setAttribute('aria-label',context.shopper_self?_householdText_shopping_js("Einkaufsstatus um 30 Minuten verlängern"):_householdText_shopping_js("Ich kaufe jetzt ein · 30 Minuten"));$('#shopping-release').hidden=!context.shopper_name||!context.shopper_self&&board.dataset.isAdmin!=='true';}
+    if($('#shopping-claim')){$('#shopping-claim').disabled=Boolean(context.shopper_name)&&!context.shopper_self;$('#shopping-claim').replaceChildren(...(globalThis.HouseholdIcon?[globalThis.HouseholdIcon('shopping-cart')]:[]),context.shopper_self?_householdText_shopping_js("Verlängern"):_householdText_shopping_js("Ich kaufe jetzt ein"));$('#shopping-claim').setAttribute('aria-label',context.shopper_self?_householdText_shopping_js("Einkaufsstatus um 30 Minuten verlängern"):_householdText_shopping_js("Ich kaufe jetzt ein · 30 Minuten"));$('#shopping-release').hidden=!context.shopper_name||!context.shopper_self&&board.dataset.isAdmin!=='true';}
     restorePosition(position);
   }
   function updateMergeChoices(rows) {
@@ -179,25 +192,43 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     }catch(error){if(error.name!=='AbortError'){announce(error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten."));delay=Math.min(delay*2,120000);}}
     finally{if(current===revision){loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;}}
   }
+  // A refused write (409) compares "Dein Stand" with "Aktueller Stand" from the item's current version.
   async function showConflict(row, checked) {
     conflict.replaceChildren();conflict.hidden=false;
-    conflict.append(node('h3',_householdText_shopping_js("Artikel wurde inzwischen geändert")));
+    const title=node('h3',_householdText_shopping_js("%s wurde inzwischen geändert",row.name));conflict.append(title);
     const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{const retain=document.activeElement===keep;conflict.hidden=true;await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
     try{
       const response=await fetch('/api/v1/shopping/items/'+row.id,{headers:{Accept:'application/json'}});
       if(!response.ok)throw new Error(_householdText_shopping_js("Artikel ist nicht mehr verfügbar. Liste aktualisieren."));
       const current=await response.json().catch(()=>null);if(!current)throw new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
-      conflict.append(node('p',_householdText_shopping_js("Deine Auswahl: ")+(checked?(_householdText_shopping_js("erledigt")):(_householdText_shopping_js("offen")))+(_householdText_shopping_js(". Aktuell: "))+current.name+' · '+(current.checked_at?(_householdText_shopping_js("erledigt")):(_householdText_shopping_js("offen")))+(current.quantity?' · '+quantity(current.quantity)+' '+unit(current.unit_code):'')+'.'));
-      for(const [field,label,format] of [['product',_householdText_shopping_js("Produkt"),variant],['replacement',_householdText_shopping_js("Ersatz"),variant],['assignee_name',_householdText_shopping_js("Zuständig"),value=>value||_householdText_shopping_js("Nicht zugewiesen")],['availability',_householdText_shopping_js("Verfügbarkeit"),value=>({available:_householdText_shopping_js("Verfügbar"),unavailable:_householdText_shopping_js("Nicht verfügbar"),substituted:_householdText_shopping_js("Ersatz gewählt")})[value]||_householdText_shopping_js("Verfügbar")]]){const before=format(row[field])||_householdText_shopping_js("Keine Auswahl"),after=format(current[field])||_householdText_shopping_js("Keine Auswahl");if(before!==after)conflict.append(node('p',label+': '+before+' → '+after));}
+      title.textContent=_householdText_shopping_js("%s wurde inzwischen geändert",current.name||row.name);
+      conflict.append(node('p',checked?_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn abhaken wolltest. Nichts wurde abgehakt."):_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn wieder öffnen wolltest. Nichts wurde geändert.")));
+      const state=value=>value?_householdText_shopping_js("erledigt"):_householdText_shopping_js("offen");
+      const amount=item=>item.quantity?quantity(item.quantity)+' '+unit(item.unit_code):'';
+      const availability=value=>({available:_householdText_shopping_js("Verfügbar"),unavailable:_householdText_shopping_js("Nicht verfügbar"),substituted:_householdText_shopping_js("Ersatz gewählt")})[value]||_householdText_shopping_js("Verfügbar");
+      // Your side is the item as you saw it plus the state you chose; only changed fields are listed besides the state.
+      const fields=[[_householdText_shopping_js("Status"),state(checked),state(current.checked_at),true],[_householdText_shopping_js("Artikel"),row.name,current.name],[_householdText_shopping_js("Menge"),amount(row),amount(current)],[_householdText_shopping_js("Notiz"),row.note,current.note],[_householdText_shopping_js("Gruppe"),row.group_name,current.group_name],[_householdText_shopping_js("Produkt"),variant(row.product),variant(current.product)],[_householdText_shopping_js("Ersatz"),variant(row.replacement),variant(current.replacement)],[_householdText_shopping_js("Zuständig"),row.assignee_name||_householdText_shopping_js("Nicht zugewiesen"),current.assignee_name||_householdText_shopping_js("Nicht zugewiesen")],[_householdText_shopping_js("Verfügbarkeit"),availability(row.availability),availability(current.availability)]];
+      const table=node('table',undefined,'shopping-compare'),caption=node('caption',_householdText_shopping_js("Vergleich deines Stands mit dem aktuellen Stand"),'sr-only'),head=node('thead'),headRow=node('tr'),body=node('tbody');
+      for(const [text,scope] of [[_householdText_shopping_js("Feld"),true],[_householdText_shopping_js("Dein Stand")],[_householdText_shopping_js("Aktueller Stand")]]){const cell=node('th');cell.scope='col';if(scope)cell.append(node('span',text,'sr-only'));else cell.textContent=text;headRow.append(cell);}
+      head.append(headRow);
+      for(const [label,mine,theirs,always] of fields){
+        const before=String(mine||'')||_householdText_shopping_js("Keine Angabe"),after=String(theirs||'')||_householdText_shopping_js("Keine Angabe");
+        if(!always&&before===after)continue;
+        const tr=node('tr'),th=node('th',label);th.scope='row';tr.append(th,node('td',before),node('td',after,before===after?undefined:'changed'));body.append(tr);
+      }
+      table.append(caption,head,body);conflict.append(table);
       if(['name','quantity','unit_code','note','group_name','availability','product_id','replacement_product_id','assignee_id'].some(field=>String(current[field]??'')!==String(row[field]??''))){conflict.append(node('p',_householdText_shopping_js("Auch Artikeldetails wurden geändert. Prüfe den aktuellen Eintrag vor der Bestätigung.")));const link=node('a',_householdText_shopping_js("Aktuelle Details öffnen"));link.href='/m/shopping/items/'+row.id;conflict.append(link);}
-      const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"));apply.type='button';apply.disabled=checked&&current.availability==='unavailable';apply.addEventListener('click',()=>void toggle(current,checked));conflict.append(keep,apply);
+      const actions=node('div',undefined,'actions');
+      const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';apply.disabled=checked&&current.availability==='unavailable';apply.addEventListener('click',()=>void toggle(current,checked));actions.append(keep,apply);conflict.append(actions);
     }catch(error){conflict.append(node('p',error.message),keep);}
     conflict.focus();
   }
   // Each item saves on its own (F-N04): other items stay usable while one write is pending.
   async function toggle(row,checked,{retry=false}={}) {
     const held=writes.get(row.id);
-    if(held?.state==='saving'||busy)return;
+    if(held?.state==='saving')return;
+    // A quick add, merge or status change is in flight: say so instead of dropping the tap.
+    if(busy){announce(_householdText_shopping_js("Zuerst laufende Änderungen abwarten."));return;}
     if(!navigator.onLine){announce(_householdText_shopping_js("Offline nicht möglich. Abhaken braucht eine Verbindung."));return;}
     // An unresolved write goes out again unchanged, with the same key, never as a second change.
     const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name};
@@ -212,13 +243,11 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       const updated={...before,checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version};
       if(index>=0)records[index]=updated;
       if(page&&Boolean(before.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
-      undo={row:updated,checked:!write.checked,expires:Date.now()+10000};
+      if(write.checked&&Boolean(updated.checked_at))pin(row.id);else unpin(row.id);
       conflict.hidden=true;render();
       // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
       announce(write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
-      const reverse=node('button',_householdText_shopping_js("Rückgängig"));reverse.type='button';const saved=undo;
-      reverse.addEventListener('click',()=>{if(undo===saved&&Date.now()<saved.expires){undo=null;void toggle(saved.row,saved.checked);}});message.append(reverse);setTimeout(()=>reverse.remove(),10000);
       // One quiet reconciliation once the last write has settled (progress, estimate, order).
       if(!saving())void load(false,true,true);
     }catch(error){
@@ -229,7 +258,11 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     finally{if(resetRequested&&!saving())void load();schedule();}
   }
   if(form){
-    const input=form.elements.name,preview=$('#shopping-parse');let suggestion=null,pending=null;
+    const input=form.elements.name,preview=$('#shopping-parse'),addButton=$('#shopping-add'),applyButton=$('#shopping-apply-parse'),textButton=$('#shopping-plain-text');let suggestion=null,pending=null;
+    // A recognised amount is only a preview: "Erkannt hinzufügen" or "Als Text" decides, Enter never does.
+    const recognise=()=>{suggestion=globalThis.HouseholdShoppingInput.parseShoppingInput(input.value);preview.hidden=!suggestion;addButton.hidden=Boolean(suggestion);if(suggestion)preview.querySelector('p').textContent=_householdText_shopping_js("Erkannt: ")+suggestion.name+' · '+quantity(suggestion.quantity)+' '+unit(suggestion.unit_code);};
+    const askChoice=()=>{announce(_householdText_shopping_js("Erkennung prüfen: Erkannt hinzufügen oder als Text."));applyButton.focus();};
+    const formState=()=>{const data=Object.fromEntries(new FormData(form));delete data.csrf;return data;};
     $('#shopping-use-favorite').addEventListener('click',async()=>{
       if(busy)return;
       const selected=$('#shopping-favorite'),productSelect=form.elements.product_id,button=$('#shopping-use-favorite');
@@ -241,34 +274,60 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         const product=await response.json().catch(()=>null);if(!product)throw Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
         if(JSON.stringify(Object.fromEntries(new FormData(form)))!==before||selected.value!==id){announce(_householdText_shopping_js("Dein Entwurf wurde inzwischen geändert. Favorit bei Bedarf erneut übernehmen."));return;}
         if(![...productSelect.options].some(option=>option.value===id)){const option=node('option',selected.selectedOptions[0].textContent);option.value=id;productSelect.append(option);}
-        productSelect.value=id;input.value=product.name;form.elements.quantity.value='1';form.elements.unit_code.value='piece';preview.hidden=true;$('#shopping-details').open=true;
+        productSelect.value=id;input.value=product.name;form.elements.quantity.value='1';form.elements.unit_code.value='piece';recognise();$('#shopping-details').open=true;
         announce(_householdText_shopping_js("Favorit als Entwurf mit einer Packung übernommen. Menge und Details vor dem Hinzufügen prüfen."));input.focus();
       }catch(error){announce(error.message);}finally{button.disabled=false;}
     });
-    input.addEventListener('input',()=>{suggestion=globalThis.HouseholdShoppingInput.parseShoppingInput(input.value);preview.hidden=!suggestion;if(suggestion)preview.querySelector('p').textContent=_householdText_shopping_js("Erkannt: ")+suggestion.name+' · '+quantity(suggestion.quantity)+' '+unit(suggestion.unit_code)+(_householdText_shopping_js(". Vor dem Hinzufügen prüfen."));});
-    $('#shopping-apply-parse').addEventListener('click',()=>{if(!suggestion)return;input.value=suggestion.name;form.elements.quantity.value=quantity(suggestion.quantity);form.elements.unit_code.value=suggestion.unit_code;$('#shopping-details').open=true;preview.hidden=true;form.elements.quantity.focus();});
-    form.addEventListener('submit',async event=>{
-      event.preventDefault();if(busy||!form.reportValidity())return;
+    input.addEventListener('input',recognise);
+    input.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing&&suggestion){event.preventDefault();askChoice();}});
+    applyButton.addEventListener('click',()=>void add('recognised'));
+    textButton.addEventListener('click',()=>void add('text'));
+    form.addEventListener('submit',event=>{event.preventDefault();if(suggestion){askChoice();return;}void add('text');});
+    async function add(choice){
+      if(busy||!form.reportValidity())return;
       const errorBox=form.querySelector('.form-error');errorBox.hidden=true;
       if([...form.querySelectorAll('[data-reference]')].some(select=>select.value&&select.dataset.referenceState!=='ready')){errorBox.textContent=_householdText_shopping_js("Gewählte Produktvariante oder Zuständigkeit wird noch geprüft. Auswahl zuerst laden oder erneut versuchen.");errorBox.hidden=false;errorBox.focus();return;}
-      const data=Object.fromEntries(new FormData(form));delete data.csrf;
+      const before=JSON.stringify(formState()),data=formState();
+      // "Erkannt hinzufügen" sends the recognised name and amount; the form keeps what was typed until the server confirms.
+      if(choice==='recognised'&&suggestion)Object.assign(data,{name:suggestion.name,quantity:suggestion.quantity,unit_code:suggestion.unit_code});
       const signature=JSON.stringify(data);if(!pending||pending.signature!==signature)pending={signature,key:crypto.randomUUID()};
-      busy=true;controller?.abort();++revision;loading=false;form.querySelector('button.primary').disabled=true;
+      const buttons=[addButton,applyButton,textButton];
+      busy=true;controller?.abort();++revision;loading=false;for(const button of buttons)button.disabled=true;
       try{
         await mutate(form.action,data,0,pending.key);pending=null;
-        const current=Object.fromEntries(new FormData(form));delete current.csrf;
-        const unchanged=JSON.stringify(current)===signature;
-        if(unchanged){form.reset();preview.hidden=true;$('#shopping-details').open=false;}
+        const unchanged=JSON.stringify(formState())===before;
+        if(unchanged){form.reset();recognise();$('#shopping-details').open=false;}
         busy=false;await load(true);announce(unchanged?_householdText_shopping_js("Artikel hinzugefügt."):_householdText_shopping_js("Artikel hinzugefügt. Deine inzwischen geänderte Eingabe bleibt erhalten."));
         if(unchanged&&$('#shopping-entry').open)input.focus();
       }
       catch(error){errorBox.textContent=error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten.");errorBox.hidden=false;errorBox.focus();}
-      finally{busy=false;form.querySelector('button.primary').disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested)void load();schedule();}
-    });
+      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested)void load();schedule();}
+    }
   }
   mode.addEventListener('change',()=>{completedOpen=!mode.checked;if(mode.checked){if($('#shopping-entry'))$('#shopping-entry').open=false;$('#shopping-filter-panel').open=false;}render();});
   async function activity(active){if(busy||!page)return;if(saving()){announce(_householdText_shopping_js("Zuerst laufende Änderungen abwarten."));return;}busy=true;controller?.abort();++revision;loading=false;try{await mutate('/api/v1/m/shopping/lists/'+listID+'/actions/activity',{active},page.list.version,crypto.randomUUID());busy=false;await load();$('#shopping-claim').focus();}catch(error){announce(error.message+_householdText_shopping_js(" Liste aktualisieren und den Status erneut prüfen."));}finally{busy=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;if(resetRequested)void load();schedule();}}
   $('#shopping-claim')?.addEventListener('click',()=>void activity(true));$('#shopping-release')?.addEventListener('click',()=>void activity(false));
+  // List actions menu: Escape and a press outside close it; "Offline speichern" opens the consent block, it never saves on its own.
+  const menu=$('#shopping-menu');
+  if(menu){
+    const close=(refocus)=>{if(!menu.open)return;menu.open=false;if(refocus)menu.querySelector('summary').focus();};
+    menu.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();close(true);}});
+    document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))close(false);});
+    menu.addEventListener('focusout',event=>{if(event.relatedTarget&&!menu.contains(event.relatedTarget))close(false);});
+    $('#shopping-offline-open').addEventListener('click',()=>{
+      const block=board.querySelector('[data-shopping-save-list]');close(false);if(!block)return;
+      block.open=true;block.scrollIntoView({block:'center'});
+      (block.querySelector('[data-offline-consent]')||block.querySelector('summary')).focus({preventScroll:true});
+    });
+  }
+  // Phone: the entry is a dock above the module bar (DESIGN.md "Shopping list"). Its measured height keeps the
+  // last rows and focused items clear of it.
+  const entry=$('#shopping-entry'),phone=matchMedia('(max-width:760px)');
+  if(entry&&typeof ResizeObserver==='function'){
+    const root=document.documentElement,bar=document.querySelector('.mobile-nav');
+    const measure=()=>{if(!phone.matches){root.style.removeProperty('--shopping-dock-height');root.style.removeProperty('--shopping-dock-bottom');return;}root.style.setProperty('--shopping-dock-height',Math.ceil(entry.getBoundingClientRect().height)+'px');root.style.setProperty('--shopping-dock-bottom',Math.ceil(bar?bar.getBoundingClientRect().height:0)+'px');};
+    const observer=new ResizeObserver(measure);observer.observe(entry);if(bar)observer.observe(bar);phone.addEventListener('change',measure);measure();
+  }
   filter.addEventListener('input',()=>{clearTimeout(queryTimer);queryTimer=setTimeout(()=>void load(true),300);});
   refresh.addEventListener('click',()=>void load(true));
   more.addEventListener('click',()=>{if(!nextCursor||loading||busy||saving())return;history.push(cursor);cursor=nextCursor;void load();});

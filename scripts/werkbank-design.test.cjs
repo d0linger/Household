@@ -272,3 +272,44 @@ test('links never carry placeholder IDs (F-N21)', () => {
   assert.equal([...cooking.matchAll(/history\/\{\{\.Record\.id\}\}|source_id=\{\{\.Record\.id\}\}/g)].length, 2);
   assert.match(read('internal/web/templates/expense-editor.html'), /<a id="expense-detail-link" class="button" \{\{if \.Extra\.Header\.ID\}\}href="\/m\/expenses\/entries\/\{\{\.Extra\.Header\.ID\}\}"\{\{else\}\}hidden\{\{end\}\}>/);
 });
+
+test('checked shopping rows stay in place with their own undo (F-N25)', () => {
+  const shopping = read('internal/web/static/shopping.js');
+  assert.match(shopping, /const recent = new Map\(\);/);
+  assert.match(shopping, /const inPlace = row => !row\.checked_at \|\| recent\.has\(row\.id\) \|\| writes\.has\(row\.id\);/);
+  assert.match(shopping, /reverse\.dataset\.shoppingUndo=row\.id;reverse\.setAttribute\('aria-label',_householdText_shopping_js\("%s: Abhaken rückgängig machen",row\.name\)\)/);
+  assert.match(shopping, /updateMergeChoices\(ordered\.filter\(row=>!row\.checked_at\)\)/);
+  assert.doesNotMatch(shopping, /message\.append\(reverse\)/, 'undo is no longer a detached status button');
+  assert.match(shopping, /if\(busy\)\{announce\(_householdText_shopping_js\("Zuerst laufende Änderungen abwarten\."\)\);return;\}/, 'a tap during another write is answered, not dropped');
+});
+
+test('shopping recognition is a preview that Enter never decides', () => {
+  const template = read('internal/web/templates/shopping.html'), shopping = read('internal/web/static/shopping.js');
+  assert.match(template, /<button type="button" class="primary" id="shopping-apply-parse">[^]*?\{\{t "Erkannt hinzufügen"\}\}<\/button><button type="button" id="shopping-plain-text">\{\{t "Als Text"\}\}<\/button>/);
+  assert.match(shopping, /input\.addEventListener\('keydown',event=>\{if\(event\.key==='Enter'&&!event\.isComposing&&suggestion\)\{event\.preventDefault\(\);askChoice\(\);\}\}\);/);
+  assert.match(shopping, /form\.addEventListener\('submit',event=>\{event\.preventDefault\(\);if\(suggestion\)\{askChoice\(\);return;\}void add\('text'\);\}\);/);
+  assert.match(shopping, /if\(unchanged\)\{form\.reset\(\);recognise\(\);/, 'a reset clears the recognition');
+  assert.match(shopping, /form\.elements\.unit_code\.value='piece';recognise\(\);/, 'a favourite replaces the recognition');
+});
+
+test('the shopping header holds one claim and a list actions menu; the entry is a panel and a phone dock', () => {
+  const template = read('internal/web/templates/shopping.html'), css = read('internal/web/static/shopping-extensions.css');
+  assert.match(template, /<div class="shopping-head">[^]*?<button type="button" class="primary" id="shopping-claim"[^]*?<details class="shopping-menu" id="shopping-menu">[^]*?class="shopping-menu-item" href="\/m\/shopping\/lists"[^]*?id="shopping-offline-open"[^]*?\{\{if not \.Record\.is_template\}\}<a class="shopping-menu-item" href="\/m\/shopping\/lists\/\{\{\.Record\.id\}\}\/checkout">/);
+  assert.doesNotMatch(template, /class="button" href="\/m\/shopping\/lists\/\{\{\.Record\.id\}\}\/checkout"/, 'no separate checkout button below the list');
+  assert.match(template, /id="shopping-mode" aria-describedby="shopping-mode-hint"/);
+  assert.match(css, /@media\(min-width:1050px\)\{[^]*?\.shopping-board>#shopping-entry\{grid-column:2;grid-row:1\/3;position:sticky;/);
+  assert.match(css, /@media\(max-width:760px\)\{[^]*?\.shopping-board>#shopping-entry\{position:fixed;[^}]*bottom:var\(--shopping-dock-bottom,68px\)/);
+  assert.match(css, /html:has\(\.shopping-board>#shopping-entry\)\{scroll-padding-bottom:/);
+});
+
+test('a refused shopping write compares "Dein Stand" with "Aktueller Stand"', () => {
+  const shopping = read('internal/web/static/shopping.js');
+  assert.match(shopping, /\[_householdText_shopping_js\("Feld"\),true\],\[_householdText_shopping_js\("Dein Stand"\)\],\[_householdText_shopping_js\("Aktueller Stand"\)\]/);
+  assert.match(shopping, /node\('table',undefined,'shopping-compare'\)/);
+});
+
+test('list export sits below the list and only with records (F-N25)', () => {
+  const module = read('internal/web/templates/module.html');
+  assert.doesNotMatch(module, /<div class="list-toolbar">(?:(?!<\/div>).)*export\.csv/);
+  assert.match(module, /<\/div>\{\{if \.Records\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
+});

@@ -307,7 +307,7 @@ async function checkPendingStates(page) {
   await checked('Haferflocken');
   must(await page.locator('.row-status').count() === 0, 'A confirmed write clears its pending state');
   await page.waitForFunction(() => !document.querySelector('#shopping-refresh')?.disabled);
-  must((await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.') && await page.locator('#shopping-message').getByRole('button', {name: 'Rückgängig', exact: true}).isVisible(), 'The settling reload keeps the result and its undo');
+  must((await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.') && await row('Haferflocken').getByRole('button', {name: name('Haferflocken') + ': Abhaken rückgängig machen', exact: true}).isVisible(), 'The settling reload keeps the result and its undo');
 
   plans[fixture.items.Linsen] = ['lose'];
   await page.getByRole('button', {name: 'Erledigen: ' + name('Linsen'), exact: true}).click();

@@ -37,7 +37,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   });
   const checkoutURL=base+'/m/shopping/lists/'+fixture.list.id+'/checkout';
   await page.goto(base+'/m/shopping/lists/'+fixture.list.id);
-  await page.getByRole('link',{name:'Einkauf prüfen und Abschluss öffnen',exact:true}).click();await page.locator('#checkout-editor:not([hidden])').waitFor();
+  await page.locator('.shopping-menu>summary').click();await page.locator('.shopping-menu-panel').getByRole('link',{name:'Einkauf abschließen',exact:true}).click();await page.locator('#checkout-editor:not([hidden])').waitFor();
   must(page.url()===checkoutURL,'The list links to its authenticated checkout');
   async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
   let failureTested=false,captured=false;

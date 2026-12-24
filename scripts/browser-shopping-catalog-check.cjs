@@ -159,7 +159,8 @@ const must = (value, name) => {if (!value) throw Error(name); report.checks.push
     }
     await changeFirst(fixture.replacement);
     await page.getByRole('button',{name:'Erledigen: Haferdrink für das Frühstück',exact:true}).click();
-    await page.locator('#shopping-conflict').getByText(/Produkt:.*Morgenhof.*Wiesenland/).waitFor();
+    await page.locator('#shopping-conflict table').waitFor();
+    must(await page.locator('#shopping-conflict tbody tr').filter({has:page.locator('th',{hasText:/^Produkt$/})}).evaluate(row=>/Morgenhof/.test(row.cells[1].textContent)&&/Wiesenland/.test(row.cells[2].textContent)),'Product conflict compares your variant with the current one');
     must(await page.locator('#shopping-conflict').getByRole('link',{name:'Aktuelle Details öffnen',exact:true}).count()===1,'Product-only conflict displays old and current named variants before confirmation');
     await page.getByRole('button',{name:'Aktuellen Stand behalten',exact:true}).click();
     await page.locator('#shopping-conflict').waitFor({state:'hidden'});
