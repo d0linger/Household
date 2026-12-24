@@ -116,7 +116,7 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	}
 	// A poll that failed after it completed work returns that work with a
 	// PartialError: it is stored like a poll that succeeded, and the failure
-	// is recorded as for any failed poll.
+	// is recorded, without the growing delay of a failed poll.
 	var partial *documentinput.PartialError
 	if err != nil && !errors.As(err, &partial) {
 		_, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source)
@@ -250,10 +250,13 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			}
 			tag, finishErr = tx.Exec(ctx, `UPDATE core.jobs SET state='done',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)
 		} else {
-			// The cursor goes past the stored work, and the failure counts
-			// and delays the next poll as any failure does, in one update so
-			// that the source does not pass through ready.
-			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source, cursorBytes); e != nil {
+			// The cursor goes past the stored work and the failure counts, in
+			// one update so that the source does not pass through ready. The
+			// poll made progress, so the next one comes after the usual
+			// minute: the growing delay of a failed poll would let a
+			// repeatable failure of one part, such as one of the newest
+			// Paperless originals, slow down the rest.
+			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+interval '60 seconds' WHERE id=$1`, source, cursorBytes); e != nil {
 				return e
 			}
 			tag, finishErr = tx.Exec(ctx, `UPDATE core.jobs SET state='failed',last_error='document input failed',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)

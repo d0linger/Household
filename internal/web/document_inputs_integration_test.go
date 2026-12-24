@@ -620,6 +620,47 @@ func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 	}
 }
 
+// A poll that failed after it completed work delayed the next poll as a
+// failed poll does, a minute longer for each failure in a row up to an hour,
+// so one of the newest Paperless originals that kept failing slowed down a
+// sweep that went on with every poll. Such a poll still fails its job, and
+// the source shows and counts the failure, but its next poll comes after the
+// usual minute.
+func TestDocumentInputsWorkerPollsAgainSoonAfterAPartialPoll(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	for id := int64(1); id <= 25; id++ {
+		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id))
+	}
+	// The oldest of the ten newest documents, which the newest documents
+	// download first.
+	paperless.setBroken(16, true)
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	for poll, want := range []struct{ page, documents int }{{1, 9}, {2, 18}} {
+		// A new approval version schedules the next poll at once; it keeps
+		// the failures counted so far.
+		approve(int64(poll))
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", poll+1, err)
+		}
+		var due float64
+		var failed int
+		if err := f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM next_poll_at-clock_timestamp())::float8,
+ (SELECT count(*) FROM core.jobs WHERE kind='document_input' AND state='failed' AND last_error='document input failed')
+ FROM documents.integration_sources WHERE adapter='paperless'`).Scan(&due, &failed); err != nil {
+			t.Fatal(err)
+		}
+		source := f.intakeSource(t, "paperless")
+		documents := len(f.intakeTitles(t))
+		if source.Status != "input_failed" || source.Failures != poll+1 || failed != poll+1 || source.Cursor.Page != want.page || documents != want.documents || due <= 0 || due > 60 {
+			t.Fatalf("after poll %d: source=%+v failed jobs=%d documents=%d next poll in %.1f s", poll+1, source, failed, documents, due)
+		}
+	}
+	if got := paperless.requested(16); got != 2 {
+		t.Fatalf("the failing original was requested %d times, want once per poll", got)
+	}
+}
+
 // Every import receipt counted as proof that a Paperless document had been
 // imported. After the operator pointed the source at another Paperless
 // instance, whose ids name other documents, a document whose id had been
