@@ -168,3 +168,12 @@ test('step timers, cooking history and booking views show durations, servings an
  assert.match(cooking,/Zutatenmengen für das Originalrezept mit "\)\+portions\(bundle\.recipe\.base_servings\)/);
  assert.match(expense,/"Datum"\),day\(h\.occurred_on\)\]/);assert.match(expense,/\$\{day\(state\.review\.header\.occurred_on\)\}/);
 });
+test('checkout change review names planned quantities without six-decimal tails',()=>{
+ const lines=fs.readFileSync(path.join(root,'internal/web/static/shopping-checkout.js'),'utf8').split('\n'),line=lines.find(text=>text.trimStart().startsWith('const fields=[[_householdText_shopping_checkout_js("Artikel")'));
+ assert.ok(line,'The change review defines its compared fields');
+ for(const [lang,shown] of [['de-AT','2,5 Stück'],['en-GB','2.5 pieces']]){
+  const context=runtime(lang);vm.runInContext([lines.find(text=>text.startsWith('const _householdText_')),lines.find(text=>text.trimStart().startsWith('const amount=')),"const unit=code=>code==='piece'?_householdText_shopping_checkout_js('Stück'):code,product=()=>'',availability=()=>'',money=()=>'',price=()=>'';",line,'this.fields=fields;'].join('\n'),context);
+  const planned=context.fields.find(([label])=>label===context.HouseholdI18n.t('Geplante Menge'))[1];
+  assert.equal(planned({quantity:'2.500000',unit_code:'piece'}),shown);assert.equal(planned({quantity:null,unit_code:''}),context.HouseholdI18n.t('ohne Menge')+' ');
+ }
+});

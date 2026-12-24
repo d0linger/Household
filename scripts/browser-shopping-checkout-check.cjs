@@ -45,6 +45,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    for(let n=0;n<3;n++){
     const name=await page.locator('#checkout-name').innerText();
     must(await page.locator('#checkout-name').evaluate(el=>el===document.activeElement),'Position '+(n+1)+' receives keyboard focus');
+    must(!(await page.locator('#checkout-plan').innerText()).includes('.000000'),'Position '+(n+1)+' shows planned and pack quantities without six-decimal tails');
     if(name===fixture.bulk.name){
      if(failureTested)must(await page.locator('[name=quantity]').inputValue()==='1.500007','Named conflict review retains the actual purchase quantity');
      await page.locator('[name=decision]').selectOption('store');await page.locator('[name=quantity]').fill('1.500007');await page.locator('[name=unit]').selectOption('kg');await page.locator('[name=price]').fill('6.00');
@@ -67,7 +68,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();await page.locator('#checkout-message').getByText(/Liste, Produkt oder Preis wurde geändert/).waitFor();
   must(await page.locator('[name=receipt_total]').inputValue()==='8.50'&&await page.locator('#checkout-review').isVisible(),'A stale source preserves the complete review and receipt draft');
   await page.locator('#checkout-refresh').click();await page.locator('#checkout-editor:not([hidden])').waitFor();
-  must(await page.locator('#checkout-changes').innerText().then(text=>text.includes(fixture.bulk.name)&&text.includes('Geplante Menge: 2.000000 Stück → 3.000000 Stück')),'Refresh names the changed item and both reviewed quantities');
+  must(await page.locator('#checkout-changes').innerText().then(text=>text.includes(fixture.bulk.name)&&text.includes('Geplante Menge: 2 Stück → 3 Stück')),'Refresh names the changed item and both reviewed quantities');
   await capture('checkout-conflict-mobile-dark');
   await reviewAll();
   must(await page.locator('[name=receipt_id]').inputValue()===fixture.receipt.id,'Refreshing the comparison preserves the selected authorized receipt');
