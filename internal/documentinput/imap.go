@@ -372,17 +372,21 @@ func (c *imapReader) newUIDs(next *Cursor, nextUID uint64, exists int) ([]uint64
 	return nil, nil
 }
 
-// search returns the sorted, distinct UIDs of one bounded UID SEARCH.
+// search returns the sorted, distinct UIDs of one bounded UID SEARCH. A
+// completed search without its untagged result is a protocol failure: read
+// as an empty window, it would move the cursor past messages.
 func (c *imapReader) search(set string) ([]uint64, error) {
 	lines, _, err := c.command("UID SEARCH UID " + set)
 	if err != nil {
 		return nil, err
 	}
 	uids := []uint64{}
+	answered := false
 	for _, line := range lines {
-		if !strings.HasPrefix(line, "* SEARCH") {
+		if line != "* SEARCH" && !strings.HasPrefix(line, "* SEARCH ") {
 			continue
 		}
+		answered = true
 		for _, token := range strings.Fields(strings.TrimPrefix(line, "* SEARCH")) {
 			uid, e := strconv.ParseUint(token, 10, 32)
 			if e != nil || uid == 0 {
@@ -390,6 +394,9 @@ func (c *imapReader) search(set string) ([]uint64, error) {
 			}
 			uids = append(uids, uid)
 		}
+	}
+	if !answered {
+		return nil, errors.New("IMAP search result missing")
 	}
 	slices.Sort(uids)
 	return slices.Compact(uids), nil

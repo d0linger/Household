@@ -78,8 +78,10 @@ type pipeIMAP struct {
 	// fetched replaces the untagged FETCH data of a UID; "" sends none.
 	fetched map[uint32]string
 	// cut names a UID whose FETCH sends half a literal, then hangs up.
-	cut      uint32
-	commands []string
+	cut uint32
+	// silentSearch completes UID SEARCH without the untagged SEARCH line.
+	silentSearch bool
+	commands     []string
 }
 
 func pipeMail(uid uint32) string {
@@ -136,6 +138,9 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 		case strings.HasPrefix(command, "UID SEARCH UID "):
 			if found, ok := s.search(strings.TrimPrefix(command, "UID SEARCH UID ")); ok {
 				reply = "* SEARCH" + found + "\r\n" + tag + " OK searched\r\n"
+				if s.silentSearch {
+					reply = tag + " OK searched\r\n"
+				}
 			}
 		case strings.HasPrefix(command, "UID FETCH ") && strings.HasSuffix(command, " (UID BODY.PEEK[])"):
 			uid, parseErr := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(command, "UID FETCH "), " (UID BODY.PEEK[])"), 10, 32)
@@ -371,6 +376,26 @@ func TestIMAPPollIgnoresUpdatesForOtherMessages(t *testing.T) {
 	}
 	if string(rows[0].Bytes) != "%PDF-1.4\nmessage 5\n" {
 		t.Fatalf("attachment %q", rows[0].Bytes)
+	}
+}
+
+// A tagged OK without the untagged SEARCH result was read as an empty window,
+// so the cursor moved past UIDs that may hold messages. A missing result is a
+// protocol failure; an explicit empty "* SEARCH" still moves past the window.
+func TestIMAPPollFailsWithoutASearchResult(t *testing.T) {
+	t.Parallel()
+	for name, server := range map[string]*pipeIMAP{
+		"window":         {validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, silentSearch: true},
+		"largest in use": {validity: 9, exists: 3, uids: []uint32{5, 6, 7}, silentSearch: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := Cursor{UIDValidity: 9, LastUID: 4}
+			rows, cursor, _, err := server.poll(t, start)
+			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
 	}
 }
 
