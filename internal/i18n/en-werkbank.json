@@ -1,4 +1,6 @@
 {
+  " tatsächliche Portion · Rezeptstand ": " actual serving · recipe version ",
+  " tatsächliche Portion: ": " actual serving: ",
   "%s Angaben fehlen oder passen nicht.": "%s entries are missing or do not fit.",
   "%s Vorschläge vom Beleg, bitte wählen": "%s suggestions from the receipt, please choose",
   "%s Vorschläge übernommen. Nichts ist gespeichert; bitte am Original prüfen.": "%s suggestions used. Nothing is saved; please check them against the original.",

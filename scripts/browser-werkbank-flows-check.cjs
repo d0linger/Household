@@ -517,6 +517,8 @@ async function checkFuelSuggestions(page) {
       const form = page.locator('form[data-action="capture.confirm"]');
       await form.locator('[data-fm-suggest="quantity"]').waitFor();
       const de = locale === 'de';
+      const jobs = await form.locator('select[name=_record] option').allTextContents();
+      must(jobs.some(text => text.includes(de ? 'Zur Prüfung bereit' : 'Ready for review')) && !jobs.some(text => /\d{4}-\d{2}-\d{2}T|\d{2}:\d{2}:\d{2}(\.\d+)?Z/.test(text)), 'Capture jobs are named by their local time and state, not by ISO text (' + label + '): ' + JSON.stringify(jobs));
       must(await form.locator('[data-capture-source]').count() === 1 && await form.locator('a[href="/attachments/' + attachment + '"]').count() === 1, 'The original stays one link in the source column (' + label + ')');
       must((await form.locator('[data-fm-suggest="quantity"]').innerText()).includes(de ? 'Vom Beleg: 38,46' : 'From the receipt: 38.46'), 'A suggestion sits beside its field (' + label + ')');
       must(await form.locator('[name=quantity]').inputValue() === '' && await form.locator('[name=total_minor]').inputValue() === '', 'Nothing is filled before a choice (' + label + ')');

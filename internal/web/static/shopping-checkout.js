@@ -85,7 +85,7 @@ if(typeof document!=='undefined')(() => {
   }
   function renderLine(target,line,sourceItem,stockLinks=true){
     const article=node('article',undefined,'checkout-summary-row');article.append(node('h3',line.name||sourceItem.name));
-    article.append(node('p',_householdText_shopping_checkout_js("Plan: ")+(sourceItem.quantity||_householdText_shopping_checkout_js("ohne Menge"))+' '+unit(sourceItem.unit_code||'')+' · '+money(sourceItem.estimate_minor)));
+    article.append(node('p',_householdText_shopping_checkout_js("Plan: ")+(sourceItem.quantity?amount(sourceItem.quantity):_householdText_shopping_checkout_js("ohne Menge"))+' '+unit(sourceItem.unit_code||'')+' · '+money(sourceItem.estimate_minor)));
     if(line.decision==='skip')article.append(node('p',_householdText_shopping_checkout_js("Nicht gekauft · ausdrücklich ausgelassen.")));
     else{
       article.append(node('p',_householdText_shopping_checkout_js("Ist: ")+amount(line.quantity)+' '+unit(line.unit)+' · '+money(line.actual_minor)));

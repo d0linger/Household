@@ -360,6 +360,8 @@ globalThis.HouseholdEnglish = Object.freeze({
   " Tage nach Öffnung": " days after opening",
   " Tags": " tags",
   " tatsächliche min": " actual min",
+  " tatsächliche Portion · Rezeptstand ": " actual serving · recipe version ",
+  " tatsächliche Portion: ": " actual serving: ",
   " tatsächliche Portionen · Rezeptstand ": " actual servings · recipe version ",
   " tatsächliche Portionen: ": " actual servings: ",
   " Treffer auf dieser Seite. Gewählte Einträge bleiben erhalten.": " matches on this page. Selected entries are preserved.",
