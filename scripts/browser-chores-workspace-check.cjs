@@ -28,6 +28,10 @@ const digest=raw=>crypto.createHash('sha256').update(raw).digest('hex');
   await actualPost('series/preview',()=>page.getByRole('button',{name:'Vollständige Vorschau prüfen'}).click());
   must((await page.locator('.chores-preview').innerText()).includes('Europe/Vienna'),'Actual preview exposes persisted timezone');
   await actualPost('series',()=>page.getByRole('button',{name:'Geprüfte zukünftige Serie speichern'}).click());await page.waitForURL(url=>/\/workspace\/series\/[0-9a-f-]+$/.test(url.pathname));await ready();const templateID=new URL(page.url()).pathname.split('/').at(-1);
+  await pane('today');
+  // A page restored from the back/forward cache reloads instead of reviving cleared workspace state.
+  await page.evaluate(()=>{window.householdRestoreProbe=true;});const restored=page.waitForEvent('load',{timeout:10000}).then(()=>true,()=>false);await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+  must(await restored&&await page.evaluate(()=>window.householdRestoreProbe!==true),'Back/forward cache restore reloads the chores workspace');await ready();
   await pane('today');const task=page.locator('.chores-row').filter({has:page.getByRole('heading',{name:prefix,exact:true})});await task.getByRole('link',{name:'Arbeitsansicht'}).click();await ready();const occurrencePath=new URL(page.url()).pathname;
   must(await page.getByRole('button',{name:'Erledigung bestätigen',exact:true}).isDisabled(),'Mandatory step prevents completion');
   const occurrenceID=occurrencePath.split('/').at(-1),mandatory=page.getByLabel('Browser Pflichtschritt · Pflicht',{exact:true});await mandatory.focus();must(await mandatory.evaluate(element=>element===document.activeElement),'Mandatory checkbox receives visible keyboard focus');await actualPost('occurrences/'+occurrenceID,()=>mandatory.press('Space'));await ready();must(await page.getByLabel('Browser Pflichtschritt · Pflicht',{exact:true}).isChecked(),'Space key persists the mandatory checklist step');

@@ -36,6 +36,10 @@ const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
     must(response.status()===200,'Actual '+action+' accepted');await ready();return JSON.parse(body.toString('utf8'));
    }catch(error){throw captureError||error;}finally{await page.unroute(endpoint,capture);}
   }
+  await pane('settings');
+  // A page restored from the back/forward cache reloads instead of reviving cleared workspace state.
+  await page.evaluate(()=>{window.householdRestoreProbe=true;});const restored=page.waitForEvent('load',{timeout:10000}).then(()=>true,()=>false);await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+  must(await restored&&await page.evaluate(()=>window.householdRestoreProbe!==true),'Back/forward cache restore reloads the energy workspace');await ready();
   await pane('settings');await page.getByRole('button',{name:'Zähler anlegen',exact:true}).click();await page.locator('[name=name]').fill(prefix);await page.locator('[name=location_note]').fill('Actual isolated browser fixture');const meter=await post('meter.save',()=>page.getByRole('button',{name:'Zähler speichern',exact:true}).click());
   register=await page.evaluate(async meter=>{const overview=await fetch('/api/v1/meters/overview',{cache:'no-store'}).then(r=>r.json());return overview.registers.find(r=>r.meter_id===meter).id;},meter.id);must(!!register,'Actual default register identity loaded');
   await pane('settings');await page.getByRole('button',{name:'Gerät zuordnen',exact:true}).click();await page.locator('[name=serial_number]').fill(prefix+' physical');await page.locator('[name=installed_at]').fill('2026-10-01T12:00');await page.locator('[name=initial_value]').fill('100');await post('device.save',()=>page.getByRole('button',{name:'Gerät speichern',exact:true}).click());

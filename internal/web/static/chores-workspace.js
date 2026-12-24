@@ -387,7 +387,7 @@ function choresWorkspaceHref(pane,area=''){
   const panel=node('section');panel.append(node('h2',_householdText_chores_workspace_js("Kalender")),node('p',_householdText_chores_workspace_js("Exportiert werden Titel und Termine. Anleitung, Material und Namen anderer Personen bleiben außerhalb der Kalenderdatei. Der geheime Feed-Link wird nur einmal angezeigt.")));
   const downloads=node('div',undefined,'actions');downloads.append(link(_householdText_chores_workspace_js("Meinen Kalender herunterladen"),api+'/calendar.ics?scope=mine&days_back=7&days_ahead=90'),link(_householdText_chores_workspace_js("Haushaltskalender herunterladen"),api+'/calendar.ics?scope=household&days_back=7&days_ahead=90'));panel.append(downloads);
   const form=node('form');select(form,_householdText_chores_workspace_js("Freigegebener Umfang"),'scope',[['mine',_householdText_chores_workspace_js("Nur mir zugewiesene und von mir übernommene Termine")],['household',_householdText_chores_workspace_js("Haushalt")]], 'mine');field(form,_householdText_chores_workspace_js("Vergangene Tage"),'days_back',7,'number',{required:true,min:0,max:31});field(form,_householdText_chores_workspace_js("Künftige Tage"),'days_ahead',90,'number',{required:true,min:1,max:90});
-  const confirm=check(form,_householdText_chores_workspace_js("Ich behandle diesen Link wie einen privaten Zugangsschlüssel"),'confirmed');confirm.required=true;submit(form,_householdText_chores_workspace_js("Kalenderfreigabe erzeugen"));panel.append(form);const secret=node('div'),list=node('div');panel.append(secret,list);content.append(panel);
+  const confirm=check(form,_householdText_chores_workspace_js("Ich behandle diesen Link wie einen privaten Zugangsschlüssel"),'confirmed');confirm.required=true;submit(form,_householdText_chores_workspace_js("Kalenderfreigabe erzeugen"));panel.append(form);const secret=node('div'),list=node('div');panel.append(secret,list);content.append(panel);window.addEventListener('pagehide',()=>secret.replaceChildren());
   async function load(){const data=await request(api+'/calendar-feeds');list.replaceChildren();for(const feed of data.items){const r=row(feed.scope==='mine'?_householdText_chores_workspace_js("Mein Kalender"):_householdText_chores_workspace_js("Haushaltskalender"),feed.active?_householdText_chores_workspace_js("Gültig bis ")+format(feed.expires_at):_householdText_chores_workspace_js("Abgelaufen oder widerrufen"));
     if(feed.active)r.actions.append(button(_householdText_chores_workspace_js("Freigabe widerrufen"),()=>mutate('/calendar-feeds/'+feed.id+'/revoke',{...base(feed.version),action:'revoke',scope:feed.scope,days_back:feed.days_back,days_ahead:feed.days_ahead},async()=>{secret.replaceChildren();await load();})));list.append(r.element);}
    if(data.more)list.append(node('p',_householdText_chores_workspace_js("Es werden die 100 neuesten Freigaben angezeigt. Alle aktiven Freigaben stehen zuerst.")));
@@ -398,5 +398,7 @@ function choresWorkspaceHref(pane,area=''){
    await load();}));await load();
  }
 
+ // A page restored from the back/forward cache reloads, so its state and access checks come from the server again.
+ window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
  run(start);
 })();

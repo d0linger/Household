@@ -66,5 +66,7 @@ function metersWorkspaceHref(pane,register=''){
  $('current').addEventListener('click',()=>run(async()=>{const view=await request(api+'overview');$('conflict').replaceChildren(facts([[_householdText_meters_workspace_js("Aktuelle Generation"),view.generation],[_householdText_meters_workspace_js("Register"),view.registers.map(r=>r.name+_householdText_meters_workspace_js(" · Version ")+r.version).join(', ')]]));}));
  root.addEventListener('input',event=>{if(event.target.closest('#energy-editor form'))S.dirty=true;});window.addEventListener('beforeunload',event=>{if(S.pending||S.dirty){event.preventDefault();event.returnValue='';}});
  window.addEventListener('pagehide',()=>{S.pending=null;S.savedReading=null;S.captureFile=null;S.dirty=false;});
+ // A page restored from the back/forward cache reloads, so its state and access checks come from the server again.
+ window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
  document.addEventListener('DOMContentLoaded',()=>run(load),{once:true});
 })();
