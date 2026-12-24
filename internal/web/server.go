@@ -524,7 +524,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		ctx = audit.WithRequest(ctx, requestID)
 		r = r.WithContext(ctx)
 		// The authenticated archive upload streams under its own limit.
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/core/backup/upload" {
+		if !archiveUpload(r) {
 			r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
 		}
 		defer func() {
@@ -738,9 +738,34 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 		if s.enforceSecurityPolicy(w, r, id) {
 			return
 		}
+		// net/http removes the temporary files of the request it served, not
+		// those of a copy like this one: remove the files of a multipart body
+		// parsed here or by the handler before the parse slot is free again.
+		slot := false
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+			if slot {
+				releaseUploadSlot()
+			}
+		}()
 		if r.Method != "GET" && r.Method != "HEAD" {
 			token := r.Header.Get("X-CSRF-Token")
-			if token == "" && !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+			// The archive upload sends its token as a header and streams its
+			// body, which is never parsed as a form.
+			if token == "" && !strings.Contains(r.Header.Get("Content-Type"), "application/json") && !archiveUpload(r) {
+				// A native form sends its token inside the multipart body. The
+				// parsed body stays in memory or temporary files until the
+				// handler returns, so it waits for a parse slot first, and an
+				// upload handler does not take a second one.
+				if multipartForm(r) {
+					if !waitUploadSlot(r.Context()) {
+						return
+					}
+					slot = true
+					r = r.WithContext(context.WithValue(r.Context(), uploadSlotKey{}, true))
+				}
 				if err = r.ParseMultipartForm(2 << 20); err != nil && r.MultipartForm == nil {
 					if err = r.ParseForm(); err != nil {
 						s.fail(w, r, store.Invalid{Message: "ungültiges Formular"})

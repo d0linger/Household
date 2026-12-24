@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -72,10 +73,42 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 	return clean.Bytes(), kind, nil
 }
 
-// uploadParses bounds the uploads whose multipart bodies are parsed at the
-// same time: a parsed body stays in memory, up to the 12 MiB request limit,
-// until its handler returns.
+// uploadParses bounds the multipart bodies parsed at the same time: a parsed
+// body stays in memory, up to the 12 MiB request limit, or in temporary files
+// until its handler returns. require takes the slot for a native form, whose
+// CSRF token is inside the body; upload takes it for a request that sends the
+// token as a header.
 var uploadParses = make(chan struct{}, 4)
+
+// uploadSlotKey marks a request whose multipart body require parsed under a
+// parse slot it holds until the handler returns.
+type uploadSlotKey struct{}
+
+// waitUploadSlot takes a parse slot. It reports false, without a slot, when
+// the request ended first.
+func waitUploadSlot(ctx context.Context) bool {
+	select {
+	case uploadParses <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func releaseUploadSlot() { <-uploadParses }
+
+// multipartForm reports whether ParseMultipartForm reads r's body as a
+// multipart form.
+func multipartForm(r *http.Request) bool {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && media == "multipart/form-data"
+}
+
+// archiveUpload reports whether r is the backup archive upload, which streams
+// its body under its own limit.
+func archiveUpload(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/v1/core/backup/upload"
+}
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.Store.Gate.RLock()
@@ -94,12 +127,13 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	// The first form access parses the whole body.
-	select {
-	case uploadParses <- struct{}{}:
-		defer func() { <-uploadParses }()
-	case <-r.Context().Done():
-		return
+	// The first form access parses the whole body, unless require already
+	// parsed a native form under the slot it holds for this request.
+	if held, _ := r.Context().Value(uploadSlotKey{}).(bool); !held {
+		if !waitUploadSlot(r.Context()) {
+			return
+		}
+		defer releaseUploadSlot()
 	}
 	generation, _ := strconv.ParseInt(r.FormValue("generation"), 10, 64)
 	energyPhoto := r.Pattern == "POST /api/v1/meters/readings/{id}/photo"

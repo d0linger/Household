@@ -11,9 +11,13 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,5 +305,131 @@ func TestUploadWaitsForAParseSlot(t *testing.T) {
 	}
 	if len(uploadParses) != held {
 		t.Fatalf("the upload kept its parse slot: %d slots taken, want %d", len(uploadParses), held)
+	}
+}
+
+// firstRead closes read when the server first reads the wrapped body.
+type firstRead struct {
+	io.Reader
+	once sync.Once
+	read chan struct{}
+}
+
+func (b *firstRead) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.read) })
+	return b.Reader.Read(p)
+}
+
+// nativeUpload builds the request a native document form sends: the CSRF
+// token is a form field and no X-CSRF-Token header is set. The test passes it
+// to the server's handler, so only the server reads the body wrap returns.
+func nativeUpload(t *testing.T, f *integrationFixture, generation int64, document, name string, data []byte, wrap func(io.Reader) io.Reader) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for key, text := range map[string]string{"csrf": f.app.Auth.CSRF(f.token, "session"), "generation": strconv.FormatInt(generation, 10), "capture": "false", "document_version": "1", "current": "true"} {
+		if err := form.WriteField(key, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := form.CreateFormFile("file", name)
+	if err == nil {
+		_, err = part.Write(data)
+	}
+	if err == nil {
+		err = form.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/api/v1/documents/"+document+"/original", wrap(&body))
+	request.Host = server.Host
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: f.token})
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("Idempotency-Key", value.UUID())
+	return request
+}
+
+// A native form sends its CSRF token inside the multipart body, and require
+// parsed that body for the token before the upload waited for a parse slot, so
+// native uploads escaped the four-slot bound (PR #51). The body now stays
+// unread until a slot is free, and the upload does not wait for a second one.
+func TestNativeUploadWaitsForAParseSlotBeforeItsBodyIsRead(t *testing.T) {
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Native parse slot"})
+	held := 0
+	defer func() {
+		for ; held > 0; held-- {
+			<-uploadParses
+		}
+	}()
+	for ; held < cap(uploadParses); held++ {
+		uploadParses <- struct{}{}
+	}
+	read := make(chan struct{})
+	request := nativeUpload(t, f, generation, store.String(document["id"]), "native-slot.png", financeReceiptTestImage(t), func(body io.Reader) io.Reader {
+		return &firstRead{Reader: body, read: read}
+	})
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.server.Config.Handler.ServeHTTP(response, request)
+	}()
+	select {
+	case <-read:
+		t.Fatal("the CSRF check read the body before a parse slot was free")
+	case <-done:
+		t.Fatal("the upload did not wait for a parse slot", response.Code, response.Body.String())
+	case <-time.After(time.Second):
+	}
+	<-uploadParses
+	held--
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the upload did not finish after a slot freed: it waits for a second slot")
+	}
+	if response.Code != http.StatusCreated {
+		t.Fatal("native upload after a slot freed", response.Code, response.Body.String())
+	}
+	if len(uploadParses) != held {
+		t.Fatalf("the upload kept its parse slot: %d slots taken, want %d", len(uploadParses), held)
+	}
+}
+
+// net/http removes the temporary files of the request it served, but require
+// parses a native form on a copy of that request, so a file part beyond the
+// 2 MiB the CSRF parse keeps in memory stayed in the temporary directory after
+// every such upload (PR #51).
+func TestNativeUploadRemovesItsTemporaryFiles(t *testing.T) {
+	temp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Spilled native upload"})
+	original := append([]byte("%PDF-1.4\n"), bytes.Repeat([]byte("0"), 3<<20)...)
+	request := nativeUpload(t, f, generation, store.String(document["id"]), "spilled.pdf", original, func(body io.Reader) io.Reader { return body })
+	response := httptest.NewRecorder()
+	f.server.Config.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatal("native upload", response.Code, response.Body.String())
+	}
+	entries, err := os.ReadDir(temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "multipart-") {
+			t.Fatal("a temporary multipart file stayed after the upload:", entry.Name())
+		}
 	}
 }
