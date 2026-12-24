@@ -59,4 +59,18 @@ func TestEnergyLegacyReadingFollowsTheRegisterLocalDevicePeriod(t *testing.T) {
 	if err = f.owner.QueryRow(f.ctx, `SELECT count(*) FROM meters.readings WHERE household_id=$1 AND device_id=$2`, f.identity.HouseholdID, device["id"]).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("stored readings %d: %v", count, err)
 	}
+	// The period ends inclusively at local midnight after the removal day. A
+	// reading at that instant has the next local date, and the device edit
+	// check compared local dates, so it refused every later edit of the
+	// device, even a new serial number.
+	if err = reading("2026-03-11T00:00:00+01:00", "125"); err != nil {
+		t.Fatalf("reading at the end of the local device period: %v", err)
+	}
+	devices, _ := m.Entity("devices")
+	if _, err = f.store.Write(f.ctx, f.identity, m, devices, String(device["id"]), value.UUID(), value.UUID(), Mutation{
+		Data:    energyRaw(Record{"meter_id": meter["id"], "serial_number": "SYNTHETIC legacy device renamed", "installed_on": "2026-03-01", "removed_on": "2026-03-10", "initial_reading": "100"}),
+		Version: Int(device["version"]), Generation: f.store.States()["meters"].Generation,
+	}); err != nil {
+		t.Fatalf("renaming a device with a reading at the end of its period: %v", err)
+	}
 }

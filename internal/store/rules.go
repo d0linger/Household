@@ -342,9 +342,14 @@ func (s *Store) validateDomain(ctx context.Context, tx pgx.Tx, id auth.Identity,
 			}
 		}
 		if rid != "" {
+			// The device period is built as the reading trigger builds it: from
+			// local midnight of the installation day to local midnight after
+			// the removal day, inclusive, in each register's zone. A reading at
+			// that end instant belongs to the period.
 			var violates bool
 			err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM meters.readings x JOIN meters.registers r ON r.household_id=x.household_id AND r.id=x.register_id
- WHERE x.household_id=$1 AND x.device_id=$2 AND ((x.measured_at AT TIME ZONE r.timezone)::date<$3::date OR (x.measured_at AT TIME ZONE r.timezone)::date>nullif($4,'')::date
+ WHERE x.household_id=$1 AND x.device_id=$2 AND (x.measured_at<(($3::date)::timestamp AT TIME ZONE r.timezone)
+ OR x.measured_at>(((nullif($4,'')::date)+1)::timestamp AT TIME ZONE r.timezone)
  OR (nullif($5,'')::numeric IS NULL AND x.value<$6::numeric) OR x.value>=nullif($5,'')::numeric))`, id.HouseholdID, rid, String(data["installed_on"]), String(data["removed_on"]), String(data["rollover_value"]), String(data["initial_reading"])).Scan(&violates)
 			if err != nil {
 				return err
