@@ -253,10 +253,13 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   // before drafts were named; those stay queued for review, as does an entry
   // that a review is sending.
   const queuedMutations = new Map();
+  // Each pending send of an entry holds its own mark; an older entry may hold
+  // a single one.
+  const sendingMarks = entry => Array.isArray(entry.sending) ? entry.sending : entry.sending ? [String(entry.sending)] : [];
   const mutationFingerprint = (url, method, body) => JSON.stringify([url, method, body]);
   const formShape = body => JSON.stringify([body?.version, body?.generation, Object.keys(body?.data || {}).sort()]);
   const draftOf = form => form.dataset.offlineDraft ||= crypto.randomUUID();
-  const supersedes = (entry, url, method, body, draft) => Boolean(draft) && entry.draft === draft && !entry.sending && method === 'PATCH' && entry.method === 'PATCH' && entry.format === 1 && entry.user === user && entry.household === household && entry.url === url && formShape(entry.body) === formShape(body);
+  const supersedes = (entry, url, method, body, draft) => Boolean(draft) && entry.draft === draft && !sendingMarks(entry).length && method === 'PATCH' && entry.method === 'PATCH' && entry.format === 1 && entry.user === user && entry.household === household && entry.url === url && formShape(entry.body) === formShape(body);
   function mutationKey(form, url, method, body) {
     const input = form.elements.idempotency_key, fingerprint = mutationFingerprint(url, method, body);
     let key = input?.value || '';
@@ -295,23 +298,38 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     toast(outcome === 'duplicate' ? (_householdText_app_js('Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')) : (_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
     return outcome;
   }
-  // A review sends an entry only while it is still queued unchanged, and marks
-  // it as sending so that a later offline save cannot replace it meanwhile.
+  // A review sends an entry only while it is still queued unchanged. Each send
+  // adds its own mark and returns it, so no later offline save replaces the
+  // entry while any send of it is pending, also one from another tab. A send
+  // that ends removes only its own mark; an interrupted one leaves it, and the
+  // entry stays reviewable, sendable and discardable.
   async function claimQueued(entry) {
-    const fingerprint = mutationFingerprint(entry.url, entry.method, entry.body), db = await dbPromise;
+    const fingerprint = mutationFingerprint(entry.url, entry.method, entry.body), db = await dbPromise, mark = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue'), current = store.get(entry.key);
-      let claimed = false;
+      let claimed = '';
       current.onsuccess = () => {
         const queued = current.result;
         if (!queued || queued.user !== user || queued.household !== household || mutationFingerprint(queued.url, queued.method, queued.body) !== fingerprint) return;
-        store.put({...queued, sending: new Date().toISOString()}); claimed = true;
+        store.put({...queued, sending: [...sendingMarks(queued), mark]}); claimed = mark;
       };
       tx.oncomplete = () => resolve(claimed); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
     });
   }
-  async function releaseQueued(key) {
-    await queueOp('readwrite', store => {const current = store.get(key); current.onsuccess = () => {if (!current.result) return; const queued = {...current.result}; delete queued.sending; store.put(queued);};});
+  // Removes the mark of one ended send and reports whether the entry is still queued.
+  async function releaseQueued(key, mark) {
+    const db = await dbPromise;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue'), current = store.get(key);
+      let queued = false;
+      current.onsuccess = () => {
+        if (!current.result) return;
+        const entry = {...current.result}, marks = sendingMarks(entry).filter(other => other !== mark);
+        if (marks.length) entry.sending = marks; else delete entry.sending;
+        store.put(entry); queued = true;
+      };
+      tx.oncomplete = () => resolve(queued); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
+    });
   }
   const savedKey = 'household-saved';
   const rememberSaved = () => {try {sessionStorage.setItem(savedKey, JSON.stringify({user, path: location.pathname, until: Date.now() + 10000}));} catch {}};
@@ -494,7 +512,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           valid=false;problem=(_householdText_app_js('Älterer lokaler Finanzentwurf: automatische Übertragung wird nicht mehr unterstützt. Werte prüfen und im gemeinsamen Editor ausdrücklich erfassen oder diesen Entwurf verwerfen.'));
           const recovery=financialRecovery(entry.url),open=document.createElement('a');open.className='button';open.href=recovery.url;open.target='_blank';open.rel='noopener';open.textContent=recovery.label;actions.append(open);
         }
-        if(valid){const send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;let claimed=false;try{claimed=await claimQueued(entry);if(!claimed){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));article.remove();toast((_householdText_app_js('Änderung übernommen.')));}catch(error){if(claimed)await releaseQueued(entry.key).catch(()=>{});toast(error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));send.disabled=false;}});actions.append(send);}
+        if(valid){const send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;let mark='';try{mark=await claimQueued(entry);if(!mark){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}discard.disabled=true;await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));article.remove();toast((_householdText_app_js('Änderung übernommen.')));}catch(error){let kept=true;if(mark){discard.disabled=false;kept=await releaseQueued(entry.key,mark).catch(()=>true);}if(kept){toast(error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));send.disabled=false;}else{article.remove();toast(error.message+(_householdText_app_js(' · Der Eintrag wartet nicht mehr: Er wurde inzwischen übertragen oder verworfen.')));}}});actions.append(send);}
         else{const p=document.createElement('p');p.textContent=problem;article.append(p);}
         article.append(actions);box.append(article);
       }

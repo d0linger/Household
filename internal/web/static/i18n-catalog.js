@@ -38,6 +38,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   " · Datenbanklizenz: ": " · Database licence: ",
   " · Datum liegt vor heute": " · Date is before today",
   " · deaktiviert": " · Disabled",
+  " · Der Eintrag wartet nicht mehr: Er wurde inzwischen übertragen oder verworfen.": " · The entry is no longer pending: it has since been sent or discarded.",
   " · Dichte ": " · density ",
   " · Differenz ": " · Difference ",
   " · eingerichtet ": " · Configured ",
