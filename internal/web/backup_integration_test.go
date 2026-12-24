@@ -701,3 +701,34 @@ func TestBackupNoticesIgnoreImportedVerification(t *testing.T) {
 		t.Error("a trial restore of the current repository did not refresh the probe")
 	}
 }
+
+// An offsite copy that is overdue by its own schedule reaches administrators
+// in the app, as an overdue local backup does.
+func TestBackupNoticesOffsiteOverdue(t *testing.T) {
+	f := newIntegrationFixture(t)
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_settings(household_id,offsite_enabled,offsite_interval_hours,offsite_label) VALUES($1,true,24,'/mnt/offsite')
+ ON CONFLICT(household_id) DO UPDATE SET offsite_enabled=true,offsite_interval_hours=24,offsite_label='/mnt/offsite'`, f.identity.HouseholdID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at)
+ VALUES('complete','0.1.0','/mnt/offsite','offsite',$1,'{}',now()-interval '4 days',now()-interval '4 days')`, backupFixtureSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	background := &worker.Worker{Pool: f.pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Cfg: f.app.Cfg}
+	for range 2 {
+		if err := background.BackupNotices(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notices int
+	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notifications WHERE user_id=$1 AND kind='backup_offsite_overdue'", f.identity.UserID).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 {
+		t.Fatalf("overdue offsite notices = %d, want 1", notices)
+	}
+	response, body, err := f.request("GET", "/notifications", f.token, "", "", nil, map[string]string{"Accept": "text/html"})
+	if err != nil || response.StatusCode != 200 || !strings.Contains(string(body), "Die externe Sicherungskopie ist überfällig.") {
+		t.Fatalf("notices page: %v %v", response, err)
+	}
+}

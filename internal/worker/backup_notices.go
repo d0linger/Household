@@ -13,9 +13,9 @@ type backupNotice struct {
 	kind, title, key string
 }
 
-// BackupNotices tells administrators in the app when a backup failed or is
-// overdue, the offsite copy failed, the restore probe is stale, the backup
-// service stopped reporting, or a live restore finished. Each incident has its
+// BackupNotices tells administrators in the app when a backup or the offsite
+// copy failed or is overdue, the restore probe is stale, the backup service
+// stopped reporting, or a live restore finished. Each incident has its
 // own dedupe key, so dismissing an old warning never hides a new one.
 func (w *Worker) BackupNotices(ctx context.Context) error {
 	var zone string
@@ -67,8 +67,12 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if offsite.failed {
+		// The same rule as the backup page: the offsite schedule with its grace.
+		switch health := backupplan.Evaluate(now, location, settings.LocalTime, settings.OffsiteIntervalHours, true, offsite.since, offsite.success, offsite.failed); health.State {
+		case backupplan.StateFailed:
 			notices = append(notices, backupNotice{"backup_offsite_failed", "Die externe Sicherungskopie ist fehlgeschlagen.", fmt.Sprintf("backup/offsite-failed/%d", unix(offsite.ended))})
+		case backupplan.StateOverdue:
+			notices = append(notices, backupNotice{"backup_offsite_overdue", "Die externe Sicherungskopie ist überfällig.", fmt.Sprintf("backup/offsite-overdue/%d", unix(offsite.success))})
 		}
 	}
 	// A new installation gets a day before missing service or probe reports count.

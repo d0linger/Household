@@ -149,6 +149,7 @@
   "Die letzte Sicherung ist fehlgeschlagen.": "The last backup failed.",
   "Die Sicherung ist überfällig.": "The backup is overdue.",
   "Die externe Sicherungskopie ist fehlgeschlagen.": "The offsite backup copy failed.",
+  "Die externe Sicherungskopie ist überfällig.": "The offsite backup copy is overdue.",
   "Der Sicherungsdienst meldet sich nicht.": "The backup service is not reporting.",
   "Keine Sicherung wurde kürzlich durch eine Probewiederherstellung geprüft.": "No backup has recently been checked with a restore test.",
   "Household wurde aus einer Sicherung wiederhergestellt.": "Household was restored from a backup.",
