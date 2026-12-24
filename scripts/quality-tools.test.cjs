@@ -102,7 +102,8 @@ const COMPOSE_BACKUP_ENVIRONMENT = [
   'HOUSEHOLD_ENCRYPTION_KEY', 'HOUSEHOLD_ENCRYPTION_KEY_FILE', 'HOUSEHOLD_ENCRYPTION_KEYRING', 'HOUSEHOLD_ENCRYPTION_KEYRING_FILE',
   'POSTGRES_PASSWORD', 'HOUSEHOLD_APP_PASSWORD', 'HOUSEHOLD_APP_PASSWORD_FILE', 'HOUSEHOLD_ADMIN_PASSWORD', 'HOUSEHOLD_ADMIN_PASSWORD_FILE',
   'HOUSEHOLD_RESTORE_DATABASE_URL', 'HOUSEHOLD_RESTORE_DATABASE_URL_FILE', 'HOUSEHOLD_RESTORE_DATABASE_HOST',
-  'RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE', 'RESTIC_CACHE_DIR', 'HOUSEHOLD_BACKUP_FORMAT', 'HOUSEHOLD_BACKUP_WORK', 'HOUSEHOLD_BACKUP_EXCHANGE',
+  'HOUSEHOLD_UPLOAD_DIR', 'HOUSEHOLD_SECRETS_DIR',
+  'RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE', 'RESTIC_CACHE_DIR', 'HOUSEHOLD_BACKUP_FORMAT', 'HOUSEHOLD_BACKUP_WORK', 'HOUSEHOLD_BACKUP_EXCHANGE',
   'HOUSEHOLD_S3_ENDPOINT', 'HOUSEHOLD_S3_BUCKET', 'HOUSEHOLD_S3_PREFIX', 'HOUSEHOLD_S3_REGION', 'HOUSEHOLD_S3_USE_SSL',
   'HOUSEHOLD_S3_ACCESS_KEY', 'HOUSEHOLD_S3_ACCESS_KEY_FILE', 'HOUSEHOLD_S3_SECRET_KEY', 'HOUSEHOLD_S3_SECRET_KEY_FILE',
   'HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY', 'HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY_FILE', 'HOUSEHOLD_BACKUP_OFFSITE_PASSWORD', 'HOUSEHOLD_BACKUP_OFFSITE_PASSWORD_FILE',
@@ -125,8 +126,22 @@ test('the Compose backup service receives only the settings it reads, unchanged 
   assert.equal(environment.HOUSEHOLD_DATABASE_USER, 'household_owner');
   assert.match(environment.HOUSEHOLD_DATABASE_PASSWORD, ownerPassword);
   assert.match(environment.HOUSEHOLD_OWNER_PASSWORD, ownerPassword);
+  // An unresolved bare key removes an image default and an empty value blanks it,
+  // so the paths the image sets fall back to its own values. app and backup read
+  // the same uploads, repository and secrets paths, also when a shell variable
+  // overrides .env.
+  const imageDefaults = new Map([...(await fs.readFile(path.join(__dirname, '..', 'Dockerfile'), 'utf8')).matchAll(/^ENV (.+)$/gm)]
+    .flatMap(match => match[1].trim().split(/\s+/).map(pair => pair.split('='))));
+  const imagePaths = ['HOUSEHOLD_SECRETS_DIR', 'HOUSEHOLD_UPLOAD_DIR', 'RESTIC_REPOSITORY'];
+  for (const name of imagePaths) {
+    const fallback = imageDefaults.get(name);
+    assert.ok(fallback, 'Dockerfile ENV parsed: ' + name);
+    for (const [service, settings] of [['app', app.environment], ['backup', environment]]) {
+      assert.equal(settings?.[name], '${' + name + ':-' + fallback + '}', service + ' ' + name + ' must keep the image default');
+    }
+  }
   for (const [name, value] of Object.entries(environment)) {
-    if (['HOUSEHOLD_DATABASE_USER', 'HOUSEHOLD_DATABASE_PASSWORD', 'HOUSEHOLD_OWNER_PASSWORD'].includes(name)) continue;
+    if (['HOUSEHOLD_DATABASE_USER', 'HOUSEHOLD_DATABASE_PASSWORD', 'HOUSEHOLD_OWNER_PASSWORD', ...imagePaths].includes(name)) continue;
     // A bare key passes the .env value or nothing; "${NAME:-}" would pass an empty
     // value that hides image defaults and file secrets.
     assert.equal(value, null, name + ' must pass through from .env');
@@ -145,12 +160,8 @@ test('the Compose backup service receives only the settings it reads, unchanged 
   }
   // Account recovery runs in the backup service.
   for (const name of ['HOUSEHOLD_ADMIN_PASSWORD', 'HOUSEHOLD_ADMIN_PASSWORD_FILE']) assert.ok(Object.hasOwn(environment, name), name);
-  // An unresolved bare key removes an image default and an empty value blanks it, so
-  // the image ENV names stay unlisted. No host process setting leaks in either.
-  const imageDefaults = [...(await fs.readFile(path.join(__dirname, '..', 'Dockerfile'), 'utf8')).matchAll(/^ENV (.+)$/gm)]
-    .flatMap(match => match[1].trim().split(/\s+/).map(pair => pair.split('=')[0]));
-  for (const name of ['HOUSEHOLD_SECRETS_DIR', 'HOUSEHOLD_UPLOAD_DIR', 'RESTIC_REPOSITORY']) assert.ok(imageDefaults.includes(name), 'Dockerfile ENV parsed: ' + name);
-  for (const name of [...HOST_ONLY, ...imageDefaults, 'RESTIC_PASSWORD_COMMAND']) {
+  // No host process setting leaks in, and restic never runs its own password command.
+  for (const name of [...HOST_ONLY, 'RESTIC_PASSWORD_COMMAND']) {
     assert.ok(!Object.hasOwn(environment, name), name + ' must not be listed');
   }
 });

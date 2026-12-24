@@ -32,6 +32,11 @@ services:
     <<: *household
     command: start
     env_file: .env
+    # Dieselben Pfade wie beim Sicherungsdienst; ohne Eintrag in .env gelten die Vorgaben des Images.
+    environment:
+      HOUSEHOLD_UPLOAD_DIR: ${HOUSEHOLD_UPLOAD_DIR:-/data/uploads}
+      HOUSEHOLD_SECRETS_DIR: ${HOUSEHOLD_SECRETS_DIR:-/run/secrets}
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-/data/backups}
     volumes:
       - uploads:/data/uploads
       - backups:/data/backups:ro
@@ -72,7 +77,11 @@ services:
       HOUSEHOLD_RESTORE_DATABASE_URL:
       HOUSEHOLD_RESTORE_DATABASE_URL_FILE:
       HOUSEHOLD_RESTORE_DATABASE_HOST:
+      # Pfade wie bei app: Vorgaben des Images, wenn .env sie nicht setzt
+      HOUSEHOLD_UPLOAD_DIR: ${HOUSEHOLD_UPLOAD_DIR:-/data/uploads}
+      HOUSEHOLD_SECRETS_DIR: ${HOUSEHOLD_SECRETS_DIR:-/run/secrets}
       # Lokale Sicherung
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-/data/backups}
       RESTIC_PASSWORD:
       RESTIC_PASSWORD_FILE:
       RESTIC_CACHE_DIR:
