@@ -163,6 +163,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	ocrCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ocrCtx, "/usr/bin/tesseract", "stdin", "stdout", "-l", "deu+eng", "--psm", "6")
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = file
 	var output cappedOutput
 	cmd.Stdout = &output
