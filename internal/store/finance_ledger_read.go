@@ -284,21 +284,12 @@ func financeEntryWhere(scope financialScope, q FinanceQuery) (string, []any, err
 		where += fmt.Sprintf(" AND (e.paid_by_membership_id=$%d OR EXISTS(SELECT 1 FROM expenses.entry_person_shares p JOIN expenses.entry_split_sets s ON s.household_id=p.household_id AND s.id=p.split_set_id AND s.active WHERE p.household_id=e.household_id AND p.entry_id=e.id AND p.membership_id=$%d))", n, n)
 	}
 	if q.State == "refunded" || q.State == "reversed" || q.State == "corrected" {
-		relatedPredicate, relatedArgs, relatedErr := financeResourcePredicate(scope, "entries", "view", "related", len(args)+1)
-		if relatedErr != nil {
-			return "", nil, relatedErr
+		state, stateArgs, stateErr := financeEntryStatePredicate(scope, "e", q.State, len(args)+1)
+		if stateErr != nil {
+			return "", nil, stateErr
 		}
-		args = append(args, relatedArgs...)
-		if q.State == "reversed" {
-			where += " AND EXISTS(SELECT 1 FROM expenses.entries related WHERE related.household_id=e.household_id AND related.reverses_entry_id=e.id AND related.state='posted' AND " + relatedPredicate + ")"
-		} else {
-			relation := "refund_of"
-			if q.State == "corrected" {
-				relation = "correction_of"
-			}
-			args = append(args, relation)
-			where += fmt.Sprintf(" AND EXISTS(SELECT 1 FROM expenses.entry_relations r JOIN expenses.entries related ON related.household_id=r.household_id AND related.id=r.entry_id WHERE r.household_id=e.household_id AND r.original_entry_id=e.id AND r.relation=$%d AND related.state='posted' AND ", len(args)) + relatedPredicate + ")"
-		}
+		args = append(args, stateArgs...)
+		where += " AND " + state
 	}
 	return where, args, nil
 }

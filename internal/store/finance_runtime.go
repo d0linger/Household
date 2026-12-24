@@ -391,6 +391,22 @@ func financeReadOperation(ctx context.Context, tx pgx.Tx, id auth.Identity, scop
 			"action": operation, "resource_id": resource, "saved_version": savedVersion, "accepted_at": accepted,
 			"replayed": false, "metadata_only": true, "current_exists": true, "current_version": metadata["policy_version"], "current_state": ""}, hash, nil
 	}
+	if operation == "filters.delete" {
+		// Saved views are the only finance resource a command removes. The
+		// lookup above is bound to the caller, so a missing own view is the
+		// accepted delete itself: return the receipt the apply returned
+		// instead of letting the access check fail and abort the transaction.
+		var current bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM expenses.saved_filters WHERE household_id=$1 AND id=$2 AND owner_user_id=$3)`,
+			id.HouseholdID, resource, id.UserID).Scan(&current); err != nil {
+			return nil, nil, err
+		}
+		if !current {
+			return Record{"id": opID, "request_key": key, "generation": generation, "resource": kind,
+				"action": operation, "resource_id": resource, "saved_version": savedVersion, "accepted_at": accepted,
+				"replayed": false, "current_exists": false, "current_version": savedVersion, "current_state": ""}, hash, nil
+		}
+	}
 	if _, err = financeResourceAccess(ctx, tx, id, scope, kind, resource, "view"); err != nil {
 		return nil, nil, err
 	}
