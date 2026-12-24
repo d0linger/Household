@@ -111,7 +111,7 @@ async function checkModuleOrder(target, context) {
       for (const theme of ['light','dark','pink-light','pink-dark']) {
         await target.evaluate(theme => window.HouseholdTheme.apply(theme,{persist:true}), theme);
         await target.setViewportSize({width:locale==='de'?320:1440,height:locale==='de'?844:1000});
-        const scan = await new AxeBuilder({page:target}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+        const scan = await new AxeBuilder({page:target}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
         report.accessibility.push({label:'module-order/'+locale+'/'+theme, violations:scan.violations});
         must(scan.violations.length===0, 'Ordering page accessibility: '+locale+'/'+theme);
         must(await target.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1), 'Ordering rows fit localized narrow/desktop layout: '+locale+'/'+theme);
@@ -188,7 +188,7 @@ async function checkModuleOrder(target, context) {
       }
       await page.setViewportSize({width: locale === 'en' ? 1440 : 390, height: locale === 'en' ? 1000 : 844});
       await open();
-      const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+      const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
       report.accessibility.push({label: locale + '/' + theme, violations: result.violations});
       must(result.violations.length === 0, 'Drawer accessibility: ' + locale + '/' + theme);
       const file = locale + '-' + theme + '.png';

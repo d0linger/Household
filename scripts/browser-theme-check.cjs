@@ -109,7 +109,7 @@ async function appearance(page, mode, systemDark = false) {
   }
 }
 async function axe(page, name) {
-  const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   report.accessibility.push({name, violations: result.violations.map(v => ({id: v.id, impact: v.impact, targets: v.nodes.map(n => n.target)}))});
   must(result.violations.length === 0, 'Axe violations: ' + result.violations.map(v => v.id).join(', '));
 }

@@ -134,7 +134,7 @@ async function capture(page, name) {
 }
 
 async function axe(page, name) {
-  const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   report.accessibility.push({name, violations: result.violations.map(item => ({id: item.id, impact: item.impact, targets: item.nodes.map(node => node.target)}))});
   must(result.violations.length === 0, 'No accessibility violations: ' + name);
   must(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'No horizontal page overflow: ' + name);
