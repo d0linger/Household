@@ -105,7 +105,11 @@ type backupOverview struct {
 	location *time.Location
 }
 
-func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error) {
+// loadBackupOverview reads the backup state. checkFiles also opens the
+// portable archives to offer downloads; only the backup page and its poller
+// show them, so metrics, the system page and requests leave the possibly
+// network-mounted archive directory alone.
+func (s *Server) loadBackupOverview(ctx context.Context, checkFiles bool) (backupOverview, error) {
 	o := backupOverview{Settings: backupplan.Defaults(), LocalSnapshots: []backupSnapshot{}, OffsiteSnapshots: []backupSnapshot{}, Jobs: []backupJob{}}
 	var localTime time.Time
 	var localLabel, offsiteLabel, serviceVersion *string
@@ -162,7 +166,7 @@ func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error)
 		if item.Kind == "offsite" {
 			current = o.OffsiteLabel
 		}
-		if item.Archive != "" && repository == current {
+		if checkFiles && item.Archive != "" && repository == current {
 			item.DownloadReady = archiveDownloadReady(item.Kind, item.Snapshot, repository)
 		}
 		if item.Kind == "offsite" {
@@ -234,7 +238,7 @@ func (s *Server) backupPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrForbidden)
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -295,7 +299,7 @@ func (s *Server) backupAPI(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrForbidden)
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -350,7 +354,7 @@ func (s *Server) requestBackupJob(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.Invalid{Message: "Die Bestätigung stimmt nicht mit dem Wiederherstellungspunkt überein"})
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), false)
 	if err != nil {
 		s.fail(w, r, err)
 		return

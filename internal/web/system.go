@@ -30,7 +30,7 @@ func (s *Server) metricGauges(ctx context.Context) []metrics.Gauge {
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	overview, err := s.loadBackupOverview(queryCtx)
+	overview, err := s.loadBackupOverview(queryCtx, false)
 	if err != nil {
 		return gauges
 	}
@@ -102,7 +102,7 @@ func (s *Server) systemPage(w http.ResponseWriter, r *http.Request) {
 		_ = s.Pool.QueryRow(ctx, "SELECT version FROM "+pgx.Identifier{schema, "schema_migrations"}.Sanitize()).Scan(&item.Version)
 		data.Schemas = append(data.Schemas, item)
 	}
-	overview, err := s.loadBackupOverview(ctx)
+	overview, err := s.loadBackupOverview(ctx, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return

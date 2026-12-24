@@ -38,7 +38,7 @@ func (s *Server) uploadBackupArchive(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.Invalid{Message: "Eine Backup-Datei wird bereits hochgeladen."})
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
