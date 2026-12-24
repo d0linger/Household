@@ -155,7 +155,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.Open(key)
+	file, err := openSourceFile(root, key)
 	if err != nil {
 		return err
 	}
