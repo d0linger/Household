@@ -192,6 +192,9 @@ func sendArchive(ctx context.Context, local, offsite config.BackupTarget, id str
 		return writeArchiveFile(backupplan.ArchiveDirectory(offsite.Repository), name, write)
 	}
 	// Stage ciphertext so S3 gets a bounded upload with a known length.
+	if err = requireStagingRoom(source); err != nil {
+		return 0, err
+	}
 	stage, err := os.MkdirTemp(workDirectory(), "archive-copy-")
 	if err != nil {
 		return 0, err
@@ -212,6 +215,37 @@ func sendArchive(ctx context.Context, local, offsite config.BackupTarget, id str
 	}
 	_, err = client.PutObject(ctx, bucket, key, staged, size, minio.PutObjectOptions{ContentType: "application/octet-stream", NumThreads: 1})
 	return size, archiveStorageError(err)
+}
+
+// archiveStagingMargin is the room a staged archive copy needs beyond the
+// size of its source, which the re-encrypted copy roughly keeps.
+const archiveStagingMargin = 64 << 20
+
+// requireStagingRoom refuses to stage a copy of source that the work volume
+// cannot hold, before a byte is written. Where free space is unknown the write
+// itself reports a full volume.
+func requireStagingRoom(source io.Reader) error {
+	var size int64
+	switch source := source.(type) {
+	case *os.File:
+		info, err := source.Stat()
+		if err != nil {
+			return err
+		}
+		size = info.Size()
+	case *minio.Object:
+		info, err := source.Stat()
+		if err != nil {
+			return archiveStorageError(err)
+		}
+		size = info.Size
+	default:
+		return nil
+	}
+	if free, known := freeBytes(workDirectory()); known && size >= 0 && free < uint64(size)+archiveStagingMargin { // #nosec G115 -- size is non-negative here
+		return ErrInsufficientSpace
+	}
+	return nil
 }
 
 func copyPortableLocked(ctx context.Context, pool *pgxpool.Pool, local, offsite config.BackupTarget, settings backupplan.Settings, snapshot string, schemas []byte, jobID string) (string, error) {

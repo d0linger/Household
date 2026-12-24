@@ -532,7 +532,7 @@
   "error pattern\ninternal/backupplan/backupplan.go\nno next slot": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",
   "error pattern\ninternal/maintenance/backup.go\nno offsite repository is configured": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/maintenance/restore.go\nno restore with a kept previous database": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
-  "error pattern\ninternal/maintenance/restore.go\nnot enough free space for the restore": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
+  "error pattern\ninternal/maintenance/restore.go\nnot enough free space on the backup work volume": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/backupplan/backupplan.go\noffsite_interval_hours": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",
   "error pattern\ninternal/backupplan/backupplan.go\noffsite_keep_daily": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",
   "error pattern\ninternal/backupplan/backupplan.go\noffsite_keep_monthly": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",

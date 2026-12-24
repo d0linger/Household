@@ -29,8 +29,9 @@ var (
 	// ErrLiveKeyMissing refuses a snapshot whose protected records the current
 	// encryption key ring cannot read: sign-in factors would stop working.
 	ErrLiveKeyMissing = errors.New("the current encryption keys cannot read this snapshot")
-	// ErrInsufficientSpace refuses a restore that would fill the work volume.
-	ErrInsufficientSpace = errors.New("not enough free space for the restore")
+	// ErrInsufficientSpace refuses work that would fill the backup work
+	// volume: a restore or a staged offsite archive copy.
+	ErrInsufficientSpace = errors.New("not enough free space on the backup work volume")
 	// ErrDrainTimeout reports that the web process did not pause in time.
 	ErrDrainTimeout     = errors.New("the app did not pause in time")
 	errSuperuserMissing = &ToolError{Program: "postgres", Code: "superuser_missing", err: errors.New("a live restore needs POSTGRES_PASSWORD")}

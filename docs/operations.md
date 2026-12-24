@@ -66,7 +66,7 @@ the file-checksum and schema manifest, and the recovery key bundle. The local
 file lives under `/data/backups/portable`. For S3, the file is an object directly
 under the configured prefix, such as `s3-dp/household/household-…tar.age`.
 A mounted offsite destination stores its files in its `portable` directory.
-Files share the same dated name at both locations. Household authenticates the
+Files share the same dated name at both locations. A copy to S3 is staged on the work volume first; when that volume has less free space than the file plus 64 MiB, the copy fails with `offsite_disk_full` before it writes anything. Household authenticates the
 whole file with age, using `RESTIC_PASSWORD` locally and
 `HOUSEHOLD_BACKUP_OFFSITE_PASSWORD` externally.
 
