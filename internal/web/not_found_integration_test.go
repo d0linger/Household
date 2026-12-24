@@ -51,6 +51,10 @@ func TestNotFoundStates(t *testing.T) {
 		if response.StatusCode != http.StatusNotFound || !strings.Contains(string(body), notFound) || strings.Contains(string(body), `<aside class="sidebar">`) || response.Header.Get("Set-Cookie") != "" {
 			t.Errorf("anonymous unknown address: status %d cookies %q, want a direct 404 in the public layout", response.StatusCode, response.Header.Values("Set-Cookie"))
 		}
+		// Without a sign-in challenge a language form could only be refused.
+		if form := strings.Contains(string(body), `action="/language"`); form || response.Header.Get("Content-Language") == "" {
+			t.Errorf("anonymous unknown address: language form %v, Content-Language %q, want no form that is always refused and the page language", form, response.Header.Get("Content-Language"))
+		}
 	})
 
 	t.Run("an unknown API address", func(t *testing.T) {

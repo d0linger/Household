@@ -133,8 +133,7 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 	p := s.page(r, "Passwort ändern")
 	p.View = "password"
 	p.Error, p.Extra = message, field
-	w.WriteHeader(status)
-	s.render(w, r, p)
+	s.renderStatus(w, r, p, status)
 }
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	s.today(w, r)

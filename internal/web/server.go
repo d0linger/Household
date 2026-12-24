@@ -856,13 +856,21 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		p := s.page(r, "Nicht gefunden")
 		p.View = "not-found"
 		p.Extra = notFoundModule(r.URL.Path)
-		w.WriteHeader(status)
-		s.render(w, r, p)
+		s.renderStatus(w, r, p, status)
 		return
 	}
 	p := s.page(r, "Vorgang prüfen")
 	p.View = "error"
 	p.Error = message
+	s.renderStatus(w, r, p, status)
+}
+
+// renderStatus renders a page with a status other than 200. The headers
+// render sets would come after WriteHeader and be dropped, so they are set
+// first here.
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, p Page, status int) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Language", i18n.LanguageTag(requestLocale(r)))
 	w.WriteHeader(status)
 	s.render(w, r, p)
 }

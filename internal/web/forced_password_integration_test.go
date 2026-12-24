@@ -23,6 +23,7 @@ func TestForcedPasswordChangeKeepsTheForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	csrf := f.app.Auth.CSRF(token, "session")
+	language := ""
 	submit := func(t *testing.T, token, csrf, current, next string) (int, string) {
 		t.Helper()
 		form := url.Values{"current": {current}, "next": {next}}
@@ -30,6 +31,7 @@ func TestForcedPasswordChangeKeepsTheForm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		language = response.Header.Get("Content-Language")
 		return response.StatusCode, string(body)
 	}
 
@@ -59,6 +61,9 @@ func TestForcedPasswordChangeKeepsTheForm(t *testing.T) {
 		status, page := submit(t, token, csrf, wrong, next)
 		if status != http.StatusUnauthorized || !strings.Contains(page, `action="/change-password"`) || !strings.Contains(page, "Das aktuelle Passwort stimmt nicht.") || !strings.Contains(page, `aria-invalid="true"`) {
 			t.Errorf("wrong current password: status %d, want 401 with the form and the error at the current password", status)
+		}
+		if language == "" {
+			t.Error("wrong current password: the page names no Content-Language")
 		}
 		for _, unwanted := range []string{"Deine Eingaben wurden nicht übernommen", "Sicherheitscode", wrong, next} {
 			if strings.Contains(page, unwanted) {
