@@ -149,3 +149,22 @@ test('German copy names the shopping module in German and reference labels do no
  for(const file of fs.readdirSync(dir).filter(name=>name.endsWith('.html')))for(const match of fs.readFileSync(path.join(dir,file),'utf8').matchAll(/\{\{t "([^"]*suchen)"\}\}<select[^>]*data-reference/g))doubled.push(file+': '+match[1]);
  assert.deepEqual(doubled,[]);
 });
+test('step timers, cooking history and booking views show durations, servings and civil dates naturally',()=>{
+ const shipped=file=>fs.readFileSync(path.join(root,'internal/web/static',file),'utf8');
+ const pick=(lang,file,prefix,name,withI18n=true)=>{const lines=shipped(file).split('\n'),line=lines.find(text=>text.trimStart().startsWith(prefix));assert.ok(line,file+' defines '+name);
+  const context=withI18n?runtime(lang):vm.createContext({document:{documentElement:{lang}},Intl,Date,console});vm.runInContext([lines.find(text=>text.startsWith('const _householdText_'))||'',line].join('\n')+'\nthis.result='+name+';',context);return context.result;};
+ for(const file of ['cooking.js','recipe-workspace.js','recipe-import-review.js','recipe-offline.js']){
+  const de=pick('de-AT',file,'const timerText=','timerText'),en=pick('en-GB',file,'const timerText=','timerText'),bare=pick('de-AT',file,'const timerText=','timerText',false);
+  assert.equal(de(2100),'35 Minuten');assert.equal(de('90'),'1 Minute 30 Sekunden');assert.equal(en(2100),'35 minutes');assert.equal(en('90'),'1 minute 30 seconds');
+  assert.equal(de('12.5'),'12.5 Sekunden','A value that is not whole seconds stays visible as stored');assert.equal(bare(90),'90 Sekunden','Without the shared formatter the seconds stay readable');
+  assert.doesNotMatch(shipped(file),/timer_seconds(?:\|\|0)?\)?\+_householdText_[a-z_]+_js\(" (?:Sekunden|s)"\)/,file+' no longer appends raw seconds');
+ }
+ for(const [file,prefix,name] of [['cooking.js','const civilDay=','civilDay'],['expense-editor.js','const day = ','day']]){
+  assert.equal(pick('de-AT',file,prefix,name)('2026-12-22'),'22.12.2026');assert.equal(pick('en-GB',file,prefix,name)('2026-12-22'),'22 Dec 2026');assert.equal(pick('en-GB',file,prefix,name)('später'),'später');
+ }
+ const cooking=shipped('cooking.js'),expense=shipped('expense-editor.js');
+ assert.match(cooking,/\$\('#cooking-record-meta'\)\.textContent=civilDay\(record\.cooked_on\)\+' · '\+portions\(record\.actual_servings\)/);
+ assert.match(cooking,/paragraph\(civilDay\(record\.cooked_on\)\+' · '\+portions\(record\.actual_servings\)/);
+ assert.match(cooking,/Zutatenmengen für das Originalrezept mit "\)\+portions\(bundle\.recipe\.base_servings\)/);
+ assert.match(expense,/"Datum"\),day\(h\.occurred_on\)\]/);assert.match(expense,/\$\{day\(state\.review\.header\.occurred_on\)\}/);
+});

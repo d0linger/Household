@@ -350,7 +350,6 @@ globalThis.HouseholdEnglish = Object.freeze({
   " Quelle zuerst im Mahlzeiteneditor ausdrücklich auf manuelle Portionen umstellen.": " First explicitly switch the source to manual servings in the meal editor.",
   " Rezepte auf Seite ": " recipes on page ",
   " Rezepten bestätigt. Vorschau gültig bis ": " recipes confirmed. Preview valid until ",
-  " s": " s",
   " Scanzeilen": " scan rows",
   " Schritte": " steps",
   " Seite(n)": " page(s)",
