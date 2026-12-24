@@ -2624,3 +2624,52 @@ The scheduled govulncheck on `main` failed on 15 and 21 December: the published 
 - [x] The Docker backup-operations rehearsal (archive format) passes on the Alpine 3.24 candidate with 0 failures, and its containers, volumes and test image were removed.
 - [x] An earlier run built the image and passed the rehearsal against Alpine 3.25 (restic 0.20.0). That run used fresh repositories, so it is not evidence that restic 0.20 reads repositories written by 0.18.1.
 - [ ] Not executed locally: the full integration suite, the browser suites and the restic-format rehearsal (restic is unchanged). CI runs the suites.
+
+## Web security and request robustness (2026-12-24)
+
+The web security share of the audit of 23 December (`fix/web-security`, 29 commits on 6dda4a0), plus three fixes from an independent review of the branch. Each item names the test that failed on the previous code; where a change removes dead code, no failing test is possible and the item says so.
+
+Stored text and validation:
+
+- [x] Text with NUL or invalid UTF-8 reached PostgreSQL and answered 500. `fail()` now maps SQLSTATE 22021 and 22P05 to a localized 422, and the document validators refuse such text in metadata, field values, filters and rules; document totals use the Finance limit and dates the 1900 to 2200 range. `TestValidatorsRejectTextPostgreSQLCannotStore` (16 cases), `TestMetadataBoundsMatchFinance`, two `TestFail` cases and `TestInvalidTextIsACorrectableRequest` failed before (library search with `%00` answered 500).
+- [x] Session metadata that PostgreSQL refuses (a user agent with invalid UTF-8, an IPv6 prefix stored as `::/24`) failed sign-in. It is now cleaned before it is stored. `TestAccountSecurityEdgeCases` failed before with SQLSTATE 22021 and the stored `::/24`.
+- [x] A user update for an account outside the household answered 500; it now answers 404 and changes nothing (`TestAdministrativeRequestGuards`, failed before with 500).
+
+CSV and downloads:
+
+- [x] A CSV cell that starts with a formula character behind a byte order mark, a zero-width or bidi character, a tab or a line break was exported unescaped. One package, `internal/csvsafe`, now escapes the generic, vehicle and Finance exports. `TestCell` (21 cases), the Finance zero-width and line-feed cases and `TestCSVImportConfirmAndExportHandlers` failed before.
+- [x] Prepared downloads were sent under the server's write timeout after they had spent it while being built. They are now sent on their own deadline, sized at 256 KiB/s, and the maintenance gate releases the request's admission once the body is ready. Document archives share the two export slots. `TestPreparedDownloads` and `TestMaintenanceGateReleasesAdmissionEarlyOnce` failed before.
+- [x] Recipe imports and insights held the module gate and a pool connection while they waited for a slot; they now release both while they wait (`TestRecipeWaitsReleaseSharedResources`, failed before).
+- [x] Review fix: the vehicle export took no export slot and held the store gate while it sent its body, which can now take minutes, so a module change waited for a slow client. It now takes an export slot (503 with `Retry-After: 5` when both are taken) and releases the gate before it sends. The Finance export also releases the gate before it sends and uses the same send deadline. The new subtests of `TestPreparedDownloads` and the gate check in `TestFuelModuleReadExportPreservesFullNotesWindowAndCurrentActor` failed before: the vehicle export answered 200 with every slot taken, and both exports held the gate while sending.
+
+Accounts and sessions:
+
+- [x] Two security changes of one account could deadlock: each share-locked its session and then updated the other sessions. Every change that updates a session other than its own now takes the account's session locks first, in session order. `TestAccountSecurityEdgeCases` failed before with `[303 409]`.
+- [x] Review fix: logout took those locks, but disabling the second factor, signing out the other sessions and removing a passkey did not, so logout on one device could deadlock with signing out the other sessions on another. Those three changes now take the same locks first; re-authentication updates only its own session and needs none. The new subtest holds the later session while both requests queue behind it; it failed before with `[303 409]`.
+- [x] A passkey sign-in was refused under clock skew; it is now checked against the account generation only. Notification read and dismiss are scoped to the household (they answered 500 for another household's notification). An ended session in the pantry context answers 401 instead of 403. All are subtests of `TestAccountSecurityEdgeCases` that failed before.
+- [x] A module purge request with a stale sign-in, a free-text reference or a short snapshot ID was stored. It now needs a recent sign-in, checked again under the session lock, and a backup run ID or full snapshot ID (`TestAdministrativeRequestGuards/module_purge_request`, failed before). A backup file download also needs a recent sign-in (`TestBackupArchiveDownloadNeedsRecentSignIn`, failed before with 200).
+- [x] Review fix: the purge instructions point to "Copy ID" on the backup page, but backup files in the default format had no such button. Every snapshot row now has it; the backup page test failed before.
+- [x] Request transactions are rolled back with a context that outlives a client disconnect, so the connection returns to the pool (`TestRequestRollbackSurvivesAClientDisconnect`, failed before).
+
+Outbound requests, configuration and operator channels:
+
+- [x] Food facts, recipe imports and Web Push now share one outbound address policy, `internal/netguard`, which also refuses reserved IPv6 ranges and IPv4-compatible addresses (`TestPublicRecipeAddressPolicy` and the Web Push transport test failed before, for example with `::7f00:1`).
+- [x] Recipe archives bound each entry by the archive size and accept a single gzip member (`internal/recipeimport` tests failed before).
+- [x] The restore target variables are removed from the serve environment, and derived restore URLs ignore query overrides of host, port, database and login (`TestServeEnvironmentDropsRestoreTargets` and `TestRestoreURLsIgnoreTargetOverrides` failed before).
+- [x] The generated encryption key is written without an unwiped copy. Webhooks without a host are refused, ntfy titles are 7-bit, mail headers are folded, and a failed QUIT is reported without the server's text. A failed update check is retried after an hour. Chores calendar feeds send `X-Robots-Tag: noindex, nofollow, noarchive`. All have unit tests that failed before.
+- [x] Responses send `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin` (`TestMiddlewareBoundaries`, failed before).
+- [x] The worker asks for one maintenance admission per step and per job claim, so a paused tick claims nothing (`TestWorkerAdmissionCoversOneStepOrJobAtATime`, failed before). A limiter error other than the limit is logged (`TestClientErrorLogsAnUnavailableLimiter`, failed before).
+- [x] Unused import guards were removed from the web handlers. This is dead code, so no failing test is possible; build, vet and the unit tests pass.
+
+Pages:
+
+- [x] A missing page answered with the plain mux text. Signed-in users now get the application's not-found page and API callers a JSON 404; a wrong method keeps 405 with `Allow`. `TestNotFoundStates` failed in 6 of 8 subtests before.
+- [x] A forced password change showed the full navigation, and a refused change lost the form. The forced page shows only the form and a sign-out, and a refused change renders the form again with the error at its field (`TestForcedPasswordChangeKeepsTheForm`, failed in 5 of 7 subtests before). Error and not-found pages name their language, and the anonymous not-found page offers no language form that would always be refused.
+
+Validation:
+
+- [x] On the branch head before the review fixes (3b1becf), 13 integration tests passed against isolated PostgreSQL 18, among them `TestAdministrativeRequestGuards`, `TestPreparedDownloads`, `TestNotFoundStates`, `TestForcedPasswordChangeKeepsTheForm` and `TestInvalidTextIsACorrectableRequest`. Other integration tests named above passed on earlier commits of the branch; the commits after them changed other files.
+- [x] The review fixes: `TestAccountSecurityEdgeCases`, `TestBackupArchiveDownloadNeedsRecentSignIn` and `TestFuelModuleReadExportPreservesFullNotesWindowAndCurrentActor` pass, and all four subtests of `TestPreparedDownloads` pass; that run then hit the fixture's 20-second cleanup timeout on the loaded test host. On the previous files each test failed at its new assertion.
+- [ ] The complete `internal/web` and `internal/store` integration suites were not run locally; CI runs them on the pull request. No browser suite was run for the not-found and forced password pages, so their layout was not checked visually.
+
+Not changed here: G085 (cleanup scoping misses cascades; the audit recommends a per-cascade design), G129.2 (caching module states needs invalidation hooks), G129.5 (one snapshot for the audit export needs a transaction in the shared reader), and G009, G048 and G054.1, which the brief left out. Changing a password and enabling the second factor already take the account locks; password recovery runs only from the command line with the app stopped. `docs/security.md` gives the IPv6 prefix of the 300-attempt network budget as /64, while the code groups that budget by /56 as well. This predates the branch.
