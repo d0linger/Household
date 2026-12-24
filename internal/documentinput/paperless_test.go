@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -466,6 +467,34 @@ func TestPaperlessNewestDocumentsLeaveTheSweepItsShare(t *testing.T) {
 	keys, cursor = inventory.poll(t, cfg, cursor, imported)
 	if !slices.Equal(keys, []string{"16", "17", "18", "19", "20", "6", "7", "8", "9", "10"}) || cursor.Page != 2 {
 		t.Fatalf("second poll keys=%q cursor=%+v", keys, cursor)
+	}
+}
+
+// The newest documents could use the poll's time down to the request
+// reserve, which left the sweep no time for its page list: while slow
+// downloads of new documents kept coming, the sweep never ran. The newest
+// documents now start a download only while the reserve and one request more
+// are left, so the sweep keeps time for its page list; with less than that
+// at the start of a poll, they wait and the sweep goes first.
+func TestPaperlessNewestDocumentsLeaveTheSweepTime(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 15, 64))
+	slow := func(request string) time.Duration {
+		if strings.HasPrefix(request, "download ") {
+			return 6 * time.Second
+		}
+		return 0
+	}
+	clock := inventory.timed(t, 48*time.Second, slow)
+	keys, cursor := inventory.pollWith(t, clock, cfg, Cursor{Page: 1}, map[string]bool{})
+	want := []string{"list -id 1", "download 6", "download 7", "download 8", "list id 1", "download 1", "download 2"}
+	if !slices.Equal(keys, []string{"6", "7", "8", "1", "2"}) || cursor.Page != 1 || !slices.Equal(inventory.seen(), want) {
+		t.Errorf("full poll: keys=%q cursor page=%d requests=%q", keys, cursor.Page, inventory.seen())
+	}
+	clock = inventory.timed(t, 30*time.Second, slow)
+	keys, cursor = inventory.pollWith(t, clock, cfg, Cursor{Page: 1}, map[string]bool{})
+	if !slices.Equal(keys, []string{"1", "2"}) || cursor.Page != 1 || !slices.Equal(inventory.seen(), []string{"list id 1", "download 1", "download 2"}) {
+		t.Errorf("short poll: keys=%q cursor page=%d requests=%q", keys, cursor.Page, inventory.seen())
 	}
 }
 

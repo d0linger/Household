@@ -42,10 +42,18 @@ const (
 	paperlessNewestBytes     = 15 << 20
 )
 
+// paperlessRequestTimeout bounds one request to Paperless.
+const paperlessRequestTimeout = 15 * time.Second
+
 // paperlessRequestReserve is how much of the poll's time must be left to
-// start another request: the client's 15 seconds for one request, and time
-// for the worker to store what the poll holds.
-const paperlessRequestReserve = 20 * time.Second
+// start another request: time for one request, and time for the worker to
+// store what the poll holds.
+const paperlessRequestReserve = paperlessRequestTimeout + 5*time.Second
+
+// paperlessNewestReserve is how much of the poll's time must be left for the
+// newest documents to start a request: on top of the request reserve, the
+// sweep keeps the time of one request for its page list.
+const paperlessNewestReserve = paperlessRequestReserve + paperlessRequestTimeout
 
 // paperlessMemory bounds each document list of a cursor. With both lists
 // full, a cursor stays well below the 4000 bytes its column allows.
@@ -72,10 +80,10 @@ type paperlessDocument struct {
 // were imported. Documents the source has imported or rejected are not
 // downloaded again; passed ones wait for the next sweep. A poll makes at most
 // ten downloads holding at most 30 MiB, of which the newest documents get at
-// most five and 15 MiB, and it starts no request close to its deadline but
-// returns what it holds; a page that this cuts short is continued by the next
-// poll. now is the database time; it dates a move of the source to another
-// Paperless instance.
+// most five and 15 MiB and only time that leaves the sweep its page list. It
+// starts no request close to its deadline but returns what it holds; a page
+// that this cuts short is continued by the next poll. now is the database
+// time; it dates a move of the source to another Paperless instance.
 func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, imported Imported) ([]Candidate, Cursor, error) {
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
@@ -86,7 +94,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: c.TLS(u.Hostname()), ResponseHeaderTimeout: 8 * time.Second, MaxConnsPerHost: 1, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("document input redirects refused") }}
+	client := &http.Client{Transport: transport, Timeout: paperlessRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("document input redirects refused") }}
 	get := func(path string, limit int64) ([]byte, http.Header, error) {
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.PaperlessURL, "/")+path, nil)
 		if e != nil {
@@ -149,16 +157,16 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	seen := map[int64]bool{}
 	downloads := 0
 	var held int64
-	// late reports whether too little of the poll's time is left to start
-	// another request.
-	late := func() bool {
+	// late reports whether less than reserve of the poll's time is left to
+	// start another request.
+	late := func(reserve time.Duration) bool {
 		deadline, ok := ctx.Deadline()
-		return ok && time.Until(deadline) < paperlessRequestReserve
+		return ok && time.Until(deadline) < reserve
 	}
 	// fetch downloads the originals of items new to the source, in order,
-	// while the poll has room within maxDownloads and maxBytes, and reports
-	// whether it reached the end.
-	fetch := func(items []paperlessDocument, maxDownloads int, maxBytes int64) (bool, error) {
+	// while the poll has room within maxDownloads and maxBytes and reserve of
+	// its time is left, and reports whether it reached the end.
+	fetch := func(items []paperlessDocument, maxDownloads int, maxBytes int64, reserve time.Duration) (bool, error) {
 		keys := make([]string, len(items))
 		for i, item := range items {
 			keys[i] = strconv.FormatInt(item.ID, 10)
@@ -174,7 +182,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 			if seen[item.ID] || known[keys[i]] || slices.Contains(next.PaperlessRejected, item.ID) || slices.Contains(next.PaperlessPassed, item.ID) {
 				continue
 			}
-			if downloads >= maxDownloads || held+paperlessFileLimit > maxBytes || late() {
+			if downloads >= maxDownloads || held+paperlessFileLimit > maxBytes || late(reserve) {
 				return false, nil
 			}
 			seen[item.ID] = true
@@ -209,21 +217,27 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 		}
 		return true, nil
 	}
-	if late() {
+	if late(paperlessRequestReserve) {
 		// Too little time for any request: the next poll goes on from here.
 		return out, next, nil
 	}
-	// The API filters ids only by exact value or list, so the newest
-	// documents come from a descending order, not from an id bound.
-	newest, _, err := list("ordering=-id")
-	if err != nil {
-		return nil, cursor, err
+	if !late(paperlessNewestReserve) {
+		// The newest documents use only time that leaves the sweep its page
+		// list. With less time left they could start no download after their
+		// list, so they wait for the next poll without asking for it.
+		//
+		// The API filters ids only by exact value or list, so the newest
+		// documents come from a descending order, not from an id bound.
+		newest, _, err := list("ordering=-id")
+		if err != nil {
+			return nil, cursor, err
+		}
+		slices.SortFunc(newest, func(a, b paperlessDocument) int { return cmp.Compare(a.ID, b.ID) })
+		if _, err = fetch(newest, paperlessNewestDownloads, paperlessNewestBytes, paperlessNewestReserve); err != nil {
+			return nil, cursor, err
+		}
 	}
-	slices.SortFunc(newest, func(a, b paperlessDocument) int { return cmp.Compare(a.ID, b.ID) })
-	if _, err = fetch(newest, paperlessNewestDownloads, paperlessNewestBytes); err != nil {
-		return nil, cursor, err
-	}
-	if late() {
+	if late(paperlessRequestReserve) {
 		// The sweep continues with the next poll.
 		return out, next, nil
 	}
@@ -234,7 +248,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 		// sweep starts over, with the next poll if the gone page used up the
 		// time.
 		next.restartPaperlessSweep()
-		if late() {
+		if late(paperlessRequestReserve) {
 			return out, next, nil
 		}
 		page = next.Page
@@ -243,7 +257,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	if err != nil {
 		return nil, cursor, err
 	}
-	complete, err := fetch(items, paperlessPollDownloads, paperlessPollBytes)
+	complete, err := fetch(items, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
 	if err != nil {
 		return nil, cursor, err
 	}
