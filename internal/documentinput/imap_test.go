@@ -410,14 +410,18 @@ func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 	}
 }
 
-// Servers may report flag changes of other messages in any response. Such
-// updates carry no body and do not affect the requested message.
+// Servers may report flag changes of other messages in any response, and of
+// the requested message beside its size or body, for example when another
+// client reads it. Such updates carry neither and change nothing; a size
+// request failed on an update of the requested message although its size
+// came with it.
 func TestIMAPPollIgnoresUpdatesForOtherMessages(t *testing.T) {
 	t.Parallel()
 	body := pipeMail(5)
 	data := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 4 FETCH (FLAGS (\\Deleted))\r\n* 2 EXISTS\r\n" +
 		fmt.Sprintf("* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n", len(body), body) + "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n"
-	size := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 2 EXISTS\r\n" + fmt.Sprintf("* 1 FETCH (UID 5 RFC822.SIZE %d)\r\n", len(body))
+	size := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 2 EXISTS\r\n* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n" +
+		fmt.Sprintf("* 1 FETCH (UID 5 RFC822.SIZE %d)\r\n", len(body)) + "* 1 FETCH (FLAGS (\\Seen \\Flagged) UID 5)\r\n"
 	server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}, sizes: map[uint32]string{5: size}}
 	rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
 	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 {

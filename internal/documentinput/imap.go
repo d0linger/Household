@@ -367,10 +367,11 @@ func imapRequestedBody(lines []string, literals [][]byte, want string) ([]byte, 
 // messageSize asks for the size of the message with UID want before its body
 // is read, so a message over the limit is rejected by its own UID while the
 // session stays in step. sized is false when no FETCH response names the
-// message, for example because it was expunged since the search. Updates for
-// other messages without a size, such as new flags, are ignored. A size of
-// another message or of none the reader can name, a response for this message
-// without a readable size, and any literal fail the poll: rejecting or
+// message, for example because it was expunged since the search. Updates
+// without a size, such as new flags, are ignored, also for this message as
+// long as its size comes in the same answer. A size of another message or of
+// none the reader can name, a size it cannot read, an answer that names this
+// message but not its size, and any literal fail the poll: rejecting or
 // reading on could lose a message.
 func (c *imapReader) messageSize(want string) (size uint64, sized bool, err error) {
 	lines, literals, err := c.command("UID FETCH " + want + " (UID RFC822.SIZE)")
@@ -380,6 +381,7 @@ func (c *imapReader) messageSize(want string) (size uint64, sized bool, err erro
 	if err != nil {
 		return 0, false, err
 	}
+	named := false
 	for _, line := range lines {
 		if !imapFetchStart.MatchString(line) {
 			// EXISTS, EXPUNGE and other status responses.
@@ -391,10 +393,11 @@ func (c *imapReader) messageSize(want string) (size uint64, sized bool, err erro
 		}
 		match := imapFetchedSize.FindStringSubmatch(line)
 		switch {
-		case match == nil && uid == want:
+		case match == nil && strings.Contains(line, "RFC822.SIZE"):
 			return 0, false, errors.New("IMAP fetch response malformed")
 		case match == nil:
-			// An update for another message, such as new flags.
+			// An update without a size, such as new flags.
+			named = named || uid == want
 			continue
 		case uid != want:
 			return 0, false, errIMAPOtherMessage
@@ -404,6 +407,9 @@ func (c *imapReader) messageSize(want string) (size uint64, sized bool, err erro
 			return 0, false, errors.New("IMAP fetch response malformed")
 		}
 		size, sized = n, true
+	}
+	if named && !sized {
+		return 0, false, errors.New("IMAP fetch response malformed")
 	}
 	return size, sized, nil
 }
