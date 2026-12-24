@@ -2,8 +2,11 @@ package worker
 
 import (
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProposeCapture(t *testing.T) {
@@ -71,4 +74,95 @@ func TestCappedOutput(t *testing.T) {
 			t.Fatalf("unbounded streaming output: n=%d err=%v size=%d", n, err, len(output.String()))
 		}
 	})
+}
+
+// A worker that stopped during a document job left the job's work directory
+// in the upload directory for good (G091). Only document work directories
+// unchanged for six hours are removed.
+func TestRemoveStaleDocumentWork(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Now()
+	old := now.Add(-staleDocumentWorkAge - time.Minute)
+	recent := now.Add(-staleDocumentWorkAge + time.Minute)
+	mkdir := func(name string, modified time.Time) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(path, "pages"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "pages", "page-1.png"), []byte("png"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir("document-work-1234567", old)
+	mkdir("document-work-7654321", recent)
+	mkdir("document-work-12a4", old)
+	mkdir("document-work-", old)
+	mkdir("backup-work-1234567", old)
+	file := filepath.Join(dir, "document-work-555")
+	if err := os.WriteFile(file, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	removeStaleDocumentWorkIn(t, dir, now)
+	for name, kept := range map[string]bool{
+		"document-work-1234567": false,
+		"document-work-7654321": true,
+		"document-work-12a4":    true,
+		"document-work-":        true,
+		"backup-work-1234567":   true,
+		"document-work-555":     true,
+	} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); (err == nil) != kept {
+			t.Errorf("%s: kept=%v, want %v (%v)", name, err == nil, kept, err)
+		}
+	}
+}
+
+// A symbolic link named like a work directory is neither followed nor
+// removed.
+func TestRemoveStaleDocumentWorkLeavesLinks(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	target := filepath.Join(outside, "kept.png")
+	if err := os.WriteFile(target, []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "document-work-42")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skip("this system refuses symbolic links:", err)
+	}
+	// The link cannot be dated back portably; a later now makes it old.
+	removeStaleDocumentWorkIn(t, dir, time.Now().Add(2*staleDocumentWorkAge))
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatal("link removed", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatal("link target removed", err)
+	}
+}
+
+func removeStaleDocumentWorkIn(t *testing.T, dir string, now time.Time) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if err = removeStaleDocumentWork(root, entry, now); err != nil {
+			t.Fatal(entry.Name(), err)
+		}
+	}
 }
