@@ -2,7 +2,7 @@
 <link rel="stylesheet" href="{{index .Asset "expense-editor.css"}}">
 <section id="expense-editor" class="expense-editor" data-entry="{{.Extra.Header.ID}}" aria-busy="true">
  <a class="back-link" href="/m/expenses/entries">{{t "Zur Ausgabenübersicht"}}</a>
- <div class="page-heading"><div><h1>{{.Title}}</h1><p id="expense-saved-state" class="muted">{{t "Gespeicherten Stand laden …"}}</p></div><a id="expense-detail-link" class="button" href="/m/expenses/entries/{{.Extra.Header.ID}}" {{if not .Extra.Header.ID}}hidden{{end}}>{{t "Einzelverwaltung und Belege"}}</a></div>
+ <div class="page-heading"><div><h1>{{.Title}}</h1><p id="expense-saved-state" class="muted">{{t "Gespeicherten Stand laden …"}}</p></div><a id="expense-detail-link" class="button" {{if .Extra.Header.ID}}href="/m/expenses/entries/{{.Extra.Header.ID}}"{{else}}hidden{{end}}>{{t "Einzelverwaltung und Belege"}}</a></div>
  <p>{{t "Diese Buchung ist für den Haushalt sichtbar. Beträge werden in EUR erfasst."}}</p>
  <p id="expense-status" class="notice" role="status">{{t "Buchung und vollständige Aufteilung werden geladen."}}</p>
  <section id="expense-error" class="notice error" role="alert" tabindex="-1" hidden><h2>{{t "Bitte prüfen"}}</h2><p id="expense-error-text"></p><ul id="expense-error-fields"></ul></section>

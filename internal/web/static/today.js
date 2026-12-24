@@ -28,7 +28,9 @@ const _householdText_today_js=(source,...args)=>{
     const total=open.items.length+done.items.length;
     return total?{done:done.items.length,total,percent:Math.round(done.items.length*100/total)}:null;
   }
-  if(typeof module!=='undefined'&&module.exports){module.exports={safeURL,sectionModel,dayLabel,taskProgress};return;}
+  // The household zone is named only when it differs from this device's zone (F-N12).
+  function dateLine(label,zone,device){return label?(zone&&zone!==device?label+' · '+zone:label):'';}
+  if(typeof module!=='undefined'&&module.exports){module.exports={safeURL,sectionModel,dayLabel,taskProgress,dateLine};return;}
   const root=document.querySelector('#today');if(!root)return;
   const $=id=>document.getElementById(id),status=$('today-status'),refresh=$('today-refresh'),error=$('today-error');
   const descriptions={
@@ -90,7 +92,8 @@ const _householdText_today_js=(source,...args)=>{
       if(request!==sequence)return;
       if(!response.ok||response.redirected){$('today-login').hidden=!(response.status===401||response.status===403||response.redirected);throw new Error('request');}
       const data=await response.json();if(request!==sequence)return;
-      const label=dayLabel(data.day,document.documentElement.lang||'de');$('today-date').textContent=label?label+' · '+String(data.timezone||''):tr('Der Haushaltstag ist gerade nicht verfügbar.');
+      const label=dayLabel(data.day,document.documentElement.lang||'de');const device=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}})();
+      $('today-date').textContent=dateLine(label,String(data.timezone||''),device)||tr('Der Haushaltstag ist gerade nicht verfügbar.');
       let complete=Boolean(label);for(const name of Object.keys(descriptions))if(!renderSection(name,data[name]))complete=false;
       if(!renderProgress(data))complete=false;
       status.classList.toggle('sr-only',complete);

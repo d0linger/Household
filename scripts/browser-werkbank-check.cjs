@@ -400,6 +400,58 @@ async function checkPendingStates(page) {
   await page.unroute(bundleRead);
 }
 
+// Item 6: empty and error states. Fuel's data surface keeps its empty text legible (F-N02), Today's first-run
+// shopping link stays off the artwork (F-N07), hidden links never carry empty or foreign IDs (F-N21) and the
+// household zone is named only when it differs from the device zone (F-N12).
+async function checkEmptyStates(page) {
+  await page.setViewportSize(viewports.desktop);
+  await page.goto(base + '/m/fuel/workspace/costs');
+  await page.locator('#fm-summary').waitFor({state: 'attached'});
+  const empty = await page.locator('#fm-summary').evaluate(summary => {
+    const probe = document.createElement('p'); probe.className = 'empty'; probe.textContent = 'Probe'; summary.append(probe);
+    const style = getComputedStyle(probe), ground = getComputedStyle(summary).backgroundColor;
+    const light = color => { const rgb = color.match(/[0-9.]+/g).slice(0, 3).map(Number).map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722; };
+    const a = light(style.color), b = light(style.backgroundColor);
+    const result = {image: style.backgroundImage, background: style.backgroundColor, ground, ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05)};
+    probe.remove();
+    return result;
+  });
+  must(empty.image === 'none' && empty.background === empty.ground && empty.ratio >= 4.5, 'Fuel empty states sit on the data ground with legible text (light): ' + JSON.stringify(empty));
+  // First run: no list yet. The link keeps its own row above the bottom-anchored art at every width.
+  const firstRun = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.shopping = {state: 'ready', items: [], more: false, title: '', url: ''};
+    await route.fulfill({response, json});
+  };
+  await page.route('**/api/v1/core/today', firstRun);
+  for (const size of [viewports.desktop, viewports.laptop, {width: 900, height: 900}, {width: 700, height: 900}, viewports.phone, {width: 320, height: 700}]) {
+    await page.setViewportSize(size);
+    await page.goto(base + '/');
+    await page.locator('#today-shopping[aria-busy=false]').waitFor();
+    const layout = await page.evaluate(() => {
+      const link = document.querySelector('#today-shop-link').getBoundingClientRect(), art = document.querySelector('.today-shopping .shopping-art').getBoundingClientRect();
+      return {text: document.querySelector('#today-shopping').textContent.trim(), linkBottom: link.bottom, artTop: art.top, overlap: !(link.right <= art.left || link.left >= art.right || link.bottom <= art.top || link.top >= art.bottom)};
+    });
+    must(layout.text === 'Noch keine Einkaufsliste angelegt.' && !layout.overlap, 'First-run Today shopping link stays off the art at ' + size.width + 'px: ' + JSON.stringify(layout));
+    if (size.width === 1440) await shot(page, 'today-first-run-shopping');
+  }
+  await axe(page, 'today first run 320');
+  await page.unroute('**/api/v1/core/today', firstRun);
+  await page.setViewportSize(viewports.desktop);
+  const today = await page.evaluate(async () => ({zone: (await fetch('/api/v1/core/today').then(r => r.json())).timezone, device: Intl.DateTimeFormat().resolvedOptions().timeZone}));
+  await page.goto(base + '/');
+  await page.locator('#today-shopping[aria-busy=false]').waitFor();
+  const dateLine = await page.locator('#today-date').textContent();
+  must(Boolean(today.zone) && dateLine.includes(today.zone) === (today.zone !== today.device), 'Today names the household zone only when it differs from the device zone: ' + JSON.stringify({dateLine, ...today}));
+  // Placeholder links: no empty IDs on the cooking overview, no empty entry link on a new expense.
+  await page.goto(base + '/m/recipes/cooking');
+  must(await page.locator('a[href*="/history//"],a[href$="source_id="],a[href$="/history/stock"]').count() === 0, 'Cooking overview renders no placeholder history links');
+  await page.goto(base + '/m/expenses/editor');
+  must(await page.locator('#expense-detail-link').getAttribute('href') === null, 'A new expense renders no empty entry link');
+  await axe(page, 'new expense editor');
+}
+
 // Item 5 (F-N24): search rows name module and collection, so a list and a store with similar titles differ.
 async function checkSearch(page) {
   await page.goto(base + '/m/shopping/lists');
@@ -572,6 +624,7 @@ async function checkPublicPages(browser) {
     await checkAccountTray(page);
     await checkPublicPages(browser);
     await checkSearch(page);
+    await checkEmptyStates(page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;

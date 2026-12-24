@@ -35,3 +35,11 @@ test('Today displays only authorized local preview routes and retains exact mino
  assert.match(model('/attachments/0b422a51-7ed0-4026-9ac3-258942d990a9/preview').image,/^\/attachments\//);
  for(const url of ['//other.invalid/pic','data:image/png,sample','/attachments/private/original'])assert.equal(model(url).image,'');
 });
+
+test('Today names the household zone only when it differs from the device zone (F-N12)',()=>{
+ const {dateLine}=require('../internal/web/static/today.js');
+ assert.equal(dateLine('Donnerstag, 24. Dezember','Europe/Vienna','Europe/Vienna'),'Donnerstag, 24. Dezember');
+ assert.equal(dateLine('Donnerstag, 24. Dezember','Europe/Vienna','America/New_York'),'Donnerstag, 24. Dezember · Europe/Vienna');
+ assert.equal(dateLine('Donnerstag, 24. Dezember','',''),'Donnerstag, 24. Dezember');
+ assert.equal(dateLine('','Europe/Vienna','UTC'),'');
+});

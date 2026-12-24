@@ -397,7 +397,7 @@ body:not([data-admin=true]) .empty{border:1px solid var(--line);border-radius:va
 @media(max-width:360px){#recipe-form .recipe-section,#cooking-source,#cooking .cooking-step{padding:var(--space-4)}}
 /* Authorized financial and vehicle facts use the same technical data surface. */
 :root{--data-danger:#f19a91;--data-warning:#f4c57d}
-:is(#finance-summary,#finance-chart,#fm-summary){--ground:var(--data-ground);--surface:var(--data-ground);--ink:var(--data-ink);--muted:var(--data-muted);--accent:var(--data-accent);--on-accent:var(--data-ground);--soft:var(--data-soft);--line:var(--data-line);--control-border:var(--data-muted);--danger:var(--data-danger);--warning:var(--data-warning);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px}
+:is(#finance-summary,#finance-chart,#fm-summary){--ground:var(--data-ground);--surface:var(--data-ground);--paper-material:var(--data-ground);--ink:var(--data-ink);--muted:var(--data-muted);--accent:var(--data-accent);--on-accent:var(--data-ground);--soft:var(--data-soft);--line:var(--data-line);--control-border:var(--data-muted);--danger:var(--data-danger);--warning:var(--data-warning);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px}
 #finance-summary:empty{display:none}
 #finance-chart{container-type:inline-size}
 .finance-chart-hint{color:var(--muted);font-size:14px;max-width:65ch}
