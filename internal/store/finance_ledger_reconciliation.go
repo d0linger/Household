@@ -198,8 +198,11 @@ func financeReopenReconciliation(ctx context.Context, tx pgx.Tx, id auth.Identit
 	if err != nil {
 		return nil, err
 	}
+	// The copied scope hash is the original's fingerprint; it is returned as
+	// hex, not as the bytea text of the JSON record.
 	var version int64
-	err = tx.QueryRow(ctx, `INSERT INTO expenses.reconciliations(id,household_id,account_id,statement_on,statement_minor,currency_code,currency_exponent,computed_minor,difference_minor,scope_hash,account_version,posting_count,state,reopens_id,reopen_reason,created_by,starts_on,opening_minor) SELECT $1,household_id,account_id,statement_on,statement_minor,currency_code,currency_exponent,computed_minor,difference_minor,scope_hash,account_version,posting_count,'reopened',id,$4,$5,starts_on,opening_minor FROM expenses.reconciliations WHERE household_id=$2 AND id=$3 RETURNING version`, newID, id.HouseholdID, c.ID, in.Reason, id.UserID).Scan(&version)
+	var fingerprint string
+	err = tx.QueryRow(ctx, `INSERT INTO expenses.reconciliations(id,household_id,account_id,statement_on,statement_minor,currency_code,currency_exponent,computed_minor,difference_minor,scope_hash,account_version,posting_count,state,reopens_id,reopen_reason,created_by,starts_on,opening_minor) SELECT $1,household_id,account_id,statement_on,statement_minor,currency_code,currency_exponent,computed_minor,difference_minor,scope_hash,account_version,posting_count,'reopened',id,$4,$5,starts_on,opening_minor FROM expenses.reconciliations WHERE household_id=$2 AND id=$3 RETURNING version,encode(scope_hash,'hex')`, newID, id.HouseholdID, c.ID, in.Reason, id.UserID).Scan(&version, &fingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrConflict
 	}
@@ -212,5 +215,5 @@ func financeReopenReconciliation(ctx context.Context, tx pgx.Tx, id auth.Identit
 	if err = completeFinanceOrigin(ctx, tx, id, scope, op); err != nil {
 		return nil, err
 	}
-	return financeLedgerResult("reconciliations", newID, version, Record{"original_id": c.ID, "original_version": c.Version, "reopened_id": newID, "reason": in.Reason, "original_fingerprint": original["scope_hash"], "adjustment_created": false}), nil
+	return financeLedgerResult("reconciliations", newID, version, Record{"original_id": c.ID, "original_version": c.Version, "reopened_id": newID, "reason": in.Reason, "original_fingerprint": fingerprint, "adjustment_created": false}), nil
 }
