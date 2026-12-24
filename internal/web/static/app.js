@@ -88,6 +88,28 @@ window.HouseholdPending = {
   // error is unclear; another server error rolled back and is retryable;
   // refusals and conflicts keep their own handling.
   outcome: error => { const status = Number(error?.status) || 0; return status === 0 || status === 502 || status === 504 ? 'unclear' : status >= 500 ? 'failed' : null; },
+  // Review slip (DESIGN.md): an unclear answer to a binding change is resolved
+  // only by sending the same submission again (same URL, key and body), never a
+  // submission rebuilt from the form. `repeat` receives the button and resolves
+  // to true when the outcome is settled; the notice then disappears.
+  unclearTitle: () => _householdText_app_js('Ergebnis unklar'),
+  unclearText: () => _householdText_app_js('Die Verbindung brach ab, bevor eine Antwort kam. Vielleicht wurde schon gespeichert. Wiederholen sendet dieselbe Übermittlung noch einmal und legt nichts doppelt an. Ändern geht erst wieder, wenn das Ergebnis feststeht.'),
+  repeatLabel: () => _householdText_app_js('Gleiche Übermittlung wiederholen'),
+  slipUnclear(host, repeat) {
+    host.querySelector(':scope > .slip-unclear')?.remove();
+    const box = document.createElement('div'), title = document.createElement('h3'), text = document.createElement('p'), button = document.createElement('button');
+    box.classList.add('notice', 'slip-unclear'); box.setAttribute('role', 'alert'); box.tabIndex = -1;
+    title.textContent = window.HouseholdPending.unclearTitle();
+    text.textContent = window.HouseholdPending.unclearText();
+    button.type = 'button'; button.className = 'primary'; button.textContent = window.HouseholdPending.repeatLabel();
+    button.addEventListener('click', async () => {
+      if (button.getAttribute('aria-busy') === 'true') return;
+      window.HouseholdPending.busy(button, true);
+      try { if (await repeat(button)) box.remove(); } finally { window.HouseholdPending.busy(button, false); }
+    });
+    box.append(title, text, button); host.append(box); box.focus();
+    return box;
+  },
   // Marks the control that started a write without disabling it, so keyboard
   // focus stays on it; callers ignore repeated presses in code.
   busy(control, on) {

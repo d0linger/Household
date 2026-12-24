@@ -24,9 +24,9 @@
   <div class="actions"><button type="button" id="checkout-back">{{t "Vorherige Position"}}</button><button type="button" class="primary" id="checkout-next">{{t "Position prüfen und weiter"}}</button></div>
  </form>
 </section>
-<section class="panel" id="checkout-review" hidden tabindex="-1" aria-label="{{t "Abschluss prüfen"}}">
+<section class="panel review-slip" id="checkout-review" hidden tabindex="-1" aria-label="{{t "Abschluss prüfen"}}">
  <h2>{{t "Abschluss prüfen"}}</h2><p>{{t "Die ursprüngliche Planung bleibt im Abschluss erhalten. Bestandskorrekturen erfolgen anschließend als Gegenbuchung im Vorrat. Ein neuer Einkauf braucht eine neue Liste."}}</p>
- <div id="checkout-lines"></div>
+ <div id="checkout-lines" class="slip-rows"></div>
  <form id="checkout-confirm-form"><div class="form-grid">
   <label>{{t "Eingekauft am"}}<input type="date" name="received_on" required></label>
   <label>{{t "Beleg dieser Liste"}}<select name="receipt_id" required><option value="">{{t "Beleg oder „Kein Beleg“ auswählen"}}</option><option value="none">{{t "Kein Beleg vorhanden"}}</option></select></label>

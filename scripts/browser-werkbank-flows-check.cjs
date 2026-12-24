@@ -437,7 +437,23 @@ async function checkFuelCapture(page) {
   for (const box of await page.locator('#fm-review-warnings input[data-warning]').all()) await box.check();
   await page.locator('#fm-review-ack').click();
   await page.waitForFunction(() => document.querySelector('#fm-review-ack')?.hidden === true || [...document.querySelectorAll('#fm-review-warnings input[data-warning]')].every(box => box.checked));
+  // Review slip (item 10): a lost answer after the server saved offers only the same submission again.
+  must(await page.locator('#fm-review').evaluate(el => el.classList.contains('review-slip')), 'The fuel review is a review slip');
+  let lostKey = '', lostBody = '';
+  await page.route('**/api/v1/fuel/module/execute', async route => {
+    lostKey = route.request().headers()['idempotency-key']; lostBody = route.request().postData();
+    const actual = await route.fetch();
+    if (!actual.ok()) throw Error('The execute request itself failed: ' + actual.status());
+    await route.fulfill({status: 504, contentType: 'application/json', body: '{"error":"Gateway Timeout"}'});
+  }, {times: 1});
   await page.locator('#fm-review-confirm').click();
+  await page.locator('#fm-uncertain:not([hidden])').waitFor();
+  must(await page.locator('#fm-uncertain-title').innerText() === 'Ergebnis unklar' && await page.locator('#fm-retry').innerText() === 'Gleiche Übermittlung wiederholen', 'An unclear answer says "Ergebnis unklar" and offers "Gleiche Übermittlung wiederholen"');
+  await axe(page, 'fuel unclear outcome, desktop de');
+  const repeated = page.waitForRequest(request => request.url().endsWith('/api/v1/fuel/module/execute') && request.method() === 'POST');
+  await page.locator('#fm-retry').click();
+  const again = await repeated;
+  must(lostKey && again.headers()['idempotency-key'] === lostKey && again.postData() === lostBody, 'The repeat sends the same idempotency key and byte-identical body');
   await page.locator('#fm-receipt').waitFor();
   must(await page.locator('#fm-receipt-title').innerText() === 'Tankung gespeichert', 'The receipt says "Tankung gespeichert"');
   must((await page.locator('#fm-receipt [data-fm-history]').getAttribute('href')).startsWith('/m/fuel/workspace/history?vehicle=' + vehicle), 'The receipt links the fill-up history');

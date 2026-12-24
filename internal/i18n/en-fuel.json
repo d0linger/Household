@@ -187,7 +187,6 @@
   "Datensatzversion ist hier nicht sicher darstellbar. Neu laden oder Administration kontaktieren.": "The record version cannot be displayed safely here. Reload or contact an administrator.",
   "Datum": "Date",
   "Datumsformat": "Date format",
-  "Denselben geprüften Vorgang wiederholen": "Repeat the same reviewed operation",
   "Der Aufruf enthält unbekannte oder doppelte Filter. Auswahl ausdrücklich neu eingeben.": "The request contains unknown or duplicate filters. Explicitly enter the selection again.",
   "Der Kilometerstand gehört zur aktuell passenden Zählerreihe. Ein Anfangsstand ist ausdrücklich gekennzeichnet. Ein Zählerwechsel wird nicht über einen Fahrzeug-Höchststand zusammengerechnet.": "The odometer reading belongs to the currently matching series. Initial readings are explicitly marked. Odometer replacements are not combined using a vehicle-wide maximum reading.",
   "Der Vorgang könnte bereits angenommen worden sein. Eingaben und Vorgangsschlüssel bleiben gesperrt. Prüfe den Verlauf oder wiederhole ausschließlich denselben geprüften Vorgang. Eine neue Eingabe könnte eine zusätzliche Buchung erzeugen.": "The operation may already have been accepted. Inputs and the operation key remain locked. Check the history or repeat only the same reviewed operation. New input could create an additional posting.",

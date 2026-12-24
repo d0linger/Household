@@ -18,3 +18,6 @@
 #fuel-module .fm-suggest-all{margin:0 0 1rem}
 #fuel-module .fm-capture-image{display:block;width:100%;max-height:26rem;margin:0 0 .75rem;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 @media(min-width:1050px){#fuel-module .fm-capture-layout{display:grid;grid-template-columns:minmax(15rem,1fr) minmax(0,2fr);column-gap:1.5rem;align-items:start}#fuel-module .fm-capture-source{position:sticky;top:1rem}}
+
+/* Review slip (DESIGN.md): the reviewed input reads as receipt rows. */
+.review-slip .fm-kv{border-top:2px dashed var(--line);row-gap:0}.review-slip .fm-kv>dt,.review-slip .fm-kv>dd{padding:.5rem 0;border-bottom:1px dashed var(--line)}.review-slip .fm-kv dd{font-weight:600}.review-slip .fm-kv .fm-kv{border-top:0}

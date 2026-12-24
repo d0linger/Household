@@ -518,3 +518,24 @@ dialog [data-security-status]:not(:empty) {
   background: var(--ground);
 }
 dialog [data-security-status].security-error { border-inline-start-color: var(--danger); }
+
+/* Review slip (DESIGN.md): one exact summary before a binding change. Dashed
+   rules echo a receipt; the binding action closes the row of actions. */
+.review-slip .slip-rows { margin: 0 0 16px; border-top: 2px dashed var(--line); font-variant-numeric: tabular-nums; }
+.review-slip .slip-rows > * { margin: 0; border-bottom: 1px dashed var(--line); }
+.review-slip .slip-rows > p, .review-slip dl.slip-rows > * { padding: 10px 0; }
+.review-slip dl.slip-rows { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr); column-gap: 16px; }
+.review-slip dl.slip-rows > dt { color: var(--muted); font-size: 13px; }
+.review-slip dl.slip-rows > dd { font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
+.review-slip > .actions, .review-slip form > .actions { justify-content: space-between; }
+.review-slip .actions > .primary:last-child { margin-inline-start: auto; }
+.slip-unclear { border-color: var(--warning); border-inline-start-width: 4px; }
+.slip-unclear > h3 { margin: 0 0 4px; font-size: 16px; }
+.slip-unclear > p { margin: 0 0 12px; }
+@media (max-width: 760px) {
+  .review-slip dl.slip-rows { grid-template-columns: 1fr; }
+  .review-slip dl.slip-rows > dt { border-bottom: 0; padding-bottom: 0; }
+  .review-slip > .actions, .review-slip form > .actions { flex-direction: column-reverse; align-items: stretch; }
+  .review-slip > .actions > *, .review-slip form > .actions > * { flex: 0 0 auto; }
+  .review-slip .actions > .primary:last-child { margin-inline-start: 0; }
+}
