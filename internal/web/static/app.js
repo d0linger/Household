@@ -331,6 +331,14 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       tx.oncomplete = () => resolve(queued); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
     });
   }
+  // Sending and discarding one entry are serialized across tabs and reviews by
+  // a Web Lock that a send holds from its claim until it ends. A discard or a
+  // second send while one runs is refused rather than queued, and the lock of a
+  // closed or crashed tab is released, so an interrupted entry stays sendable
+  // and discardable. Without Web Locks (every current browser has them) reviews
+  // offer no send, so no send runs while an entry is discarded.
+  const entryLocks = Boolean(navigator.locks?.request), entryBusy = Symbol('busy');
+  const withEntry = (key, work) => entryLocks ? navigator.locks.request('household-offline-entry:' + key, {ifAvailable: true}, lock => lock ? work() : entryBusy) : work();
   const savedKey = 'household-saved';
   const rememberSaved = () => {try {sessionStorage.setItem(savedKey, JSON.stringify({user, path: location.pathname, until: Date.now() + 10000}));} catch {}};
   // A queued create starts the next draft from the rendered defaults, as a reload does online.
@@ -503,7 +511,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       for(const entry of entries){
         const article=document.createElement('article');article.className=("session-row queue-entry");
         const actions=document.createElement('div');actions.className='actions';
-        const discard=document.createElement('button');discard.textContent=(_householdText_app_js('Verwerfen'));discard.addEventListener('click',async()=>{await queueOp('readwrite',store=>store.delete(entry.key));article.remove();});actions.append(discard);
+        let send=null;const discard=document.createElement('button');discard.textContent=(_householdText_app_js('Verwerfen'));discard.addEventListener('click',async()=>{discard.disabled=true;if(send)send.disabled=true;let outcome;try{outcome=await withEntry(entry.key,async()=>{await queueOp('readwrite',store=>store.delete(entry.key));return 'discarded';});}catch(error){outcome=error;}if(outcome==='discarded'){article.remove();return;}discard.disabled=false;if(send)send.disabled=false;toast(outcome===entryBusy?(_householdText_app_js('Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.')):outcome.message);});actions.append(discard);
         const mid=entry.url.match(/\/m\/([^/]+)\//)?.[1],targetsValid=actionTargets(entry.url).every(target=>fresh.states[target]?.state==='enabled'&&fresh.states[target]?.generation===entry.body.target_generations?.[target]);
         let valid=entry.user===user&&entry.household===household&&entry.format===1&&mid&&fresh.states[mid]?.state==='enabled'&&fresh.states[mid]?.generation===entry.body.generation&&targetsValid;
         let problem=(_householdText_app_js('Konto, Modul oder Datenstand geändert. Bitte verwerfen und neu erfassen.'));
@@ -512,7 +520,12 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           valid=false;problem=(_householdText_app_js('Älterer lokaler Finanzentwurf: automatische Übertragung wird nicht mehr unterstützt. Werte prüfen und im gemeinsamen Editor ausdrücklich erfassen oder diesen Entwurf verwerfen.'));
           const recovery=financialRecovery(entry.url),open=document.createElement('a');open.className='button';open.href=recovery.url;open.target='_blank';open.rel='noopener';open.textContent=recovery.label;actions.append(open);
         }
-        if(valid){const send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;discard.disabled=true;let mark='';try{mark=await claimQueued(entry);if(!mark){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();discard.disabled=false;const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));article.remove();toast((_householdText_app_js('Änderung übernommen.')));}catch(error){let kept=true;if(mark)kept=await releaseQueued(entry.key,mark).catch(()=>true);if(kept){discard.disabled=false;toast(error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));send.disabled=false;}else{article.remove();toast(error.message+(_householdText_app_js(' · Der Eintrag wartet nicht mehr: Er wurde inzwischen übertragen oder verworfen.')));}}});actions.append(send);}
+        if(valid&&!entryLocks){const p=document.createElement('p');p.textContent=(_householdText_app_js('Dieser Browser kann wartende Änderungen nicht sicher übertragen. Bitte aktualisiere ihn. Verwerfen ist weiterhin möglich.'));article.append(p);}
+        else if(valid){send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;discard.disabled=true;let outcome;try{outcome=await withEntry(entry.key,async()=>{let mark='';try{mark=await claimQueued(entry);if(!mark)return 'gone';await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));return 'sent';}catch(error){return {error,kept:mark?await releaseQueued(entry.key,mark).catch(()=>true):true};}});}catch(error){outcome={error,kept:true};}
+          if(outcome==='sent'){article.remove();toast((_householdText_app_js('Änderung übernommen.')));return;}
+          if(outcome==='gone'){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();discard.disabled=false;const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}
+          if(outcome===entryBusy){send.disabled=false;discard.disabled=false;toast((_householdText_app_js('Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.')));return;}
+          if(outcome.kept){discard.disabled=false;send.disabled=false;toast(outcome.error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));}else{article.remove();toast(outcome.error.message+(_householdText_app_js(' · Der Eintrag wartet nicht mehr: Er wurde inzwischen übertragen oder verworfen.')));}});actions.append(send);}
         else{const p=document.createElement('p');p.textContent=problem;article.append(p);}
         article.append(actions);box.append(article);
       }

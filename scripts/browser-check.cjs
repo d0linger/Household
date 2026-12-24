@@ -128,32 +128,43 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
   must((await waitForQueue(0)).length===0,'The replacing edit replays after the refused one');await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===final,'The replacing edit is saved');
   await review.close();
  }
- // Two reviews send one entry: the failure of one keeps the claim of the other, so a later offline save of the same form queues a separate entry, and discard waits while its send runs.
+ // Two reviews of one entry: while one sends it, the other can neither discard nor send it, and a later offline save of the same form queues a separate entry. A failed send keeps the entry, and the send of a closed tab ends with it, so the entry stays discardable.
  {
   const stamp=Date.now(),reviewed='Doppelt geprüft '+stamp,later='Nach dem Fehlschlag '+stamp,first=await context.newPage(),second=await context.newPage();
   for(const tab of [first,second])tab.on('pageerror',error=>report.errors.push(String(error)));
-  await page.goto(itemURL);must((await queueEntries()).length===0,'Parallel review check starts without pending changes');
+  await page.goto(itemURL);must((await queueEntries()).length===0,'Parallel review check starts without pending changes');const before=await editForm.locator('[name=name]').inputValue();
   await context.setOffline(true);await editForm.locator('[name=name]').fill(reviewed);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();const [queued]=await waitForQueue(1);await context.setOffline(false);
-  const isEntry=url=>url.pathname===queued.url;let releaseHeld;const held=new Promise(resolve=>{releaseHeld=resolve;});
-  await second.route(isEntry,async route=>{if(route.request().method()==='PATCH')await held;await route.continue();});
-  await first.route(isEntry,route=>route.request().method()==='PATCH'?route.abort('failed'):route.continue());
+  const isEntry=url=>url.pathname===queued.url,gates=[];let firstSends=0;
+  // Each PATCH of the second tab waits until the check opens its gate and then fails; the first tab counts its PATCH requests.
+  await second.route(isEntry,async route=>{if(route.request().method()!=='PATCH')return route.continue().catch(()=>{});await new Promise(resolve=>gates.push(resolve));await route.abort('failed').catch(()=>{});});
+  await first.route(isEntry,route=>{if(route.request().method()!=='PATCH')return route.continue();firstSends++;return route.abort('failed');});
   for(const tab of [first,second]){await tab.goto(base+'/settings');await tab.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await tab.locator('.queue-entry').filter({hasText:reviewed}).waitFor();}
-  const pending=second.locator('.queue-entry').filter({hasText:reviewed}),failing=first.locator('.queue-entry').filter({hasText:reviewed});
-  const sent=second.waitForRequest(request=>request.method()==='PATCH'&&isEntry(new URL(request.url())));
+  const pending=second.locator('.queue-entry').filter({hasText:reviewed}),other=first.locator('.queue-entry').filter({hasText:reviewed});
+  const pendingSend=pending.getByRole('button',{name:'Geprüft übertragen',exact:true}),pendingDiscard=pending.getByRole('button',{name:'Verwerfen',exact:true}),otherSend=other.getByRole('button',{name:'Geprüft übertragen',exact:true}),otherDiscard=other.getByRole('button',{name:'Verwerfen',exact:true});
+  const busy='Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.',firstToast=first.locator('#toast');
+  const answered=async()=>{for(let attempt=0;attempt<100&&(await firstToast.textContent())!==busy&&await other.count();attempt++)await first.waitForTimeout(50);return (await firstToast.textContent())===busy;};
+  let sent=second.waitForRequest(request=>request.method()==='PATCH'&&isEntry(new URL(request.url())));
   const lockedAtClick=await pending.evaluate(article=>{const buttons=[...article.querySelectorAll('button')],send=buttons.find(button=>button.textContent.trim()==='Geprüft übertragen'),discard=buttons.find(button=>button.textContent.trim()==='Verwerfen');send.click();return discard.disabled;});await sent;
-  must(lockedAtClick,'Discard is locked as soon as its send starts, before the send has claimed the entry');
-  const failingSend=failing.getByRole('button',{name:'Geprüft übertragen',exact:true});await failingSend.click();
-  for(let attempt=0;attempt<100&&await failingSend.isDisabled();attempt++)await first.waitForTimeout(50);
+  await sent;must(lockedAtClick,'Discard is locked as soon as its send starts, before the send has claimed the entry');
+  await otherDiscard.click();
+  must(await answered()&&await other.count()===1&&(await queueEntries()).some(entry=>entry.name===reviewed)&&await otherDiscard.isEnabled(),'Another review cannot discard an entry while its send runs, and says so');
+  await firstToast.evaluate(box=>{box.textContent='';});await otherSend.click();
+  must(await answered()&&firstSends===0&&await otherSend.isEnabled()&&await otherDiscard.isEnabled(),'Another review does not send an entry while its send runs');
   await context.setOffline(true);await editForm.locator('[name=name]').fill(later);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();for(let attempt=0;attempt<100&&!(await queueEntries()).some(entry=>entry.name===later);attempt++)await page.waitForTimeout(50);
-  must(JSON.stringify((await queueEntries()).map(entry=>entry.name).sort())===JSON.stringify([reviewed,later].sort()),'A failed send keeps the claim of a send still pending in another tab, so a later offline save queues a separate entry');
-  must(await pending.getByRole('button',{name:'Verwerfen',exact:true}).isDisabled()&&await failing.getByRole('button',{name:'Verwerfen',exact:true}).isEnabled(),'Discard waits while its send runs and returns after a failed send');
-  await context.setOffline(false);releaseHeld();
-  for(let attempt=0;attempt<200&&(await queueEntries()).some(entry=>entry.name===reviewed);attempt++)await page.waitForTimeout(50);
-  must(JSON.stringify((await queueEntries()).map(entry=>entry.name))===JSON.stringify([later]),'The pending send completes after the other one failed');
-  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===reviewed,'The reviewed edit is saved once');
+  must(JSON.stringify((await queueEntries()).map(entry=>entry.name).sort())===JSON.stringify([reviewed,later].sort()),'A pending send keeps its claim, so a later offline save queues a separate entry');
+  must(await pendingDiscard.isDisabled(),'Discard waits while its own send runs');
+  await context.setOffline(false);gates.shift()();
+  for(let attempt=0;attempt<200&&await pendingSend.isDisabled();attempt++)await second.waitForTimeout(50);
+  must(await pendingSend.isEnabled()&&await pendingDiscard.isEnabled()&&(await queueEntries()).some(entry=>entry.name===reviewed),'A failed send keeps the entry and returns Send and Discard');
+  sent=second.waitForRequest(request=>request.method()==='PATCH'&&isEntry(new URL(request.url())));await pendingSend.click();await sent;
+  await second.close();
+  let discarded=false;for(let attempt=0;attempt<20&&!discarded;attempt++){await firstToast.evaluate(box=>{box.textContent='';});await otherDiscard.click();for(let wait=0;wait<40&&await other.count()&&(await firstToast.textContent())!==busy;wait++)await first.waitForTimeout(50);discarded=!(await other.count());if(!discarded)await first.waitForTimeout(100);}
+  for(const open of gates.splice(0))open();
+  must(discarded&&JSON.stringify((await queueEntries()).map(entry=>entry.name))===JSON.stringify([later]),'Closing the tab of a pending send ends it, so another review can discard the entry');
+  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===before,'The failed and the interrupted send saved nothing');
   await page.evaluate(()=>new Promise((resolve,reject)=>{const open=indexedDB.open('household-offline',1);open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,tx=db.transaction('queue','readwrite');tx.objectStore('queue').clear();tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}));
   must((await queueEntries()).length===0,'Parallel review check leaves no pending changes');
-  await first.close();await second.close();
+  await first.close();
  }
  if(process.env.HOUSEHOLD_LOAD_CHECK==='1'){report.load=await require('./load-check.cjs')(page,bootstrap);must(true,'Bounded 1000-row concurrent workload meets recorded local latency budgets');}
  await require('./browser-public-cache.cjs')(page);must(true,'Service worker caches exactly eight anonymous locale shells, hashed public assets and one bounded language preference');

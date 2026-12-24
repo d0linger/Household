@@ -366,4 +366,24 @@ func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	if !shortened["Saved before"] || shortened["At the limit"] {
 		t.Fatal("the listing does not mark exactly the view whose search it shortened", shortened)
 	}
+	// Adopting the shortened search saves the view under its name again, also
+	// when the household holds 100 views; only a new name needs room.
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) SELECT $1,$2,'Filler '||g,'{}'::jsonb FROM generate_series(1,98) g`, f.identity.HouseholdID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	adopted := Record{"name": "Saved before", "filters": Record{"search": searches["Saved before"], "document_type": "invoice"}}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, adopted)); err != nil {
+		t.Fatal("saving a view under its existing name in a household with 100 views was refused:", err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", value.UUID(), 0, Record{"name": "One too many", "filters": Record{}})); err == nil {
+		t.Fatal("a view under a new name was saved in a household with 100 views")
+	}
+	var count int
+	var stored string
+	if err := f.owner.QueryRow(f.ctx, `SELECT count(*), max(filters->>'search') FILTER (WHERE name='Saved before') FROM documents.saved_views WHERE household_id=$1`, f.identity.HouseholdID).Scan(&count, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if count != 100 || stored != searches["Saved before"] {
+		t.Fatalf("the household holds %d views and the adopted view searches %d characters, want 100 and %d", count, len([]rune(stored)), value.SearchLimit)
+	}
 }

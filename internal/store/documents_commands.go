@@ -93,6 +93,10 @@ func (s *Store) documentSave(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 }
 
 func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, in DocumentCommand) (Record, error) {
+	// full reports that the household holds 100 saved views or rules: a new
+	// one is refused. A rule names the rule it updates by id; a view is saved
+	// by name, so the view case checks whether its name is new.
+	full := false
 	switch in.Action {
 	case "view", "rule_save":
 		var count int
@@ -104,7 +108,8 @@ func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+table+" WHERE household_id=$1", id.HouseholdID).Scan(&count); err != nil {
 			return nil, err
 		}
-		if count >= 100 && in.ID == "" {
+		full = count >= 100
+		if full && in.Action == "rule_save" && in.ID == "" {
 			return nil, Invalid{"Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"}
 		}
 	}
@@ -133,6 +138,17 @@ func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 			return nil, Invalid{"Ansicht ohne Seitencursor speichern"}
 		}
 		raw, _ := json.Marshal(v.Filters)
+		if full {
+			// Saving under a name the user already has replaces that view, so
+			// only a new name needs room, whatever id the command carries.
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents.saved_views WHERE household_id=$1 AND user_id=$2 AND name=$3)`, id.HouseholdID, id.UserID, v.Name).Scan(&exists); err != nil {
+				return nil, err
+			}
+			if !exists {
+				return nil, Invalid{"Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"}
+			}
+		}
 		var rid string
 		err := tx.QueryRow(ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) VALUES($1,$2,$3,$4) ON CONFLICT(household_id,user_id,name) DO UPDATE SET filters=excluded.filters,version=documents.saved_views.version+1 RETURNING id`, id.HouseholdID, id.UserID, v.Name, raw).Scan(&rid)
 		return Record{"id": rid}, err
