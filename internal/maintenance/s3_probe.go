@@ -10,13 +10,19 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
+// newS3Client addresses the bucket of connection path-style, as every S3
+// access of the backup service does.
+func newS3Client(connection config.S3Connection) (*minio.Client, error) {
+	return minio.New(connection.Endpoint, &minio.Options{
+		Creds:  credentials.NewStaticV4(connection.AccessKey, connection.SecretKey, ""),
+		Secure: connection.Secure, Region: connection.Region, BucketLookup: minio.BucketLookupPath,
+	})
+}
+
 func testS3Bucket(ctx context.Context, target config.S3Connection) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	client, err := minio.New(target.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(target.AccessKey, target.SecretKey, ""),
-		Secure: target.Secure, Region: target.Region, BucketLookup: minio.BucketLookupPath,
-	})
+	client, err := newS3Client(target)
 	if err != nil {
 		return &ToolError{Program: "s3", Code: "repository_unreachable", err: err}
 	}

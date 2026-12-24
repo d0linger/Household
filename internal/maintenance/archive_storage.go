@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 func archiveObject(target config.BackupTarget, name string) (*minio.Client, string, string, error) {
@@ -39,10 +38,7 @@ func archiveObject(target config.BackupTarget, name string) (*minio.Client, stri
 		return nil, "", "", err
 	}
 	_, prefix, _ := strings.Cut(strings.TrimPrefix(repository.Path, "/"), "/")
-	client, err := minio.New(s3.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(s3.AccessKey, s3.SecretKey, ""),
-		Secure: s3.Secure, Region: s3.Region, BucketLookup: minio.BucketLookupPath,
-	})
+	client, err := newS3Client(s3)
 	return client, s3.Bucket, path.Join(prefix, name), err
 }
 
