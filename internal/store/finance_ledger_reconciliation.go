@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 
 	"household/internal/auth"
 	"household/internal/finance"
@@ -131,11 +132,24 @@ func financeReconciliationCommand(ctx context.Context, tx pgx.Tx, id auth.Identi
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		_, err = tx.Exec(ctx, `INSERT INTO expenses.reconciliation_items(id,household_id,reconciliation_id,movement_id,reviewed_event_version,reviewed_movement_version,amount_minor,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, finance.StableID(c.ID, "posting/"+String(row["id"])), id.HouseholdID, c.ID, row["id"], Int(row["event_version"]), Int(row["movement_version"]), row["amount_minor"], id.UserID)
-		if err != nil {
-			return nil, err
+	// One statement stores all reviewed postings, in statement order, instead
+	// of one round trip per item for up to 10000 items.
+	itemIDs, movements := make([]string, len(rows)), make([]string, len(rows))
+	eventVersions, movementVersions, amounts := make([]int64, len(rows)), make([]int64, len(rows)), make([]int64, len(rows))
+	for i, row := range rows {
+		amount, parseErr := strconv.ParseInt(String(row["amount_minor"]), 10, 64)
+		if parseErr != nil {
+			return nil, finance.ErrMoney
 		}
+		itemIDs[i], movements[i] = finance.StableID(c.ID, "posting/"+String(row["id"])), String(row["id"])
+		eventVersions[i], movementVersions[i], amounts[i] = Int(row["event_version"]), Int(row["movement_version"]), amount
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO expenses.reconciliation_items(id,household_id,reconciliation_id,movement_id,reviewed_event_version,reviewed_movement_version,amount_minor,created_by)
+SELECT item.id,$1,$2,item.movement_id,item.event_version,item.movement_version,item.amount_minor,$3
+FROM unnest($4::uuid[],$5::uuid[],$6::bigint[],$7::bigint[],$8::bigint[]) WITH ORDINALITY AS item(id,movement_id,event_version,movement_version,amount_minor,position)
+ORDER BY item.position`, id.HouseholdID, c.ID, id.UserID, itemIDs, movements, eventVersions, movementVersions, amounts)
+	if err != nil {
+		return nil, err
 	}
 	var version int64
 	err = tx.QueryRow(ctx, `UPDATE expenses.reconciliations SET state='confirmed',confirmed_by=$3,confirmed_at=clock_timestamp() WHERE household_id=$1 AND id=$2 RETURNING version`, id.HouseholdID, c.ID, id.UserID).Scan(&version)
