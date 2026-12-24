@@ -490,3 +490,13 @@ test('a blocked legacy store cannot hold logout cleanup indefinitely or claim su
 test('missing cleanup code is an honest failure after the remaining namespaces are attempted',async()=>{
   const env=cleanupHarness({missing:true});await assert.rejects(env.reset(true),/nicht vollständig gelöscht/);assert.deepEqual(env.calls,['queue','pantry','push']);
 });
+test('a shared file whose name is cut inside an emoji is still parked under a readable name',async()=>{
+  const stored=new Map(),handlers={},self={location:{origin:'https://household.example.invalid'},addEventListener(name,fn){(handlers[name]??=[]).push(fn);}};
+  class StubResponse{constructor(body,init={}){this.body=body;this.headers=new Map(Object.entries(init.headers||{}));}static redirect(location,status){return {location,status};}}
+  vm.runInNewContext(cacheRuntime,{self,caches:{async open(){return {async put(key,value){stored.set(key,value);}};}},URL,Set,File,Response:StubResponse,crypto:{randomUUID:()=>'share-1'},CACHE:'household-current',ASSETS:[],PRECACHE:[],fetch:async()=>{throw Error('offline');}});
+  // The 200-unit cap falls between the two halves of the emoji.
+  const file=new File([new Uint8Array([37,80,68,70])],'a'.repeat(199)+'\u{1F600}.pdf',{type:'application/pdf'});
+  let pending;for(const handler of handlers.fetch)handler({request:{url:'https://household.example.invalid/share',method:'POST',formData:async()=>({getAll:()=>[file]})},respondWith(value){pending=value;}});
+  assert.deepEqual(await pending,{location:'/share',status:303});
+  assert.equal(decodeURIComponent(stored.get('/share/parked/share-1-0')?.headers.get('X-Share-Name')),'a'.repeat(199));
+});
