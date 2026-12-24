@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"household/internal/auth"
 	"household/internal/module"
 )
 
@@ -29,6 +30,31 @@ func TestLanguageSwitchAccessibleNameStartsWithVisibleLabel(t *testing.T) {
 			match := button.FindStringSubmatch(output.String())
 			if len(match) != 3 || !strings.HasPrefix(match[1], match[2]+" ") {
 				t.Fatalf("language control must start its accessible name with its visible label: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestSidebarAndTrayNameTheRoleInThePageLanguage(t *testing.T) {
+	s := serviceWorkerTestServer(t)
+	for _, tc := range []struct{ locale, role, want string }{
+		{"de", "admin", "Administrator"}, {"de", "editor", "Bearbeiter"}, {"de", "reader", "Leser"},
+		{"en", "admin", "Administrator"}, {"en", "editor", "Editor"}, {"en", "reader", "Reader"},
+	} {
+		t.Run(tc.locale+"/"+tc.role, func(t *testing.T) {
+			tmpl := s.templates
+			if tc.locale == "en" {
+				tmpl = s.templatesEN
+			}
+			page := Page{Locale: tc.locale, ReturnTo: "/", User: auth.Identity{UserID: "synthetic-user", DisplayName: "Synthetic Person", Role: tc.role}}
+			for name, want := range map[string]string{"page": "<small>" + tc.want + "</small>", "navigation-tray": `<p class="tray-role">` + tc.want + "</p>"} {
+				var output bytes.Buffer
+				if err := tmpl.ExecuteTemplate(&output, name, page); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if !strings.Contains(output.String(), want) {
+					t.Fatalf("%s must name the %s role as %q", name, tc.role, tc.want)
+				}
 			}
 		})
 	}
