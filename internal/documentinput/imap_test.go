@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -336,7 +337,7 @@ func TestIMAPPollKeepsTheCursorOnSessionFailures(t *testing.T) {
 	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, cut: 6}
 	start := Cursor{UIDValidity: 9, LastUID: 4}
 	rows, cursor, _, err := server.poll(t, start)
-	if err == nil || rows != nil || cursor != start {
+	if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
 }

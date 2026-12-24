@@ -82,7 +82,9 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	case "imap":
 		candidates, next, err = documentinput.IMAP(ctx, w.Cfg.DocumentInputs, cursor)
 	case "paperless":
-		candidates, next, err = documentinput.Paperless(ctx, w.Cfg.DocumentInputs, cursor)
+		candidates, next, err = documentinput.Paperless(ctx, w.Cfg.DocumentInputs, cursor, func(keys []string) (map[string]bool, error) {
+			return w.importedDocumentKeys(ctx, source, keys)
+		})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -155,6 +157,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			if reason != "" {
 				if w.Log != nil {
 					w.Log.Warn("document input item rejected", "source_id", source, "reason", reason)
+				}
+				if adapter == "paperless" {
+					// Its sweep would download it again on every pass.
+					next.RejectPaperless(candidate.Key)
 				}
 				continue
 			}
@@ -246,4 +252,22 @@ func documentInputMedia(raw []byte) (string, error) {
 		return "", errors.New("document input image is corrupt")
 	}
 	return "image/" + format, nil
+}
+
+// importedDocumentKeys reports which of keys the source has already imported,
+// so its Paperless sweep does not download them again.
+func (w *Worker) importedDocumentKeys(ctx context.Context, source string, keys []string) (map[string]bool, error) {
+	rows, err := w.Pool.Query(ctx, `SELECT DISTINCT remote_key FROM documents.import_receipts WHERE source_id=$1 AND remote_key=ANY($2)`, source, keys)
+	if err != nil {
+		return nil, err
+	}
+	imported, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(imported))
+	for _, key := range imported {
+		known[key] = true
+	}
+	return known, nil
 }

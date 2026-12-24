@@ -341,3 +341,51 @@ func TestDocumentInputsWorkerEndsAJobForAnUnavailableAdapter(t *testing.T) {
 		t.Fatalf("an unavailable adapter counted as an input failure: %+v", source)
 	}
 }
+
+// Every Paperless poll downloaded the originals on its page again and
+// discarded them as duplicates (G032). The worker passes its import receipts,
+// so a document it imported is not downloaded again, and it remembers a
+// document it rejected (here a plain text original).
+func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testing.T) {
+	f := newIntegrationFixture(t)
+	var mu sync.Mutex
+	downloads := map[string]int{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/documents/":
+			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Receipt","original_file_name":"receipt.pdf"},{"id":43,"title":"Note","original_file_name":"note.txt"}]}`)
+		case "/api/documents/42/download/", "/api/documents/43/download/":
+			mu.Lock()
+			downloads[r.URL.Path]++
+			mu.Unlock()
+			if strings.Contains(r.URL.Path, "/42/") {
+				_, _ = io.WriteString(w, "%PDF-1.4\npaperless original\n")
+			} else {
+				_, _ = io.WriteString(w, "plain text is not a document original")
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	w, approve := f.intakeWorker(t, "paperless", documentinput.Config{PaperlessURL: server.URL, PaperlessToken: "paperless-test-token", PaperlessTag: 17, RootCAs: roots})
+	approve(0)
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("first poll", err)
+	}
+	approve(1) // a new approval version schedules the next poll at once
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("second poll", err)
+	}
+	var documents, polls int
+	if err := f.owner.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM documents.documents),(SELECT count(*) FROM core.jobs WHERE kind='document_input' AND state='done')`).Scan(&documents, &polls); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if documents != 1 || polls != 2 || downloads["/api/documents/42/download/"] != 1 || downloads["/api/documents/43/download/"] != 1 {
+		t.Fatalf("documents=%d finished polls=%d downloads=%v", documents, polls, downloads)
+	}
+}

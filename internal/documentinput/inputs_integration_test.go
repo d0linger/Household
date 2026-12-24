@@ -78,18 +78,20 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	cfg := Config{PaperlessURL: server.URL, PaperlessToken: "private-test-token", PaperlessTag: 17, RootCAs: roots}
-	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{})
+	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{}, nil)
 	if err != nil || len(rows) != 1 || rows[0].Key != "42" || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
 		t.Fatal(rows, cursor, err)
 	}
 	untrusted := cfg
 	untrusted.RootCAs = nil
-	if _, _, err = Paperless(context.Background(), untrusted, Cursor{}); err == nil {
+	if _, _, err = Paperless(context.Background(), untrusted, Cursor{}, nil); err == nil {
 		t.Fatal("untrusted TLS certificate accepted")
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) != 2 {
+	// The newest tagged documents, the one original, then the sweep page,
+	// which does not download the same original twice.
+	if len(requests) != 3 || !strings.Contains(requests[0], "ordering=-id") || !strings.Contains(requests[1], "/api/documents/42/download/") || !strings.Contains(requests[2], "ordering=id&page=1") {
 		t.Fatal(requests)
 	}
 }
