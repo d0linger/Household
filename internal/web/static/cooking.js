@@ -2,6 +2,8 @@
 const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis.HouseholdI18n; if (i18n) return i18n.t(source, ...args); let index = 0; return args.length ? source.replace(/%%|%[sdv]/g, token => token === '%%' ? '%' : String(args[index++] ?? '')) : source; };
 
 (function(){
+  // A stored portion count such as "4.000000" reads "4 Portionen"; exactly one portion is singular.
+  function portions(value){const raw=String(value??''),shown=globalThis.HouseholdI18n?.quantity(raw)??raw;return shown+(/^1(?:\.0+)?$/.test(raw)?_householdText_cooking_js(" Portion"):_householdText_cooking_js(" Portionen"));}
   function remaining(timer,now){if(timer.state==='running'&&timer.deadline)return Math.max(0,Date.parse(timer.deadline)-now);if(timer.state==='paused')return Math.max(0,timer.remaining_millis||0);return 0;}
   function duration(ms){const seconds=Math.ceil(Math.max(0,ms)/1000);return[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':');}
   const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,scope=/^[0-9a-f]{64}$/;
@@ -136,7 +138,7 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
   function renderSession(){
     const currentKeys=new Set(session.timers.map(timer=>timer.id+':'+timer.version));for(const history of [announced,audible])for(const key of history)if(!currentKeys.has(key))history.delete(key);
     const active=session.state==='active';$('#cooking-title').textContent=session.source.recipe.title;$('#cooking-session').hidden=false;
-    $('#cooking-source-version').textContent=_householdText_cooking_js("Rezeptstand ")+session.source_revision+_householdText_cooking_js(" · Persönliche Kochsitzung · ")+session.servings+_householdText_cooking_js(" Portionen");
+    $('#cooking-source-version').textContent=_householdText_cooking_js("Rezeptstand ")+session.source_revision+_householdText_cooking_js(" · Persönliche Kochsitzung · ")+portions(session.servings);
     const form=$('#cooking-portions-form');if(!portionsTouched)form.elements.servings.value=session.servings;
     const step=session.source.steps[session.current_step];$('#cooking-step-title').textContent=_householdText_cooking_js("Schritt ")+(session.current_step+1)+_householdText_cooking_js(" von ")+session.source.steps.length;$('#cooking-step-title').tabIndex=-1;$('#cooking-instruction').textContent=step.instruction;
     $('#cooking-progress').max=session.source.steps.length;$('#cooking-progress').value=session.current_step+1;

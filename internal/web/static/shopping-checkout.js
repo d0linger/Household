@@ -26,6 +26,8 @@ if(typeof document!=='undefined')(() => {
   const root=document.querySelector('#checkout');if(!root)return;
   const $=s=>root.querySelector(s),form=$('#checkout-line'),confirmForm=$('#checkout-confirm-form'),fields=form.elements;
   const {convert,minor,money}=HouseholdCheckoutValues,unit=v=>v==='piece'?_householdText_shopping_checkout_js("Stück"):v;
+  // Stored decimals such as "1.000000" show without trailing zeros in the page language.
+  const amount=value=>globalThis.HouseholdI18n?.quantity(value)??String(value??'');
   const url='/api/v1/shopping/lists/'+root.dataset.list+'/checkout',draft=new Map();
   let source,position=0,busy=false,pending,receiptRows=[];
   const node=(tag,text,className)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;};
@@ -45,8 +47,8 @@ if(typeof document!=='undefined')(() => {
     const item=current(),saved=draft.get(item.id)||{},purchased=Boolean(item.checked_at)&&item.availability!=='unavailable';
     $('#checkout-progress').textContent=_householdText_shopping_checkout_js("Position ")+(position+1)+_householdText_shopping_checkout_js(" von ")+source.items.length;
     $('#checkout-name').textContent=item.name;
-    const plan=$('#checkout-plan');plan.replaceChildren(node('p',_householdText_shopping_checkout_js("Geplant: ")+(item.quantity||_householdText_shopping_checkout_js("ohne Menge"))+' '+unit(item.unit_code||'')+_householdText_shopping_checkout_js(" · Schätzung ")+money(item.estimate_minor)));
-    if(item.product)plan.append(node('p',(item.availability==='substituted'?_householdText_shopping_checkout_js("Gewählter Ersatz: "):_householdText_shopping_checkout_js("Produkt: "))+item.product.name+' · '+(item.product.brand||'')+' · '+item.product.pack_quantity+' '+unit(item.product.pack_unit)+_householdText_shopping_checkout_js(" pro Packung.")));
+    const plan=$('#checkout-plan');plan.replaceChildren(node('p',_householdText_shopping_checkout_js("Geplant: ")+(item.quantity?amount(item.quantity):_householdText_shopping_checkout_js("ohne Menge"))+' '+unit(item.unit_code||'')+_householdText_shopping_checkout_js(" · Schätzung ")+money(item.estimate_minor)));
+    if(item.product)plan.append(node('p',(item.availability==='substituted'?_householdText_shopping_checkout_js("Gewählter Ersatz: "):_householdText_shopping_checkout_js("Produkt: "))+item.product.name+' · '+(item.product.brand||'')+' · '+amount(item.product.pack_quantity)+' '+unit(item.product.pack_unit)+_householdText_shopping_checkout_js(" pro Packung.")));
     if(item.price_observation)plan.append(node('p',_householdText_shopping_checkout_js("Preisquelle: ")+item.price_observation.observed_on+' · '+money(item.price_observation.price_minor)+_householdText_shopping_checkout_js(" für ")+item.price_observation.quantity+' '+unit(item.price_observation.unit_code)+'.','fine'));
     plan.append(node('p',purchased?_householdText_shopping_checkout_js("Als gekauft markiert. Tatsächliche Menge und Verwendung prüfen."):_householdText_shopping_checkout_js("Offen oder nicht verfügbar. Diese Position ausdrücklich auslassen; zum Ändern zuerst zur Liste zurückkehren.")));
     fields.decision.replaceChildren(new Option(_householdText_shopping_checkout_js("Bitte ausdrücklich wählen"),''));

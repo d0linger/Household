@@ -91,3 +91,26 @@ test('generic date-time fields show and read household wall-clock time with the 
   assert.equal(civilInstant('2026-01-15 08:08',vienna),'');
   for(const wall of ['2026-01-15T08:08','2026-10-25T01:59','2026-10-25T03:00'])assert.equal(civilValue(civilInstant(wall,vienna),vienna),wall,'round trip '+wall);
 });
+test('stored decimals and second counts read naturally in both languages without rounding',()=>{
+ const en=runtime('en-GB').HouseholdI18n,de=runtime('de-AT').HouseholdI18n;
+ assert.equal(typeof de.quantity,'function','Pages share one display helper for stored decimals');assert.equal(typeof de.duration,'function','Pages share one duration helper');
+ for(const [stored,german,english] of [['1.000000','1','1'],['2.500000','2,5','2.5'],['455.250000','455,25','455.25'],['0.000001','0,000001','0.000001'],['12','12','12']]){assert.equal(de.quantity(stored),german);assert.equal(en.quantity(stored),english);}
+ assert.equal(de.quantity('ohne Zahl'),'ohne Zahl');assert.equal(de.exactDecimal('1.000000'),'1,000000','Without trim the exact digits stay');
+ for(const [seconds,german,english] of [[1987200,'23 Tage','23 days'],[2100,'35 Minuten','35 minutes'],[5400,'1 Stunde 30 Minuten','1 hour 30 minutes'],[90061,'1 Tag 1 Stunde','1 day 1 hour'],[45,'45 Sekunden','45 seconds']]){assert.equal(de.duration(seconds),german);assert.equal(en.duration(seconds),english);}
+ assert.throws(()=>de.duration(-1),{name:'RangeError'});assert.throws(()=>de.duration(1.5),{name:'RangeError'});
+});
+test('checkout, cooking, pantry comparison and meter costs show stored values in the page language',()=>{
+ const site=(lang,file,...markers)=>{const context=runtime(lang),lines=fs.readFileSync(path.join(root,'internal/web/static',file),'utf8').split('\n');
+  const helper=lines.find(line=>line.startsWith('const _householdText_'));const picked=markers.map(marker=>{const index=lines.findIndex(line=>line.includes(marker));assert.ok(index>=0,file+' has '+marker);return index;});
+  // A marker pair selects a block (start and end line); a single marker selects its line.
+  const block=picked.length>1?lines.slice(picked[0],picked.at(-2)+1).concat(lines[picked.at(-1)]):[lines[picked[0]]];
+  vm.runInContext([helper,...block].join('\n')+'\nthis.result='+markers.at(-1).match(/(\w+)\s*=?\s*(?:value|v|seconds)?=>|function (\w+)/).slice(1).find(Boolean)+';',context);return context.result;};
+ const checkout=lang=>site(lang,'shopping-checkout.js','const amount=value=>'),cooking=lang=>site(lang,'cooking.js','function portions(value)');
+ const pantry=lang=>site(lang,'ingredient-pantry.js','const HouseholdIngredientDisplay','})();','portions=v=>');
+ const meters=lang=>site(lang,'meters-finance.js','const duration=seconds=>');
+ assert.equal(checkout('de-AT')('1.000000'),'1');assert.equal(checkout('en-GB')('2.500000'),'2.5');assert.equal(checkout('de-AT')('2.500000'),'2,5');
+ assert.equal(cooking('de-AT')('4.000000'),'4 Portionen');assert.equal(cooking('de-AT')('1.000000'),'1 Portion');assert.equal(cooking('en-GB')('1.000000'),'1 serving');assert.equal(cooking('en-GB')('2.500000'),'2.5 servings');
+ assert.equal(pantry('de-AT')('2.000000'),'2 Portionen');assert.equal(pantry('de-AT')('1.000000'),'1 Portion');assert.equal(pantry('en-GB')('2.500000'),'2.5 servings');
+ assert.equal(meters('de-AT')(1987200),'23 Tage');assert.equal(meters('en-GB')('5400'),'1 hour 30 minutes');
+ const en=runtime('en-GB').HouseholdI18n;assert.equal(en.t('Für %s fehlt ein gültiger Tarif. Diese Zeit wird nicht als kostenlos gerechnet.','23 days'),'No valid tariff covers 23 days. This time is not treated as free of charge.');
+});
