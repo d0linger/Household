@@ -238,10 +238,7 @@ func (s *Store) financeTransaction(ctx context.Context, id auth.Identity, key, r
 	if !value.ValidUUID(key) || !value.ValidUUID(requestID) {
 		return nil, Invalid{"Gültige Vorgangskennung erforderlich"}
 	}
-	var checkedPayload json.RawMessage
-	if err := decodeFinancePayload(command.Payload, &checkedPayload); err != nil {
-		return nil, err
-	}
+	// FinanceCommandHash decodes and checks the payload before hashing it.
 	encodedHash, err := FinanceCommandHash(command)
 	if err != nil {
 		return nil, err

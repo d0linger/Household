@@ -76,7 +76,7 @@ func (s *Store) SaveExpense(ctx context.Context, id auth.Identity, key, requestI
 	}
 	defer rollback(tx)
 	var scope ExpenseBundle
-	if err = readExpenseBundleScope(ctx, tx, id, &scope); err != nil {
+	if _, err = readExpenseBundleScope(ctx, tx, id, &scope); err != nil {
 		return ExpenseEditReceipt{}, err
 	}
 	if scope.Currency != "EUR" {

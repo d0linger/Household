@@ -80,7 +80,8 @@ func (s *Store) ExpenseBundle(ctx context.Context, id auth.Identity, entry strin
 	}
 	defer rollback(tx)
 	out := ExpenseBundle{Lines: []ExpenseBundleLine{}, Baseline: []expenseedit.LineVersion{}, SumMinor: "0"}
-	if err = readExpenseBundleScope(ctx, tx, id, &out); err != nil {
+	scope, err := readExpenseBundleScope(ctx, tx, id, &out)
+	if err != nil {
 		return ExpenseBundle{}, err
 	}
 	zone, err := time.LoadLocation(out.Timezone)
@@ -98,10 +99,6 @@ func (s *Store) ExpenseBundle(ctx context.Context, id auth.Identity, entry strin
 	if entry == "" {
 		out.Header = ExpenseHeader{OccurredOn: out.Today, Kind: "expense", State: "draft"}
 	} else {
-		scope, scopeErr := readFinancialScope(ctx, tx, id)
-		if scopeErr != nil {
-			return ExpenseBundle{}, scopeErr
-		}
 		out.AccessVersion, err = readFinancialAccessVersion(ctx, tx, scope, entry)
 		if err != nil {
 			return ExpenseBundle{}, err
@@ -138,13 +135,15 @@ func (s *Store) ExpenseBundle(ctx context.Context, id auth.Identity, entry strin
 	return out, nil
 }
 
-func readExpenseBundleScope(ctx context.Context, tx pgx.Tx, id auth.Identity, out *ExpenseBundle) error {
+// readExpenseBundleScope reads the household scope once per bundle and
+// copies its presentation facts into out.
+func readExpenseBundleScope(ctx context.Context, tx pgx.Tx, id auth.Identity, out *ExpenseBundle) (financialScope, error) {
 	scope, err := readFinancialScope(ctx, tx, id)
 	if err != nil {
-		return err
+		return financialScope{}, err
 	}
 	out.Timezone, out.Currency, out.ReadAt, out.Generation = scope.timezone, scope.currency, scope.readAt, scope.generation
-	return nil
+	return scope, nil
 }
 
 func readExpenseBundleContent(ctx context.Context, tx pgx.Tx, id auth.Identity, entry string, out *ExpenseBundle) error {

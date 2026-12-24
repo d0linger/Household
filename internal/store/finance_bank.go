@@ -191,8 +191,9 @@ func financeBankReviewTx(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 		suffix = " FOR UPDATE NOWAIT"
 	}
 	var raw []byte
-	err = tx.QueryRow(ctx, `SELECT to_jsonb(b) FROM core.import_batches b WHERE household_id=$1 AND id=$2
- AND module_id='expenses' AND entity='bank' AND purpose='finance_bank' AND module_generation=$3 AND created_by=$4`+suffix, id.HouseholdID, batch, scope.generation, id.UserID).Scan(&raw)
+	var sourceHash string
+	err = tx.QueryRow(ctx, `SELECT to_jsonb(b),encode(b.source_hash,'hex') FROM core.import_batches b WHERE household_id=$1 AND id=$2
+ AND module_id='expenses' AND entity='bank' AND purpose='finance_bank' AND module_generation=$3 AND created_by=$4`+suffix, id.HouseholdID, batch, scope.generation, id.UserID).Scan(&raw, &sourceHash)
 	if err != nil {
 		return nil, financeNoRows(err)
 	}
@@ -236,10 +237,6 @@ func financeBankReviewTx(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 	}
 	if len(items) != int(Int(b["row_count"])) || len(items) > 500 {
 		return nil, Invalid{"Bankvorschau enthält keine vollständige Zeilenbasis"}
-	}
-	var sourceHash string
-	if err = tx.QueryRow(ctx, "SELECT encode(source_hash,'hex') FROM core.import_batches WHERE id=$1", batch).Scan(&sourceHash); err != nil {
-		return nil, err
 	}
 	return Record{"id": batch, "version": b["version"], "generation": scope.generation, "access_version": stamp, "expires_at": expires,
 		"account_id": b["account_id"], "profile_id": b["profile_id"], "source_hash": sourceHash, "rows": items, "warnings": []string{"Alle importierten Zeilen werden prüfbare Entwürfe. Ähnliche Zahlungen sind keine sichere Dublettenidentität."}, "stored": b}, nil
