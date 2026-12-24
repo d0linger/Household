@@ -25,7 +25,7 @@ func (s *Store) financeRecurrenceCommand(ctx context.Context, tx pgx.Tx, id auth
 		if err := decodeFinancePayload(c.Payload, &in); err != nil {
 			return nil, err
 		}
-		if !finance.CivilDate(in.Through) {
+		if !value.Date(in.Through) {
 			return nil, Invalid{"Gültigen letzten Fälligkeitstag auswählen"}
 		}
 		template, err := financeSupportRecord(ctx, tx, id, scope, "recurring_templates", c.ID, true)
@@ -60,8 +60,8 @@ func (s *Store) financeRecurrenceCommand(ctx context.Context, tx pgx.Tx, id auth
 	if in.TemplateKind == "" {
 		in.TemplateKind = "expense"
 	}
-	if !financeText(in.Name, 1, 100) || !finance.CivilDate(in.AnchorOn) || in.EndsOn != nil && (!finance.CivilDate(*in.EndsOn) || *in.EndsOn < in.AnchorOn) ||
-		!slices.Contains([]string{"day", "week", "month", "year"}, in.RepeatUnit) || in.RepeatInterval < 1 || in.RepeatInterval > 365 ||
+	if !financeText(in.Name, 1, 100) || !value.Date(in.AnchorOn) || in.EndsOn != nil && (!value.Date(*in.EndsOn) || *in.EndsOn < in.AnchorOn) ||
+		!slices.Contains([]string{"day", "week", "month", "year"}, in.RepeatUnit) || in.RepeatInterval < 1 || in.RepeatInterval > financeRepeatIntervalLimit ||
 		!slices.Contains([]string{"clamp", "skip"}, in.MonthdayPolicy) || len(in.Template) > 65536 || !slices.Contains([]string{"expense", "income"}, in.TemplateKind) {
 		return nil, Invalid{"Vorlage, feste Kalenderregel und begrenzten Entwurf prüfen"}
 	}
@@ -173,6 +173,10 @@ func financeValidateRecurrenceTemplate(ctx context.Context, tx pgx.Tx, id auth.I
 	return refs, nil
 }
 
+// financeRepeatIntervalLimit matches the stored recurring_templates check
+// (repeat_interval BETWEEN 1 AND 366).
+const financeRepeatIntervalLimit = 366
+
 // financeRecurrenceStartIndex returns a recurrence index whose occurrence is
 // not after `after`, or 0. Occurrences grow with their index, so starting the
 // search there finds the same next occurrence as starting at the anchor.
@@ -184,12 +188,15 @@ func financeRecurrenceStartIndex(start time.Time, after, unit string, interval i
 	if err != nil || !limit.After(start) {
 		return 0
 	}
+	// Both dates are UTC midnights. Unix seconds give the exact day count;
+	// time.Duration saturates after about 292 years, and civil dates span 300.
+	days := int((limit.Unix() - start.Unix()) / 86400)
 	var steps int
 	switch unit {
 	case "day":
-		steps = int(limit.Sub(start).Hours()/24) / interval
+		steps = days / interval
 	case "week":
-		steps = int(limit.Sub(start).Hours()/24) / (interval * 7)
+		steps = days / (interval * 7)
 	case "month", "year":
 		months := (limit.Year()-start.Year())*12 + int(limit.Month()) - int(start.Month())
 		step := interval
@@ -206,7 +213,7 @@ func financeRecurrenceStartIndex(start time.Time, after, unit string, interval i
 // 31January to February never turns March's schedule into the28th.
 func financeNextRecurrence(anchor, after, through, unit string, interval int, policy string) (string, error) {
 	start, err := time.Parse(time.DateOnly, anchor)
-	if err != nil || !finance.CivilDate(anchor) || !finance.CivilDate(through) || interval < 1 || interval > 365 ||
+	if err != nil || !value.Date(anchor) || !value.Date(through) || interval < 1 || interval > financeRepeatIntervalLimit ||
 		!slices.Contains([]string{"day", "week", "month", "year"}, unit) || !slices.Contains([]string{"clamp", "skip"}, policy) {
 		return "", Invalid{"Gespeicherte Kalenderregel ist ungültig"}
 	}

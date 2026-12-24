@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -293,6 +294,40 @@ func TestFinanceNextRecurrenceSkipsAheadWithIdenticalResults(t *testing.T) {
 	}
 	if count != 366 {
 		t.Fatalf("daily projection produced %d lookups, want 366", count)
+	}
+}
+
+func TestFinanceRecurrenceSpansAllCivilDates(t *testing.T) {
+	start := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
+	// 1900-01-01 to 2200-12-31 is 109937 days, beyond the 292 years a
+	// time.Duration holds.
+	if got := financeRecurrenceStartIndex(start, "2200-12-31", "day", 1); got != 109937 {
+		t.Fatalf("daily start index across three centuries = %d, want 109937", got)
+	}
+	if got := financeRecurrenceStartIndex(start, "2200-12-31", "week", 2); got != 109937/14 {
+		t.Fatalf("fortnightly start index across three centuries = %d, want %d", got, 109937/14)
+	}
+	next, err := financeNextRecurrence("1900-01-01", "2200-12-30", "2200-12-31", "day", 1, "clamp")
+	if err != nil || next != "2200-12-31" {
+		t.Fatalf("next daily occurrence = %q %v, want 2200-12-31", next, err)
+	}
+	// The stored check allows every 366 days; the reviewed rule must too.
+	next, err = financeNextRecurrence("2024-01-01", "2024-01-01", "2026-12-31", "day", 366, "clamp")
+	if err != nil || next != "2025-01-01" {
+		t.Fatalf("interval 366 = %q %v, want 2025-01-01", next, err)
+	}
+	if _, err = financeNextRecurrence("2024-01-01", "", "2026-12-31", "day", 367, "clamp"); err == nil {
+		t.Fatal("interval 367 accepted")
+	}
+}
+
+func TestFinanceBankDecisionsSortWithoutOverflow(t *testing.T) {
+	decisions := []FinanceBankDecision{{RowNumber: math.MaxInt}, {RowNumber: -2}, {RowNumber: 3}, {RowNumber: math.MinInt}}
+	sortFinanceBankDecisions(decisions)
+	for i, want := range []int{math.MinInt, -2, 3, math.MaxInt} {
+		if decisions[i].RowNumber != want {
+			t.Fatalf("decision order %v; want ascending row numbers", decisions)
+		}
 	}
 }
 
