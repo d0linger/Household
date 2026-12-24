@@ -258,9 +258,15 @@ test('icons inside range and with blocks keep the page context', () => {
   assert.deepEqual(found, []);
 });
 
-test('empty and first-run states stay legible and links never carry placeholder IDs (item 6)', () => {
-  assert.match(read('internal/web/static/app.css'), /:is\(#finance-summary,#finance-chart,#fm-summary\)\{[^}]*--paper-material:var\(--data-ground\)/, 'data surfaces repaint the empty state fill (F-N02)');
-  assert.match(read('internal/web/static/today.css'), /\.today-shopping:has\(\.shopping-art\)\{min-height:clamp\(240px,57vw,330px\)\}/, 'the card reserves the art height (F-N07)');
+test('data surfaces repaint the empty state fill (F-N02)', () => {
+  assert.match(read('internal/web/static/app.css'), /:is\(#finance-summary,#finance-chart,#fm-summary\)\{[^}]*--paper-material:var\(--data-ground\)/);
+});
+
+test('the Today shopping card reserves the art height (F-N07)', () => {
+  assert.match(read('internal/web/static/today.css'), /\.today-shopping:has\(\.shopping-art\)\{min-height:clamp\(240px,57vw,330px\)\}/);
+});
+
+test('links never carry placeholder IDs (F-N21)', () => {
   const cooking = read('internal/web/templates/cooking.html');
   assert.match(cooking, /<div class="actions">\{\{if and \(eq \.Record\.kind "history"\) \.Record\.id\}\}<a class="button" href="\/m\/recipes\/cooking\/history\/\{\{\.Record\.id\}\}\/stock">/);
   assert.equal([...cooking.matchAll(/history\/\{\{\.Record\.id\}\}|source_id=\{\{\.Record\.id\}\}/g)].length, 2);
