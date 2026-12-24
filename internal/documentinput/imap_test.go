@@ -2,6 +2,7 @@ package documentinput
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -84,7 +85,13 @@ type pipeIMAP struct {
 	cut uint32
 	// silentSearch completes UID SEARCH without the untagged SEARCH line.
 	silentSearch bool
-	commands     []string
+	// clock, when set, is the session's context: each command takes what
+	// cost says of its time, and once that is used up the server stops
+	// answering, so the client's next read times out.
+	clock    *pollClock
+	cost     func(command string) time.Duration
+	client   net.Conn
+	commands []string
 }
 
 func pipeMail(uid uint32) string {
@@ -95,8 +102,30 @@ func pipeMail(uid uint32) string {
 // poll runs imapPoll against the server and returns the commands it saw.
 func (s *pipeIMAP) poll(t *testing.T, cursor Cursor) ([]Candidate, Cursor, []string, error) {
 	t.Helper()
+	return s.pollWithin(t, t.Context(), cursor)
+}
+
+// timed starts a session clock with left of its time, which passes only as
+// the server charges each command what cost says.
+func (s *pipeIMAP) timed(t *testing.T, left time.Duration, cost func(command string) time.Duration) *pollClock {
+	s.clock, s.cost = &pollClock{Context: t.Context(), left: left}, cost
+	return s.clock
+}
+
+// charge spends d of the clock's time and returns what is left.
+func (c *pollClock) charge(d time.Duration) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.left -= d
+	return c.left
+}
+
+// pollWithin runs poll in the session context ctx.
+func (s *pipeIMAP) pollWithin(t *testing.T, ctx context.Context, cursor Cursor) ([]Candidate, Cursor, []string, error) {
+	t.Helper()
 	s.commands = nil
 	client, server := net.Pipe()
+	s.client = client
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -106,7 +135,7 @@ func (s *pipeIMAP) poll(t *testing.T, cursor Cursor) ([]Candidate, Cursor, []str
 		t.Fatal(err)
 	}
 	cfg := Config{IMAPAddress: "imap.test:993", IMAPUser: "reader", IMAPPassword: "pipe-test-password", IMAPMailbox: "Household"}
-	rows, next, err := imapPoll(t.Context(), client, cfg, cursor)
+	rows, next, err := imapPoll(ctx, client, cfg, cursor)
 	_ = client.Close()
 	<-done
 	return rows, next, s.commands, err
@@ -125,6 +154,12 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 		}
 		tag, command, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
 		s.commands = append(s.commands, command)
+		if s.clock != nil && s.clock.charge(s.cost(command)) < 0 {
+			// The session's time is used up: the client's read times out, as
+			// with a server that does not answer in time.
+			_ = s.client.SetDeadline(time.Now().Add(-time.Second))
+			continue
+		}
 		reply := tag + " BAD read-only test server\r\n"
 		switch {
 		case strings.HasPrefix(command, "LOGIN "):
@@ -502,6 +537,70 @@ func TestIMAPPollFailsWithoutASearchResult(t *testing.T) {
 			start := Cursor{UIDValidity: 9, LastUID: 4}
 			rows, cursor, _, err := server.poll(t, start)
 			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+}
+
+// The size probe doubled a session's commands, but its 35 seconds stayed:
+// at four seconds per command, three messages made nine commands and the
+// last body request ran out of time. That failed the poll, dropped the two
+// completed messages and kept the old cursor, so the same latency failed
+// every later poll the same way. A session that has moved the cursor starts
+// another message only with time for its two commands (twice its slowest so
+// far, at least five seconds) and otherwise ends at the message boundary.
+func TestIMAPPollEndsAtAMessageBoundaryBeforeItsTimeRunsOut(t *testing.T) {
+	t.Parallel()
+	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}}
+	clock := server.timed(t, 35*time.Second, func(string) time.Duration { return 4 * time.Second })
+	rows, cursor, commands, err := server.pollWithin(t, clock, Cursor{UIDValidity: 9, LastUID: 4})
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 || slices.Contains(commands, "UID FETCH 7 (UID RFC822.SIZE)") {
+		t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+	}
+}
+
+// Search windows did the same: the windows of a sparse mailbox could use up a
+// slow session, and running out of time dropped those already searched, so
+// every poll searched the same ones again. A session that has moved the
+// cursor past empty windows searches another only with time for a message.
+func TestIMAPPollKeepsTheWindowsItSearchedBeforeItsTimeRunsOut(t *testing.T) {
+	t.Parallel()
+	server := &pipeIMAP{validity: 9, nextUID: 3001, exists: 1, uids: []uint32{3000}}
+	clock := server.timed(t, 35*time.Second, func(string) time.Duration { return 4 * time.Second })
+	rows, cursor, commands, err := server.pollWithin(t, clock, Cursor{UIDValidity: 9, LastUID: 4})
+	if err != nil || len(rows) != 0 || cursor.LastUID != 2504 || len(searches(commands)) != 5 {
+		t.Fatalf("rows=%q cursor=%+v searches=%q err=%v", candidateKeys(rows), cursor, searches(commands), err)
+	}
+}
+
+// A message can still take longer than the time a session keeps for it. A
+// session that runs out of time in a message after it completed others keeps
+// them: its timeout comes with their candidates and the cursor past them, so
+// the failure is recorded and the next poll goes on after them. One that runs
+// out of time in its first message fails the poll as before.
+func TestIMAPPollKeepsCompletedMessagesWhenItsTimeRunsOut(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		slow    string
+		partial bool
+		keys    []string
+		last    uint64
+	}{
+		"in a later message":   {"UID FETCH 6 (UID BODY.PEEK[])", true, []string{"9/5/1"}, 5},
+		"in the first message": {"UID FETCH 5 (UID BODY.PEEK[])", false, []string{}, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}}
+			clock := server.timed(t, 35*time.Second, func(command string) time.Duration {
+				if command == test.slow {
+					return 40 * time.Second
+				}
+				return time.Second
+			})
+			rows, cursor, _, err := server.pollWithin(t, clock, Cursor{UIDValidity: 9, LastUID: 4})
+			if err == nil || isPartial(err) != test.partial || !slices.Equal(candidateKeys(rows), test.keys) || cursor.UIDValidity != 9 || cursor.LastUID != test.last {
 				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 			}
 		})

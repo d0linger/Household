@@ -15,6 +15,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,6 +33,15 @@ var imapFetchedSize = regexp.MustCompile(`\bRFC822\.SIZE ([0-9]{1,20})\b`)
 
 // imapMessageLimit bounds one fetched message literal.
 const imapMessageLimit = 15 << 20
+
+// imapSessionTimeout bounds one intake session.
+const imapSessionTimeout = 35 * time.Second
+
+// imapMessageReserve is the least time a session that has moved the cursor
+// must have left to start another message, or another search window: a
+// message takes two commands, its size and its body, so the session also
+// keeps twice its slowest command so far.
+const imapMessageReserve = 5 * time.Second
 
 // imapSearchWindow bounds one UID SEARCH: 500 UIDs of up to ten digits keep
 // the "* SEARCH" line below 5.6 KiB, under the 8 KiB response line limit,
@@ -57,14 +67,39 @@ var errIMAPOtherMessage = errors.New("IMAP returned data of another message")
 // so the reader cannot charge it to that message.
 var errIMAPUnattributedLiteral = errors.New("IMAP literal over the message limit not attributable")
 
+// errIMAPSessionTimeout reports a session that ran out of its time.
+var errIMAPSessionTimeout = errors.New("IMAP session time limit reached")
+
 type imapReader struct {
 	conn     net.Conn
 	reader   *bufio.Reader
 	sequence int
+	// session bounds the session in time by its deadline; slowest is the
+	// longest that one of its commands has taken so far.
+	session context.Context
+	slowest time.Duration
+}
+
+// left reports how much of the session's time is left.
+func (c *imapReader) left() time.Duration {
+	deadline, ok := c.session.Deadline()
+	if !ok {
+		return math.MaxInt64
+	}
+	return time.Until(deadline)
+}
+
+// roomForMessage reports whether the session has time left to finish
+// another message.
+func (c *imapReader) roomForMessage() bool {
+	return c.left() >= max(imapMessageReserve, 2*c.slowest)
 }
 
 func (c *imapReader) line() (string, error) {
 	line, e := c.reader.ReadSlice('\n')
+	if errors.Is(e, os.ErrDeadlineExceeded) {
+		return "", errIMAPSessionTimeout
+	}
 	if e != nil || len(line) > 8192 {
 		return "", errors.New("IMAP response line limit reached")
 	}
@@ -73,7 +108,10 @@ func (c *imapReader) line() (string, error) {
 func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 	c.sequence++
 	tag := fmt.Sprintf("H%04d", c.sequence)
-	if _, err := io.WriteString(c.conn, tag+" "+command+"\r\n"); err != nil {
+	before := c.left()
+	if _, err := io.WriteString(c.conn, tag+" "+command+"\r\n"); errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, nil, errIMAPSessionTimeout
+	} else if err != nil {
 		return nil, nil, errors.New("IMAP write failed")
 	}
 	lines := []string{}
@@ -92,6 +130,7 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 			if !strings.HasPrefix(line, tag+" OK") {
 				return nil, nil, errors.New("IMAP read request rejected")
 			}
+			c.slowest = max(c.slowest, before-c.left())
 			return lines, literals, nil
 		}
 		lines = append(lines, line)
@@ -104,7 +143,9 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 				return lines, nil, errIMAPMessageLimit
 			}
 			body := make([]byte, size)
-			if _, err = io.ReadFull(c.reader, body); err != nil {
+			if _, err = io.ReadFull(c.reader, body); errors.Is(err, os.ErrDeadlineExceeded) {
+				return nil, nil, errIMAPSessionTimeout
+			} else if err != nil {
 				return nil, nil, errors.New("IMAP literal truncated")
 			}
 			read += size
@@ -134,20 +175,30 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if err = conn.SetDeadline(time.Now().Add(35 * time.Second)); err != nil {
+	session, cancel := context.WithTimeout(ctx, imapSessionTimeout)
+	defer cancel()
+	deadline, _ := session.Deadline()
+	if err = conn.SetDeadline(deadline); err != nil {
 		return nil, cursor, err
 	}
-	return imapPoll(ctx, conn, c, cursor)
+	return imapPoll(session, conn, c, cursor)
 }
 
 // imapPoll runs one read-only intake session on an established connection,
-// in the session's context ctx. Transport, authentication and protocol
-// failures fail the poll and keep the cursor. A failure that belongs to one
-// message (over the size limit, body missing, malformed MIME, over the
-// attachment caps) becomes a Rejected candidate and the cursor moves past it,
-// so one message cannot stall intake.
+// in the session's context ctx, whose deadline is that of the connection.
+// Transport, authentication and protocol failures fail the poll and keep the
+// cursor. A failure that belongs to one message (over the size limit, body
+// missing, malformed MIME, over the attachment caps) becomes a Rejected
+// candidate and the cursor moves past it, so one message cannot stall intake.
+//
+// Once the session has moved the cursor, past messages or empty UID windows,
+// it starts another message or search window only with the time to finish
+// it; otherwise it ends at that boundary and the next poll goes on there. A
+// session that runs out of time after it moved the cursor keeps that
+// progress: its timeout comes as a PartialError with the candidates and
+// cursor so far. One that runs out of time before fails the poll.
 func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
-	client := imapReader{conn: conn, reader: bufio.NewReaderSize(conn, 8193)}
+	client := imapReader{conn: conn, reader: bufio.NewReaderSize(conn, 8193), session: ctx}
 	greeting, err := client.line()
 	if err != nil || !strings.HasPrefix(greeting, "* OK") {
 		return nil, cursor, errors.New("IMAP greeting rejected")
@@ -183,21 +234,34 @@ func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Ca
 	if next.LastUID == ^uint64(0) {
 		return nil, cursor, errors.New("IMAP UID overflow")
 	}
+	base := next.LastUID
+	out := []Candidate{}
+	// failed ends the session on err, keeping its progress after a timeout.
+	failed := func(err error) ([]Candidate, Cursor, error) {
+		if errors.Is(err, errIMAPSessionTimeout) && next.LastUID > base {
+			return out, next, &PartialError{Err: err}
+		}
+		return nil, cursor, err
+	}
 	uids, err := client.newUIDs(&next, nextUID, exists)
 	if err != nil {
-		return nil, cursor, err
+		return failed(err)
 	}
 	if len(uids) > 3 {
 		uids = uids[:3]
 	}
-	out := []Candidate{}
 	total := 0
 	for _, uid := range uids {
+		if next.LastUID > base && !client.roomForMessage() {
+			// Too little time is left to finish another message: the session
+			// ends at this boundary, and the next poll goes on here.
+			break
+		}
 		want := strconv.FormatUint(uid, 10)
 		messageKey := strconv.FormatUint(validity, 10) + "/" + want
 		reported, sized, e := client.messageSize(want)
 		if e != nil {
-			return nil, cursor, e
+			return failed(e)
 		}
 		if !sized {
 			// Expunged since the search; a retry cannot help.
@@ -225,20 +289,20 @@ func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Ca
 			f, ok := imapFetchOf(announced, true)
 			switch {
 			case ok && f.uid != "" && f.uid != want:
-				return nil, cursor, errIMAPOtherMessage
+				return failed(errIMAPOtherMessage)
 			case !ok || f.uid != want || f.body != "literal":
-				return nil, cursor, errIMAPUnattributedLiteral
+				return failed(errIMAPUnattributedLiteral)
 			}
 			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message exceeds the message size limit"})
 			next.LastUID = uid
 			break
 		}
 		if e != nil {
-			return nil, cursor, e
+			return failed(e)
 		}
 		body, e := imapRequestedBody(fetched, literal, want)
 		if e != nil {
-			return nil, cursor, e
+			return failed(e)
 		}
 		if body == nil {
 			// The server completed the FETCH without this message's body (a NIL
@@ -450,6 +514,12 @@ func (c *imapReader) newUIDs(next *Cursor, nextUID uint64, exists int) ([]uint64
 	}
 	last = min(last, math.MaxUint32)
 	for windows := 0; next.LastUID < last && windows < imapSearchWindows; windows++ {
+		if windows > 0 && !c.roomForMessage() {
+			// The windows searched so far stay skipped. Without the time to
+			// finish a message, another search is of no use this session:
+			// the next poll searches on from here.
+			return nil, nil
+		}
 		low := next.LastUID + 1
 		high := min(low+imapSearchWindow-1, last)
 		found, err := c.search(strconv.FormatUint(low, 10) + ":" + strconv.FormatUint(high, 10))
