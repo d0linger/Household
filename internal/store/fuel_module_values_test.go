@@ -455,3 +455,26 @@ func TestFuelModuleReceiptDecoderAndWireExactness(t *testing.T) {
 		}
 	}
 }
+
+// TestFuelModuleCompletionNextTargetNeedsSeriesInReview checks the rule in the
+// normaliser that review and save share, so a review no longer accepts a
+// completion that its save refuses.
+func TestFuelModuleCompletionNextTargetNeedsSeriesInReview(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		data  Record
+		valid bool
+	}{
+		{"next target without a series", Record{"completed_on": "2026-10-01", "next_due_odometer": "20000"}, false},
+		{"next target with its series", Record{"completed_on": "2026-10-01", "odometer": "10000", "odometer_series_id": fuelUnitSeriesID, "next_due_odometer": "20000"}, true},
+		{"next date only", Record{"completed_on": "2026-10-01", "next_due_on": "2027-10-01"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := fuelModuleNormalizeCoreCommand("maintenance.complete", fuelUnitRaw(t, tc.data))
+			var invalid Invalid
+			if tc.valid && err != nil || !tc.valid && (!errors.As(err, &invalid) || invalid.Message != "Nächstes Kilometerziel benötigt die ausdrücklich bestätigte Zählerreihe") {
+				t.Fatalf("completion %v: %v", tc.data, err)
+			}
+		})
+	}
+}

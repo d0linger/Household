@@ -100,6 +100,10 @@ func (s *Store) PreviewChoreOccurrence(ctx context.Context, id auth.Identity, oc
 		if err = choreValidateReferences(scope.ctx, scope.tx, id.HouseholdID, ChoreSeriesInput{AssigneeID: *in.AssigneeID}); err != nil {
 			return nil, err
 		}
+		// The save also requires the person in this version's rotation.
+		if err = choreRotationEligible(scope.ctx, scope.tx, id.HouseholdID, String(detail["template_version_id"]), *in.AssigneeID); err != nil {
+			return nil, err
+		}
 	}
 	return Record{"normalized": in, "old_due_at": occurrence["due_at"], "original_due_at": detail["original_due_at"], "new_due_at": next,
 		"resolution": resolution, "generation": scope.generation, "counts_as_completion": false,

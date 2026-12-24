@@ -486,6 +486,40 @@ func TestChoreNativeSinglePreviewHasNoEffectsAndFencesChangedVersion(t *testing.
 	}
 }
 
+// TestChoreOccurrencePreviewRequiresTheRotationEligibility checks that the
+// review of a single occurrence edit refuses an assignee the save refuses: a
+// member of the household who is not eligible in the version's rotation.
+func TestChoreOccurrencePreviewRequiresTheRotationEligibility(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	uid, member := value.UUID(), value.UUID()
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.users(id,username,display_name,password_hash,must_change_password)
+ SELECT $1,$2,'Not in the rotation',password_hash,false FROM core.users WHERE id=$3`, uid, "chore-rotation-"+uid, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.memberships(id,household_id,user_id,role) VALUES($1,$2,$3,'editor')`, member, f.identity.HouseholdID, uid); err != nil {
+		t.Fatal(err)
+	}
+	in := choreTestInput(t, f, "completion")
+	in.Members = []ChoreMemberInput{{MembershipID: f.identity.MembershipID, Eligible: true}, {MembershipID: member, Eligible: false}}
+	series := choreTestSave(t, f, in)
+	occurrence := choreTestOccurrence(t, f, String(choreTestRecord(t, series["template"])["id"]))
+	oid := String(occurrence["id"])
+	command := ChoreActionInput{ChoreCommand: ChoreCommand{Generation: in.Generation, Version: Int(occurrence["version"])}, Action: "edit_once", AssigneeID: &member}
+	const refusal = "Person ist in diesem Vorlagenstand nicht als geeignet hinterlegt"
+	var invalid Invalid
+	if _, err := f.store.MutateChoreOccurrence(f.ctx, f.identity, oid, value.UUID(), value.UUID(), command); !errors.As(err, &invalid) || invalid.Message != refusal {
+		t.Fatalf("save of an ineligible assignee: %v", err)
+	}
+	if _, err := f.store.PreviewChoreOccurrence(f.ctx, f.identity, oid, command); !errors.As(err, &invalid) || invalid.Message != refusal {
+		t.Fatalf("review of an ineligible assignee: %v", err)
+	}
+	eligible := f.identity.MembershipID
+	command.AssigneeID = &eligible
+	if _, err := f.store.PreviewChoreOccurrence(f.ctx, f.identity, oid, command); err != nil {
+		t.Fatalf("review of an eligible assignee: %v", err)
+	}
+}
+
 func TestChoreNativeReadinessRejectsCatalogBodyReplacementEvenForSameJSON(t *testing.T) {
 	f := newRecipeExpansionFixture(t)
 	tx, err := f.owner.Begin(f.ctx)
