@@ -2,6 +2,7 @@ package documentinput
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -96,18 +97,71 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 // the size of their originals, the scoped list with ordering, page_size and
 // page as Paperless serves them (an id bound is not a filter there), and
 // original downloads, which it counts. A gone document is listed, but its
-// original answers 404. A slow original's body follows its headers late.
+// original answers 404. It names each request in order, as "list <ordering>
+// <page>" or "download <id>", and charges a poll clock what it takes.
 type paperlessInventory struct {
 	mu        sync.Mutex
 	documents map[int64]int
 	downloads map[int64]int
 	gone      map[int64]bool
-	slow      map[int64]time.Duration
+	requests  []string
+	clock     *pollClock
+	cost      func(request string) time.Duration
+}
+
+// pollClock is a poll context whose time passes only as the fake Paperless
+// charges it for requests, so a test reaches the time limits of a poll
+// without waiting and without depending on the speed of the machine.
+type pollClock struct {
+	context.Context
+	mu   sync.Mutex
+	left time.Duration
+}
+
+// Deadline is always the time left away.
+func (c *pollClock) Deadline() (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().Add(c.left), true
+}
+
+func (c *pollClock) spend(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.left -= d
+}
+
+// timed starts a poll with left of its time, in which each request takes
+// what cost says (nothing for a nil cost), and forgets earlier requests.
+func (p *paperlessInventory) timed(t *testing.T, left time.Duration, cost func(request string) time.Duration) *pollClock {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.clock, p.cost, p.requests = &pollClock{Context: t.Context(), left: left}, cost, nil
+	return p.clock
+}
+
+// seen returns the requests since the inventory was last timed.
+func (p *paperlessInventory) seen() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.requests)
+}
+
+// record notes a request and charges its cost to the poll clock.
+func (p *paperlessInventory) record(request string) {
+	p.mu.Lock()
+	p.requests = append(p.requests, request)
+	clock, cost := p.clock, p.cost
+	p.mu.Unlock()
+	if clock != nil && cost != nil {
+		clock.spend(cost(request))
+	}
 }
 
 func newPaperlessInventory(t *testing.T, sizes map[int64]int) (*paperlessInventory, Config) {
 	t.Helper()
-	inventory := &paperlessInventory{documents: map[int64]int{}, downloads: map[int64]int{}, gone: map[int64]bool{}, slow: map[int64]time.Duration{}}
+	inventory := &paperlessInventory{documents: map[int64]int{}, downloads: map[int64]int{}, gone: map[int64]bool{}}
 	for id, size := range sizes {
 		inventory.add(id, size)
 	}
@@ -135,12 +189,13 @@ func (p *paperlessInventory) downloaded(id int64) int {
 func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	if _, err := fmt.Sscanf(r.URL.Path, "/api/documents/%d/download/", &id); err == nil {
+		p.record("download " + strconv.FormatInt(id, 10))
 		p.mu.Lock()
 		size, ok := p.documents[id]
 		if ok && r.URL.Query().Get("original") == "true" {
 			p.downloads[id]++
 		}
-		gone, delay := p.gone[id], p.slow[id]
+		gone := p.gone[id]
 		p.mu.Unlock()
 		if !ok || r.URL.Query().Get("original") != "true" || gone {
 			http.NotFound(w, r)
@@ -150,18 +205,13 @@ func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 		copy(data, "%PDF-1.4\n")
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(http.StatusOK)
-		if delay > 0 {
-			if http.NewResponseController(w).Flush() != nil {
-				return
-			}
-			time.Sleep(delay)
-		}
 		_, _ = w.Write(data)
 		return
 	}
+	query := r.URL.Query()
+	p.record("list " + query.Get("ordering") + " " + cmp.Or(query.Get("page"), "1"))
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	query := r.URL.Query()
 	if r.URL.Path != "/api/documents/" || query.Get("tags__id__all") != "17" || query.Get("page_size") != "10" {
 		http.Error(w, "unscoped request", http.StatusBadRequest)
 		return
@@ -201,7 +251,13 @@ func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 // does with its import receipts.
 func (p *paperlessInventory) poll(t *testing.T, cfg Config, cursor Cursor, imported map[string]bool) ([]string, Cursor) {
 	t.Helper()
-	rows, next, err := Paperless(t.Context(), cfg, cursor, time.Now(), func(keys []string, _ time.Time) (map[string]bool, error) {
+	return p.pollWith(t, t.Context(), cfg, cursor, imported)
+}
+
+// pollWith runs poll within ctx.
+func (p *paperlessInventory) pollWith(t *testing.T, ctx context.Context, cfg Config, cursor Cursor, imported map[string]bool) ([]string, Cursor) {
+	t.Helper()
+	rows, next, err := Paperless(ctx, cfg, cursor, time.Now(), func(keys []string, _ time.Time) (map[string]bool, error) {
 		known := map[string]bool{}
 		for _, key := range keys {
 			known[key] = imported[key]
@@ -427,26 +483,74 @@ func TestPaperlessSharesFitTheLargestOriginal(t *testing.T) {
 // A poll started downloads however little of the worker's time was left. One
 // that ran out of it lost everything it had downloaded, and a slow Paperless
 // could make every poll run out. Near its deadline a poll returns what it
-// holds and keeps its place.
+// holds and keeps its place; with too little time it asks for nothing.
 func TestPaperlessStopsBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
 	late, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	rows, cursor, err := Paperless(late, cfg, Cursor{Page: 1}, time.Now(), nil)
-	if err != nil || len(rows) != 0 || cursor.Page != 1 || inventory.downloaded(1) != 0 {
-		t.Fatalf("rows=%q cursor=%+v err=%v downloads=%d", candidateKeys(rows), cursor, err, inventory.downloaded(1))
+	if err != nil || len(rows) != 0 || cursor.Page != 1 || len(inventory.seen()) != 0 {
+		t.Fatalf("rows=%q cursor=%+v err=%v requests=%q", candidateKeys(rows), cursor, err, inventory.seen())
 	}
 	// The first original takes six seconds; afterwards too little time is
 	// left for another download.
-	inventory.mu.Lock()
-	inventory.slow[1] = 6 * time.Second
-	inventory.mu.Unlock()
-	deadline, stop := context.WithTimeout(t.Context(), 25*time.Second)
-	defer stop()
-	rows, cursor, err = Paperless(deadline, cfg, Cursor{Page: 1}, time.Now(), nil)
+	clock := inventory.timed(t, 25*time.Second, func(request string) time.Duration {
+		if request == "download 1" {
+			return 6 * time.Second
+		}
+		return 0
+	})
+	rows, cursor, err = Paperless(clock, cfg, Cursor{Page: 1}, time.Now(), nil)
 	if err != nil || !slices.Equal(candidateKeys(rows), []string{"1"}) || cursor.Page != 1 || inventory.downloaded(2) != 0 {
-		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+		t.Fatalf("rows=%q cursor=%+v err=%v requests=%q", candidateKeys(rows), cursor, err, inventory.seen())
+	}
+}
+
+// A poll checked its time only before a download and before the sweep's page
+// list. It asked for the newest documents however little time was left, and
+// after a gone sweep page it asked for the first page at once, although the
+// gone page could have used up the time. Every list request now needs the
+// request reserve; a poll without it returns what it holds, and a sweep that
+// had to start over keeps its new start.
+func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 11; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	clock := inventory.timed(t, 19*time.Second, nil)
+	keys, cursor := inventory.pollWith(t, clock, cfg, Cursor{Page: 2}, imported)
+	if len(keys) != 0 || cursor.Page != 2 || len(inventory.seen()) != 0 {
+		t.Errorf("too little time: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	}
+	// The newest list uses up the time.
+	clock = inventory.timed(t, 40*time.Second, func(request string) time.Duration {
+		if request == "list -id 1" {
+			return 25 * time.Second
+		}
+		return 0
+	})
+	keys, cursor = inventory.pollWith(t, clock, cfg, Cursor{Page: 2}, imported)
+	if len(keys) != 0 || cursor.Page != 2 || !slices.Equal(inventory.seen(), []string{"list -id 1"}) {
+		t.Errorf("after a slow newest list: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	}
+	// The gone sweep page uses up the time.
+	clock = inventory.timed(t, 40*time.Second, func(request string) time.Duration {
+		if request == "list id 5" {
+			return 25 * time.Second
+		}
+		return 0
+	})
+	address, err := url.Parse(cfg.PaperlessURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := Cursor{Page: 5, PaperlessPassed: []int64{3}, PaperlessSource: paperlessInstance(address)}
+	keys, cursor = inventory.pollWith(t, clock, cfg, bound, imported)
+	if !slices.Equal(keys, []string{"12"}) || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 || !slices.Equal(inventory.seen(), []string{"list -id 1", "download 12", "list id 5"}) {
+		t.Fatalf("after a slow gone page: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
 	}
 }
 

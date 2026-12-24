@@ -72,9 +72,10 @@ type paperlessDocument struct {
 // were imported. Documents the source has imported or rejected are not
 // downloaded again; passed ones wait for the next sweep. A poll makes at most
 // ten downloads holding at most 30 MiB, of which the newest documents get at
-// most five and 15 MiB, and it starts no request close to its deadline; a page
-// that this cuts short is continued by the next poll. now is the database
-// time; it dates a move of the source to another Paperless instance.
+// most five and 15 MiB, and it starts no request close to its deadline but
+// returns what it holds; a page that this cuts short is continued by the next
+// poll. now is the database time; it dates a move of the source to another
+// Paperless instance.
 func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, imported Imported) ([]Candidate, Cursor, error) {
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
@@ -208,6 +209,10 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 		}
 		return true, nil
 	}
+	if late() {
+		// Too little time for any request: the next poll goes on from here.
+		return out, next, nil
+	}
 	// The API filters ids only by exact value or list, so the newest
 	// documents come from a descending order, not from an id bound.
 	newest, _, err := list("ordering=-id")
@@ -226,8 +231,12 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	items, more, err := list("ordering=id&page=" + strconv.Itoa(page))
 	if errors.Is(err, errPaperlessNotFound) && page > 1 {
 		// Fewer tagged documents than before no longer fill this page; the
-		// sweep starts over.
+		// sweep starts over, with the next poll if the gone page used up the
+		// time.
 		next.restartPaperlessSweep()
+		if late() {
+			return out, next, nil
+		}
 		page = next.Page
 		items, more, err = list("ordering=id&page=1")
 	}
