@@ -185,7 +185,8 @@ async function checkConfirmations(page, fixture) {
   must(gone.status === 404, 'Confirmed deletion removed the record');
   // A dialog with input ignores the backdrop; the navigation tray closes on it.
   await page.goto(base + '/m/shopping/lists');
-  await page.locator('[data-open="create-dialog"]').click();
+  // A fresh household also shows the empty state's "Ersten Eintrag anlegen" opener.
+  await page.locator('[data-open="create-dialog"]').first().click();
   await page.locator('#create-dialog[open]').waitFor();
   await page.mouse.click(4, 4);
   must(await page.locator('#create-dialog[open]').count() === 1, 'A dialog with input stays open on a backdrop press');
@@ -213,7 +214,7 @@ async function checkConfirmations(page, fixture) {
   must(true, 'Confirming discards the batch and returns home');
   // Create dialogs name the action; a created account is confirmed by name, once.
   await page.goto(base + '/m/shopping/lists');
-  await page.locator('[data-open="create-dialog"]').click();
+  await page.locator('[data-open="create-dialog"]').first().click();
   must(await page.getByRole('dialog', {name: 'Neuer Eintrag: Listen', exact: true}).isVisible(), 'Create dialog title names the action');
   await page.keyboard.press('Escape');
   const userName = 'werkbank_' + Date.now().toString(36);
@@ -399,6 +400,31 @@ async function checkPendingStates(page) {
   await page.unroute(bundleRead);
 }
 
+// Item 5 (F-N24): search rows name module and collection, so a list and a store with similar titles differ.
+async function checkSearch(page) {
+  await page.goto(base + '/m/shopping/lists');
+  const term = 'Werkbanksuche' + Date.now();
+  await page.evaluate(async term => {
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json());
+    for (const [entity, name] of [['lists', term], ['stores', term + ' Laden']]) {
+      const response = await fetch('/api/v1/m/shopping/' + entity, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {name}, generation: boot.states.shopping.generation})});
+      if (!response.ok) throw Error('Unable to create synthetic search record: ' + response.status);
+    }
+  }, term);
+  for (const [locale, list, store] of [['de', 'Einkauf · Listen', 'Einkauf · Geschäfte'], ['en', 'Shopping · Lists', 'Shopping · Stores']]) {
+    await setLocale(page, locale);
+    await page.goto(base + '/search?q=' + encodeURIComponent(term));
+    const rows = await page.locator('main .record-row').evaluateAll(links => links.map(link => ({title: link.querySelector('span').firstChild.textContent.trim(), meta: link.querySelector('small').textContent.trim(), glyph: /[\u2197\u2192]/.test(link.textContent), icon: link.querySelector('use')?.getAttribute('href') || ''})));
+    const meta = title => rows.find(row => row.title === title)?.meta;
+    // Similar earlier records may match too (trigram search); the two new ones must be told apart.
+    must(meta(term) === list && meta(term + ' Laden') === store && rows.every(row => !row.glyph && row.icon.endsWith('icons.svg#chevron-right')), 'Search rows name module and collection (' + locale + '): ' + JSON.stringify(rows.slice(0, 4)));
+    await axe(page, 'search results ' + locale);
+    if (locale === 'de') await shot(page, 'search-module-collection');
+  }
+  await setLocale(page, 'de');
+}
+
 // Item 4 (F-N26): the one appearance control. Signed in it sits in the account tray; the settings page links to it.
 async function chooseAppearance(page, theme) {
   await page.locator('#appearance-form [name=family]').selectOption(theme.startsWith('pink-') ? 'pink' : 'ocean');
@@ -545,6 +571,7 @@ async function checkPublicPages(browser) {
     await checkPendingStates(page);
     await checkAccountTray(page);
     await checkPublicPages(browser);
+    await checkSearch(page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;

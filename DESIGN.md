@@ -254,7 +254,7 @@ The Recipe editor uses wrapping native section links to Grunddaten, Zutaten, Zub
 
 ### Records and module settings
 
-Rows use a strong title, secondary metadata, tabular values, and trailing contextual actions. Hover and focus within a record add `soft`; completed records use muted, struck-through titles. Module settings use the same row language, with compact active/paused badges and an explicit activate/pause button. Status is communicated in text as well as color.
+Rows use a strong title, secondary metadata, tabular values, and trailing contextual actions. Global search rows name their module and collection as that metadata ("Einkauf · Artikel", "Einkauf · Listen"), so similar titles from a list, an item or a product stay distinguishable; the trailing chevron is the only icon. Hover and focus within a record add `soft`; completed records use muted, struck-through titles. Module settings use the same row language, with compact active/paused badges and an explicit activate/pause button. Status is communicated in text as well as color.
 
 Recipe tag names remain fully visible, including unbroken names up to the accepted 80-character limit. Tag rows wrap when necessary; the remove button retains its natural width and one-line label instead of squeezing between letters. Removing a tag by keyboard returns focus to the tag selector. These scoped rules retain the shared four-palette controls and touch targets.
 

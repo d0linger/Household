@@ -236,3 +236,24 @@ test('public pages share the DE/EN control, name password help and ask signed-ou
   assert.match(scans, /catch\(errorValue\)\{if\(errorValue\?\.status===401\)signedOut\(\);else error\(errorValue\.message\);\}/);
   assert.match(scans, /link\.href='\/login'/);
 });
+
+test('search rows name their module and collection (F-N24)', () => {
+  assert.match(read('internal/web/templates/page.html'), /<a class="record-row" href="\{\{\.url\}\}"><span>\{\{\.title\}\}<small>\{\{\.module\}\}\{\{with \.type\}\} · \{\{\.\}\}\{\{end\}\}<\/small><\/span><svg aria-hidden="true"><use href="\{\{icon \$\.Asset "chevron-right"\}\}"\/><\/svg><\/a>/);
+  assert.match(read('internal/web/handlers.go'), /if entity, found := descriptor\.Entity\(kind\); found \{\s+row\["type"\] = i18n\.Text\(locale, entity\.Title\)/);
+});
+
+test('icons inside range and with blocks keep the page context', () => {
+  // Inside {{range}} or {{with}} the dot is the item, so ".Asset" is empty and the icon points nowhere.
+  const found = [];
+  for (const file of templates) {
+    const source = read(file), stack = [];
+    for (const match of source.matchAll(/\{\{-?\s*(range|with|if|define|block|else|end)\b[^}]*\}\}|\{\{-?\s*icon\s+\.Asset\b/g)) {
+      const keyword = match[1];
+      if (['range', 'with', 'if', 'define', 'block'].includes(keyword)) stack.push(keyword);
+      else if (keyword === 'end') stack.pop();
+      else if (keyword === 'else') { if (['range', 'with'].includes(stack.at(-1))) stack[stack.length - 1] = 'else'; }
+      else if (stack.some(kind => kind === 'range' || kind === 'with')) found.push(file + ':' + source.slice(0, match.index).split('\n').length);
+    }
+  }
+  assert.deepEqual(found, []);
+});
