@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const {chromium} = require('playwright');
 const AxeBuilder = require('@axe-core/playwright').default;
 
@@ -336,6 +337,192 @@ async function checkShoppingExport(page) {
   must(await page.locator('.list-export').count() === 0, 'An empty result offers no export');
 }
 
+// Fuel: commands through the module's own preview/execute API (the same path the UI uses).
+async function fuelCommand(page, action, data, vehicle = '') {
+  return page.evaluate(async ({action, data, vehicle}) => {
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    const call = async (url, body, key) => {
+      const response = await fetch(url, {method: body ? 'POST' : 'GET', headers: {Accept: 'application/json', ...(body ? {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': key} : {})}, body: body ? JSON.stringify(body) : undefined});
+      const json = await response.json();
+      if (!response.ok) throw Error(url + ' ' + response.status + ' ' + JSON.stringify(json));
+      return json;
+    };
+    const query = new URLSearchParams({pane: 'settings'});
+    if (vehicle) query.set('vehicle', vehicle);
+    const current = await call('/api/v1/fuel/module?' + query);
+    const key = crypto.randomUUID();
+    const preview = await call('/api/v1/fuel/module/preview', {action, generation: current.context.generation, vehicle_id: vehicle, record_id: '', version: 0, source_stamp: current.context.stamp, target_generations: {}, data}, key);
+    return call('/api/v1/fuel/module/execute', {review: preview.review}, key);
+  }, {action, data, vehicle});
+}
+
+// The household's vehicles; one synthetic vehicle with one counter is created when there is none.
+async function fuelVehicle(page) {
+  await page.goto(base + '/m/fuel/workspace/capture');
+  const vehicles = async () => page.evaluate(async () => (await fetch('/api/v1/fuel/module?pane=overview').then(r => r.json())).options.vehicles || []);
+  let rows = await vehicles(), created = null;
+  if (!rows.length) {
+    const vehicle = (await fuelCommand(page, 'vehicle.save', {name: 'Werkbank Kombi ' + Date.now().toString(36), fuel_type: 'diesel', registration: '', notes: 'Synthetic Werkbank review vehicle'})).record_id;
+    const series = (await fuelCommand(page, 'series.save', {started_on: '2026-01-01', initial_reading: '0', reason: 'Werkbank Zähler'}, vehicle)).record_id;
+    created = {vehicle, series};
+    rows = await vehicles();
+  }
+  return {rows, created};
+}
+
+const fuelForm = page => page.locator('form[data-action="fillup.save"]');
+
+async function fuelCaptureReady(page, vehicle) {
+  await page.waitForFunction(id => document.querySelector('#fm-vehicle')?.value === id && document.querySelector('#fm-summary')?.getAttribute('aria-busy') !== 'true' && /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), vehicle, {timeout: 30000});
+}
+
+async function checkFuelCapture(page) {
+  const {rows} = await fuelVehicle(page);
+  const form = fuelForm(page);
+  await page.setViewportSize(desktop);
+  if (rows.length === 1) {
+    // 1440, German: the only vehicle and its counter are chosen without the filter button.
+    const only = rows[0].id;
+    const series = await page.evaluate(async id => (await fetch('/api/v1/fuel/module?pane=capture&vehicle=' + id).then(r => r.json())).options?.series || [], only);
+    const open = series.filter(r => !r.ended_on), counter = series.find(r => r.current_selection === true) || (open.length === 1 ? open[0] : null);
+    must(Boolean(counter), 'The only vehicle has one current counter');
+    await page.goto(base + '/m/fuel/workspace/capture');
+    await fuelCaptureReady(page, only);
+    await page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, counter.id, {timeout: 20000});
+    must(true, 'The only vehicle and its counter are preselected without "Aktuellen Stand anzeigen"');
+  } else report.checks.push('Not the only vehicle (' + rows.length + ' in the household): sole-vehicle preselection is not asserted in this run');
+  // A vehicle of its own with one counter, so the saved reading fits no other facts.
+  const vehicle = (await fuelCommand(page, 'vehicle.save', {name: 'Werkbank Kombi ' + Date.now().toString(36), fuel_type: 'diesel', registration: '', notes: 'Synthetic Werkbank review vehicle'})).record_id;
+  const counter = (await fuelCommand(page, 'series.save', {started_on: '2026-01-01', initial_reading: '1000', reason: 'Werkbank Zähler'}, vehicle)).record_id;
+  const reading = '1500';
+  await page.goto(base + '/m/fuel/workspace/capture');
+  await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+  must(await page.locator('#fm-vehicle').inputValue() === '', 'With several vehicles nothing is preselected');
+  await page.locator('#fm-vehicle').selectOption(vehicle);
+  await page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, counter, {timeout: 20000});
+  must(true, 'Choosing a vehicle loads and preselects its counter at once');
+  must((await form.innerText()).includes('Kilometerzähler') && !(await form.innerText()).includes('Kilometerstandsreihe'), 'The counter is called "Kilometerzähler"');
+  const currency = form.locator('[name=currency_code]');
+  must(await currency.evaluate(el => el.tagName) === 'SELECT' && await currency.inputValue() === 'EUR', 'Currency is a choice that defaults to EUR');
+  await form.locator('[name=fuel_type]').selectOption('diesel');
+  await form.locator('[name=quantity_unit]').selectOption('l');
+  await form.locator('[name=quantity]').fill('38,46');
+  await form.locator('[name=unit_price]').fill('1,659');
+  const note = form.locator('[data-fm-derive]');
+  must(await note.innerText() === 'Betrag berechnet: 38,46 l × 1,659 EUR/l = 63,80514 EUR, gerundet auf 63,81 EUR.', 'The derived amount shows its calculation and rounding: ' + await note.innerText());
+  must(await form.locator('[name=total_minor]').inputValue() === '' && await form.locator('[name=total_minor]').getAttribute('placeholder') === 'berechnet: 63,81', 'The derived field stays empty for the server and shows the value as a placeholder');
+  const odometer = form.locator('[name=odometer]');
+  await odometer.fill('');
+  await form.locator('button[type=submit]').click();
+  const summary = form.locator('[data-fm-problems]');
+  await summary.waitFor();
+  must(await summary.evaluate(el => document.activeElement === el), 'The error summary takes focus');
+  must(await page.locator('#fm-error').isHidden(), 'Nothing is reported at the page top');
+  const link = summary.getByRole('link', {name: 'Kilometerstand fehlt.', exact: true});
+  must(await link.count() === 1, 'The summary links the missing odometer reading');
+  await shot(page, 'fuel-error-summary-desktop-de');
+  await axe(page, 'fuel capture error summary, desktop de');
+  await link.click();
+  must(await odometer.evaluate(el => document.activeElement === el) && await odometer.getAttribute('aria-invalid') === 'true', 'The link focuses the marked field');
+  await odometer.fill(reading);
+  must(await odometer.getAttribute('aria-invalid') === null, 'Typing clears the field error');
+  await form.locator('button[type=submit]').click();
+  await page.locator('#fm-review:not([hidden]), form[data-action="fillup.save"] [data-fm-problems]:not([hidden]), #fm-error:not([hidden])').first().waitFor();
+  must(await page.locator('#fm-review').isVisible(), 'The review opens: ' + (await summary.isVisible() ? await summary.innerText() : '') + (await page.locator('#fm-error').isVisible() ? await page.locator('#fm-error').innerText() : ''));
+  const reviewText = await page.locator('#fm-review').innerText(), hint = await page.locator('#fm-review-warnings').innerText();
+  must(hint.includes('Auf Cent gerundet') && !/exakt|Differenz/.test(hint), 'The rounding hint is plain language: ' + hint.slice(0, 300) + ' | ' + (reviewText.match(/.{0,80}exakt.{0,80}/)?.[0] || ''));
+  await page.locator('#fm-review-ack').click();
+  const first = page.locator('#fm-review-warnings input[data-warning]').first();
+  must(await first.evaluate(el => document.activeElement === el) && await page.locator('#fm-review-ack-error').isVisible() && await page.locator('#fm-error').isHidden(), 'A missing acknowledgement focuses the first unticked hint inside the review');
+  for (const box of await page.locator('#fm-review-warnings input[data-warning]').all()) await box.check();
+  await page.locator('#fm-review-ack').click();
+  await page.waitForFunction(() => document.querySelector('#fm-review-ack')?.hidden === true || [...document.querySelectorAll('#fm-review-warnings input[data-warning]')].every(box => box.checked));
+  await page.locator('#fm-review-confirm').click();
+  await page.locator('#fm-receipt').waitFor();
+  must(await page.locator('#fm-receipt-title').innerText() === 'Tankung gespeichert', 'The receipt says "Tankung gespeichert"');
+  must((await page.locator('#fm-receipt [data-fm-history]').getAttribute('href')).startsWith('/m/fuel/workspace/history?vehicle=' + vehicle), 'The receipt links the fill-up history');
+  await page.waitForFunction(() => /^Tankung gespeichert\. .*(Eintrag|Einträge)/.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 20000});
+  must(true, 'The status confirms the save after the selection reloaded');
+  const history = await page.evaluate(async id => (await fetch('/api/v1/fuel/module?pane=history&vehicle=' + id).then(r => r.json())).records || [], vehicle);
+  must(history.some(row => Number(row.odometer) === Number(reading)), 'The fill-up is in the history: ' + JSON.stringify(history.slice(0, 2).map(row => row.odometer)));
+  await shot(page, 'fuel-saved-desktop-de');
+  await page.locator('#fm-new-operation').click();
+  // 390, English: the same capture in English with a dot separator.
+  await setLocale(page, 'en');
+  await page.setViewportSize(phone);
+  await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + vehicle);
+  await fuelCaptureReady(page, vehicle);
+  await page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, counter, {timeout: 20000});
+  await form.locator('[name=quantity_unit]').selectOption('l');
+  await form.locator('[name=quantity]').fill('38.46');
+  await form.locator('[name=unit_price]').fill('1.659');
+  must(await note.innerText() === 'Amount calculated: 38.46 l × 1.659 EUR/l = 63.80514 EUR, rounded to 63.81 EUR.', 'English derivation note: ' + await note.innerText());
+  await form.locator('button[type=submit]').click();
+  await summary.waitFor();
+  must(await summary.getByRole('link', {name: 'Odometer reading is missing.', exact: true}).count() === 1 && (await summary.innerText()).includes('1 entry is missing or does not fit.'), 'English error summary');
+  must(await noOverflow(page), 'No horizontal overflow at 390 px');
+  await shot(page, 'fuel-error-summary-phone-en');
+  await axe(page, 'fuel capture error summary, phone en');
+  await setLocale(page, 'de');
+  await page.setViewportSize(desktop);
+}
+
+async function checkFuelSuggestions(page) {
+  // No local OCR on this host: the capture job and its proposal are stubbed with the server's shape
+  // (store/fuel_module_read.go capture_jobs projection + suggestions); nothing is saved in this section.
+  const {rows, created} = await fuelVehicle(page);
+  const vehicle = created ? created.vehicle : rows[0].id;
+  const attachment = crypto.randomUUID(), id = crypto.randomUUID();
+  const job = {id, vehicle_id: vehicle, odometer_series_id: created ? created.series : null, kind: 'fillup', state: 'review', attachment_id: attachment, version: '1', error_code: null, warnings: [], expires_at: new Date(Date.now() + 3600000).toISOString(), expired: false, record_id: null, created_at: new Date().toISOString()};
+  const proposal = {source: 'local_ocr', text_sha256: 'a'.repeat(64), values: {}, candidates: {
+    quantity: [{value: '38.46', line: 4, evidence: 'Diesel 38,46 l', attachment_id: attachment}],
+    unit_price: [{value: '1.659', line: 5, evidence: '1,659 EUR/l', attachment_id: attachment}, {value: '1.699', line: 9, evidence: 'Super 1,699', attachment_id: attachment}],
+    total_minor: [{value: '6381', line: 6, evidence: 'Summe 63,81 EUR', attachment_id: attachment}],
+    station: [{value: 'Werkbank Tankstelle', line: 1, evidence: 'Werkbank Tankstelle', attachment_id: attachment}],
+  }};
+  let list = null;
+  const previews = [];
+  const captureList = url => url.pathname === '/api/v1/fuel/module' && url.searchParams.get('pane') === 'capture';
+  await page.route(captureList, async route => {
+    if (new URL(route.request().url()).searchParams.get('job') === id && list) return route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({...list, records: [{...job, proposal}], next_cursor: ''})});
+    const response = await route.fetch();
+    const data = await response.json();
+    if (response.ok()) { data.records = [job, ...(data.records || [])]; list = data; }
+    return route.fulfill({response, body: JSON.stringify(data)});
+  });
+  page.on('request', request => { if (request.method() === 'POST' && request.url().includes('/api/v1/fuel/module/')) previews.push(request.url()); });
+  try {
+    for (const [locale, viewport, label] of [['de', desktop, 'desktop de'], ['en', phone, 'phone en']]) {
+      await setLocale(page, locale);
+      await page.setViewportSize(viewport);
+      await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + vehicle);
+      await fuelCaptureReady(page, vehicle);
+      await page.locator('#fm-records [data-row-action="capture.confirm"]').first().click();
+      const form = page.locator('form[data-action="capture.confirm"]');
+      await form.locator('[data-fm-suggest="quantity"]').waitFor();
+      const de = locale === 'de';
+      must(await form.locator('[data-capture-source]').count() === 1 && await form.locator('a[href="/attachments/' + attachment + '"]').count() === 1, 'The original stays one link in the source column (' + label + ')');
+      must((await form.locator('[data-fm-suggest="quantity"]').innerText()).includes(de ? 'Vom Beleg: 38,46' : 'From the receipt: 38.46'), 'A suggestion sits beside its field (' + label + ')');
+      must(await form.locator('[name=quantity]').inputValue() === '' && await form.locator('[name=total_minor]').inputValue() === '', 'Nothing is filled before a choice (' + label + ')');
+      await form.getByRole('button', {name: de ? 'Alle Vorschläge übernehmen' : 'Use all suggestions', exact: true}).click();
+      must(await form.locator('[name=quantity]').inputValue() === (de ? '38,46' : '38.46') && await form.locator('[name=total_minor]').inputValue() === (de ? '63,81' : '63.81') && await form.locator('[name=station]').inputValue() === 'Werkbank Tankstelle', 'All unambiguous suggestions are filled (' + label + ')');
+      must(await form.locator('[name=unit_price]').inputValue() === '', 'An ambiguous field keeps its explicit choice (' + label + ')');
+      must(await page.evaluate(() => document.activeElement?.closest('[data-fm-suggest]')?.dataset.fmSuggest) === 'unit_price', 'Focus moves to the open choice (' + label + ')');
+      must(await form.locator('[data-fm-suggest="quantity"] .fm-suggest-done').isVisible() && await form.locator('[data-fm-suggest="quantity"] .fm-suggest-apply').isHidden(), 'A used suggestion says so (' + label + ')');
+      must((await form.locator('[data-fm-derive]').innerText()).includes(de ? '1,659126' : '1.659126'), 'The derived unit price shows its rounding (' + label + ')');
+      must(previews.length === 0, 'Using suggestions never submits (' + label + ')');
+      if (de) await shot(page, 'fuel-suggestions-desktop-de'); else { must(await noOverflow(page), 'No horizontal overflow at 390 px'); await shot(page, 'fuel-suggestions-phone-en'); }
+      await axe(page, 'fuel suggestions, ' + label);
+      await form.locator('[data-fm-suggest="unit_price"] .fm-suggest-apply').nth(1).click();
+      must(await form.locator('[name=unit_price]').inputValue() === (de ? '1,699' : '1.699') && await form.locator('[data-fm-suggest="unit_price"] .fm-suggest-apply').nth(1).getAttribute('aria-pressed') === 'true', 'An explicit choice fills the field and is marked (' + label + ')');
+    }
+  } finally {
+    await page.unroute(captureList);
+    await setLocale(page, 'de');
+    await page.setViewportSize(desktop);
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -343,6 +530,8 @@ const sections = {
   'shopping-layout': checkShoppingLayout,
   'shopping-conflict': checkShoppingConflict,
   'shopping-export': checkShoppingExport,
+  'fuel-capture': checkFuelCapture,
+  'fuel-suggestions': checkFuelSuggestions,
 };
 
 (async () => {

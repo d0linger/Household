@@ -136,3 +136,17 @@ test('Fuel chart coordinates quantize only the picture and retain exact source r
  assert.deepEqual(V.chartPoints([{per_100:'0.00',below_precision:true}],'per_100'),[]);
  assert.equal(V.chartPoints([{energy_kwh:'0'}],'energy_kwh')[0].value,'0');
 });
+
+test('Fuel capture derives the third amount exactly like the server, with visible rounding',()=>{
+ // Server rule (store/fuel_module_values.go fuelModulePrice): the total is rounded half away from zero to cents,
+ // a derived quantity or unit price to six decimals; trailing zeros are trimmed.
+ assert.deepEqual(V.derive('38,46','1,659',''),{field:'total_minor',value:'63,81',exact:'63,80514',rounded:true});
+ assert.deepEqual(V.derive('40','1.5','',{sep:'.'}),{field:'total_minor',value:'60',exact:'60',rounded:false});
+ assert.deepEqual(V.derive('','1,659','63,81'),{field:'quantity',value:'38,462929',rounded:true});
+ assert.deepEqual(V.derive('40','','60'),{field:'unit_price',value:'1,5',rounded:false});
+ assert.deepEqual(V.derive('0,000001','0,000001',''),null,'a total that rounds to zero cents is refused by the server, so nothing is shown');
+ assert.equal(V.derive('38,46','',''),null,'one value derives nothing');
+ assert.equal(V.derive('38,46','1,659','63,81'),null,'three values derive nothing');
+ assert.equal(V.derive('38,4x','1,659',''),null,'an invalid value derives nothing');
+ assert.equal(V.derive('38,46','1,659','63,811'),null,'a total has at most two decimals');
+});
