@@ -372,6 +372,28 @@ func TestPaperlessRestartsTheSweepWhenItsPageIsGone(t *testing.T) {
 	}
 }
 
+// The sweep goes at most to page 10000. A complete page there with a next
+// page saved page 10001, and the next poll started again from the first page
+// without releasing the documents passed over, so they waited a whole
+// further sweep. Reaching the limit, or a stored page beyond it, now starts
+// the sweep over as its end does.
+func TestPaperlessRestartsTheSweepAtItsPageLimit(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 100010, 64))
+	imported := map[string]bool{}
+	for id := 100001; id <= 100010; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 10000, PaperlessPassed: []int64{3}}, imported)
+	if len(keys) != 10 || keys[0] != "99991" || keys[9] != "100000" || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 {
+		t.Errorf("at the limit keys=%q cursor=%+v", keys, cursor)
+	}
+	keys, cursor = inventory.poll(t, cfg, Cursor{Page: 10001, PaperlessPassed: []int64{3}}, imported)
+	if !slices.Equal(keys, []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}) || cursor.Page != 2 || len(cursor.PaperlessPassed) != 0 {
+		t.Fatalf("beyond the limit keys=%q cursor=%+v", keys, cursor)
+	}
+}
+
 // The ten newest documents could fill the whole poll. Their pass then
 // returned early, so while new documents kept coming the sweep never ran, and
 // a poll could make twenty downloads, each allowed 15 of the worker's 48

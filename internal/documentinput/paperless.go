@@ -51,6 +51,10 @@ const paperlessRequestReserve = 20 * time.Second
 // full, a cursor stays well below the 4000 bytes its column allows.
 const paperlessMemory = 50
 
+// paperlessPageLimit is the last page the sweep reads. A sweep that gets
+// there starts over, as one does that has been through all tagged documents.
+const paperlessPageLimit = 10000
+
 // Imported reports which of keys the source has imported since the given
 // time. A nil Imported reports none.
 type Imported func(keys []string, since time.Time) (map[string]bool, error)
@@ -135,6 +139,11 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	next.PaperlessRejected = slices.Clone(cursor.PaperlessRejected)
 	next.PaperlessPassed = slices.Clone(cursor.PaperlessPassed)
 	next.bindPaperless(paperlessInstance(u), now)
+	if next.Page < 1 || next.Page > paperlessPageLimit {
+		// No sweep yet, or one past the page limit: it starts over before the
+		// newest documents add to the passed ones.
+		next.restartPaperlessSweep()
+	}
 	out := []Candidate{}
 	seen := map[int64]bool{}
 	downloads := 0
@@ -214,15 +223,12 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 		return out, next, nil
 	}
 	page := next.Page
-	if page < 1 || page > 10000 {
-		page = 1
-	}
 	items, more, err := list("ordering=id&page=" + strconv.Itoa(page))
 	if errors.Is(err, errPaperlessNotFound) && page > 1 {
 		// Fewer tagged documents than before no longer fill this page; the
 		// sweep starts over.
-		page = 1
-		next.PaperlessPassed = nil
+		next.restartPaperlessSweep()
+		page = next.Page
 		items, more, err = list("ordering=id&page=1")
 	}
 	if err != nil {
@@ -232,14 +238,14 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, impo
 	if err != nil {
 		return nil, cursor, err
 	}
-	next.Page = page
 	if complete {
-		next.Page = page + 1
-		if !more {
-			// The sweep has been through all tagged documents. The next one
-			// starts over and tries the passed documents again.
-			next.Page = 1
-			next.PaperlessPassed = nil
+		if more && page < paperlessPageLimit {
+			next.Page = page + 1
+		} else {
+			// The sweep has been through all tagged documents, or as far as it
+			// goes. The next one starts over and tries the passed documents
+			// again.
+			next.restartPaperlessSweep()
 		}
 	}
 	return out, next, nil
@@ -269,9 +275,15 @@ func (c *Cursor) bindPaperless(instance string, now time.Time) {
 		c.PaperlessSource = instance
 	default:
 		c.PaperlessSource, c.PaperlessSince = instance, now
-		c.PaperlessRejected, c.PaperlessPassed = nil, nil
-		c.Page = 1
+		c.PaperlessRejected = nil
+		c.restartPaperlessSweep()
 	}
+}
+
+// restartPaperlessSweep starts the sweep over from the first page. The
+// documents it passed over are tried again.
+func (c *Cursor) restartPaperlessSweep() {
+	c.Page, c.PaperlessPassed = 1, nil
 }
 
 // RejectPaperless remembers a Paperless document that cannot be imported, so
