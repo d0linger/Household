@@ -8494,6 +8494,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Zeile nach oben": "Move row up",
   "Zeile nach unten": "Move row down",
   "Zeile prüfen und weiter": "Review row and continue",
+  "Zeile widerspricht einer anderen Zeile dieser Datei: Zählerstände dürfen nicht sinken, Intervalle dürfen sich nicht überschneiden.": "This row contradicts another row in the same file: meter readings must not decrease and intervals must not overlap.",
   "Zeilen ": "Rows ",
   "Zeilen einzeln entscheiden": "Decide on each row individually",
   "Zeilen fehlen in dieser Vorschau. Auftrag mit aktuellem Zeilenstand laden.": "Rows are missing from this preview. Load the job with its current rows.",

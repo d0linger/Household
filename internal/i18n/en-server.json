@@ -253,6 +253,7 @@
   "Wiederholung in Tagen · 0 = einmalig": "Repeat every number of days · 0 = once",
   "Zahlenfilter prüfen": "Check the numeric filter",
   "Zeitpunkt, eindeutigen UTC-Offset, exakten Dezimalwert, Registereinheit, Art und doppelte Zeitpunkte prüfen.": "Check the timestamp, unambiguous UTC offset, exact decimal value, register unit, type and duplicate timestamps.",
+  "Zeile widerspricht einer anderen Zeile dieser Datei: Zählerstände dürfen nicht sinken, Intervalle dürfen sich nicht überschneiden.": "This row contradicts another row in the same file: meter readings must not decrease and intervals must not overlap.",
   "Zielbestand · leer = bis zum Mindestbestand auffüllen": "Target stock · blank = replenish to minimum stock",
   "Zielmenge ist nicht exakt oder stimmt nicht mit dem Vorschlag überein": "The target quantity is not exact or does not match the suggestion",
   "Zielrezept muss ausdrücklich geprüft werden": "The destination recipe must be explicitly reviewed",
