@@ -3,6 +3,7 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -94,6 +95,50 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 		// between the two would answer 409 instead.
 		if !slices.Equal(got, []int{http.StatusSeeOther, http.StatusUnauthorized}) {
 			t.Fatalf("concurrent password changes answered %v, want one 303 and one 401", got)
+		}
+	})
+
+	t.Run("passkey sign-in trusts the account generation, not clocks", func(t *testing.T) {
+		user, token := policyAccount(t, f, "passkey-clock", "editor", "setup")
+		id, err := f.app.Auth.Resolve(f.ctx, token, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		device := newSecurityAuthenticator(t, user)
+		start, err := f.app.Auth.BeginPasskey(f.ctx, id, "register", token, "127.0.0.1", "Clock device")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = f.app.Auth.FinishPasskey(f.ctx, id, "register", token, "127.0.0.1", "test", start["challenge_id"].(string), device.register(t, securityChallenge(t, start))); err != nil {
+			t.Fatal(err)
+		}
+		signIn := func(counter uint32, between func()) error {
+			binding := auth.RandomToken()
+			start, err := f.app.Auth.BeginPasskey(f.ctx, auth.Identity{}, "login", binding, "127.0.0.1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			between()
+			proof := device.assert(t, securityChallenge(t, start), "http://localhost:8100", 0x05, counter)
+			_, _, err = f.app.Auth.FinishPasskey(f.ctx, auth.Identity{}, "login", binding, "127.0.0.1", "test", start["challenge_id"].(string), proof)
+			return err
+		}
+		// A database clock ahead of the application makes the last password
+		// change look newer than the ceremony, although nothing changed.
+		if err = signIn(1, func() {
+			if _, err := f.owner.Exec(f.ctx, "UPDATE core.users SET password_changed_at=now()+interval '1 minute' WHERE id=$1", user); err != nil {
+				t.Fatal(err)
+			}
+		}); err != nil {
+			t.Errorf("clock skew rejected a valid passkey sign-in: %v", err)
+		}
+		// A real password change between begin and finish is still refused.
+		if err = signIn(2, func() {
+			if err := f.app.Auth.ChangePassword(f.ctx, id, integrationPassword, "replacement passphrase for passkeys"); err != nil {
+				t.Fatal(err)
+			}
+		}); !errors.Is(err, auth.ErrCredentials) {
+			t.Errorf("a password change during the ceremony was accepted: %v", err)
 		}
 	})
 }

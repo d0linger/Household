@@ -51,7 +51,6 @@ type passkeyChallenge struct {
 	LoginVersions map[string]int64
 	Binding       []byte
 	Name          string
-	StartedAt     time.Time
 }
 
 func passkeyEngine(origin string) (*webauthn.WebAuthn, error) {
@@ -313,7 +312,7 @@ WHERE disabled_at IS NULL AND NOT must_change_password ORDER BY id LIMIT 101`)
 			return nil, e
 		}
 	}
-	state := passkeyChallenge{Session: *session, Identity: id, AuthVersion: id.AuthVersion, LoginVersions: loginVersions, Binding: HashToken(binding), Name: name, StartedAt: time.Now()}
+	state := passkeyChallenge{Session: *session, Identity: id, AuthVersion: id.AuthVersion, LoginVersions: loginVersions, Binding: HashToken(binding), Name: name}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, err
@@ -448,6 +447,9 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 	if user.MustChange {
 		return "", Identity{}, ErrCredentials
 	}
+	// Password changes and resets, disabling and re-enabling all bump
+	// auth_version, so this snapshot from the ceremony start rejects them
+	// without comparing application and database clocks.
 	if purpose == "login" {
 		if version, found := state.LoginVersions[uid]; !found || version != user.AuthVersion {
 			return "", Identity{}, ErrCredentials
@@ -480,13 +482,6 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 	case "reauth":
 		credential, err = engine.ValidateLogin(user, state.Session, assertion)
 	default:
-		var changed time.Time
-		if err = tx.QueryRow(ctx, "SELECT password_changed_at FROM core.users WHERE id=$1", uid).Scan(&changed); err != nil {
-			return "", Identity{}, err
-		}
-		if changed.After(state.StartedAt) {
-			return "", Identity{}, ErrCredentials
-		}
 		credential, err = engine.ValidateDiscoverableLogin(func(rawID, handle []byte) (webauthn.User, error) {
 			if !bytes.Equal(handle, user.WebAuthnID()) {
 				return nil, ErrCredentials
