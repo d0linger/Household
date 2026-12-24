@@ -261,3 +261,45 @@ func TestThumbnailCommitCutShortKeepsTheThumbnail(t *testing.T) {
 		t.Fatal("the committed thumbnail lost its file", err)
 	}
 }
+
+// Every concurrent upload parsed its whole multipart body into memory before
+// any limit applied (G036). An upload waits for one of four parse slots and
+// holds it until its handler returns.
+func TestUploadWaitsForAParseSlot(t *testing.T) {
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Parse slot"})
+	held := 0
+	defer func() {
+		for ; held > 0; held-- {
+			<-uploadParses
+		}
+	}()
+	for ; held < cap(uploadParses); held++ {
+		uploadParses <- struct{}{}
+	}
+	type result struct {
+		status int
+		err    error
+	}
+	image := financeReceiptTestImage(t)
+	done := make(chan result, 1)
+	go func() {
+		status, err := uploadOriginal(f.ctx, f, generation, store.String(document["id"]), "parse-slot.png", image)
+		done <- result{status, err}
+	}()
+	select {
+	case got := <-done:
+		t.Fatal("the upload did not wait for a parse slot", got.status, got.err)
+	case <-time.After(time.Second):
+	}
+	<-uploadParses
+	held--
+	got := <-done
+	if got.err != nil || got.status != http.StatusCreated {
+		t.Fatal("upload after a slot freed", got.status, got.err)
+	}
+	if len(uploadParses) != held {
+		t.Fatalf("the upload kept its parse slot: %d slots taken, want %d", len(uploadParses), held)
+	}
+}
