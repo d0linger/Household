@@ -192,6 +192,10 @@ func TestReadinessProbeStopsWaitingWhenCanceled(t *testing.T) {
 		t.Error("a fresh cached result must be shared, not checked again")
 		return nil
 	}
+	s.readiness.inspectContracts = func(context.Context) error {
+		t.Error("a probe must never run the contract inspection")
+		return nil
+	}
 	s.readiness.checked, s.readiness.ready = time.Now(), true
 	// Canceled while waiting for a slot another probe holds.
 	s.readiness.slot <- struct{}{}
@@ -219,6 +223,10 @@ func TestReadinessProbeSharesItsSchemaCheckAndLogsAFailureOnce(t *testing.T) {
 		s.readiness.checkSchemas = func(context.Context) error {
 			checks++
 			return failure
+		}
+		s.readiness.inspectContracts = func(context.Context) error {
+			t.Error("a probe must never run the contract inspection")
+			return nil
 		}
 		incompatible := errors.New("incompatible schema core")
 		failure = incompatible
@@ -284,6 +292,10 @@ func TestReadyRouteNeedsAPassedVerdictAndNoPauseOrShutdown(t *testing.T) {
 			t.Parallel()
 			s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 			s.readiness.checkSchemas = func(context.Context) error { return nil }
+			s.readiness.inspectContracts = func(context.Context) error {
+				t.Error("a probe must never run the contract inspection")
+				return nil
+			}
 			if tc.verdict != nil {
 				s.readiness.verdict.Store(tc.verdict)
 			}

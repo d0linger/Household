@@ -365,7 +365,11 @@ func TestWatchReadinessIsASingleFlightUnderConcurrentProbes(t *testing.T) {
 			defer close(second)
 			f.s.WatchReadiness(t.Context())
 		}()
-		<-second
+		select {
+		case <-second:
+		case <-time.After(contractTimeout):
+			t.Fatal("a second watcher must return at once")
+		}
 		probe := func(want bool) {
 			results := make(chan bool, 32)
 			for range cap(results) {
