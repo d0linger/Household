@@ -265,11 +265,13 @@ func TestDecideArchivesProbesOutsideBarrier(t *testing.T) {
 
 // reclaimFaults fails the queries of reclaimArchives recognizably: the lookup
 // of unreferenced files is cancelled, and every query before it, the
-// retention run's, has run out of time.
+// retention run's, has run out of time. The lookup is told apart by its
+// candidate list; the retention run's pending-archive probe selects the same
+// column from the same table.
 type reclaimFaults struct{}
 
 func (reclaimFaults) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "SELECT DISTINCT snapshot_reference FROM core.backup_runs") {
+	if strings.Contains(data.SQL, "snapshot_reference=ANY($1::text[])") {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 		return cancelled
