@@ -337,13 +337,19 @@ func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 	if err != nil {
 		return err
 	}
+	// The scan has read these entries; it returns to them only on its next
+	// pass through the directory. An entry that cannot be removed therefore
+	// must not hold back the ones after it: its failure is reported once the
+	// batch is done.
+	var failures error
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
 		if entry.IsDir() {
 			// A worker that stopped during a document job leaves the job's
 			// tool work directory behind.
-			if err := removeStaleDocumentWork(root, entry, time.Now()); err != nil {
-				return err
-			}
+			failures = errors.Join(failures, removeStaleDocumentWork(root, entry, time.Now()))
 			continue
 		}
 		if !value.ValidUUID(entry.Name()) {
@@ -355,15 +361,17 @@ func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 		}
 		var known bool
 		if err = w.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$1 UNION ALL SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$1)", entry.Name()).Scan(&known); err != nil {
-			return err
+			// The lookup does not depend on the entry, so the next ones would
+			// fail as well.
+			return errors.Join(failures, err)
 		}
 		if !known {
 			if err = root.Remove(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				failures = errors.Join(failures, err)
 			}
 		}
 	}
-	return nil
+	return failures
 }
 
 // documentWorkPrefix starts the names of the work directories that
