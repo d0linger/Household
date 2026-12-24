@@ -264,7 +264,12 @@ var clientErrorClasses = map[string]bool{"Error": true, "TypeError": true, "Refe
 // data: an allowlisted error class, the script's file name, line and column.
 func (s *Server) clientError(w http.ResponseWriter, r *http.Request) {
 	id := identity(r)
+	// A page never retries a report, so even a failed limit answers 204; a
+	// limiter that cannot reach the database is logged, not hidden.
 	if err := s.Auth.Limit(r.Context(), "client-error", id.UserID, 30, 15*time.Minute); err != nil {
+		if !errors.Is(err, auth.ErrLimited) {
+			s.Log.Warn("client error limit unavailable", "request_id", trace(r), "error", err)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
