@@ -131,6 +131,8 @@
   "Erstattung mit ursprünglicher Ausgabe prüfen": "Review the refund with its original expense",
   "Erstattung überschreitet den noch offenen Originalbetrag": "The refund exceeds the remaining original amount",
   "Erstattungen zuerst stornieren": "Reverse the refunds first",
+  "Korrektur einer erstatteten Ausgabe als Ausgabe in der Erstattungswährung erfassen": "Record the correction of a refunded expense as an expense in the refund currency",
+  "Korrigierter Betrag liegt unter den bereits erstatteten Beträgen": "The corrected amount is below the amounts already refunded",
   "Erstattungsbetrag in der ursprünglichen Währung prüfen": "Check the refund amount in the original currency",
   "Exakten positiven nativen Zahlungsbetrag und Kontokurs prüfen": "Check the exact positive payment amount in the account currency and its exchange rate",
   "Export enthält zu viele unterschiedliche Felder": "The export contains too many different fields",
