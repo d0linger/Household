@@ -79,3 +79,16 @@ test('Finance review serialization keeps complete arrays and exact string facts 
  const input={generation:2,payload:{money:{minor:'9007199254740993',currency:'EUR',exponent:2},lines:[{id:c,minor:'-1'}]}};
  assert.equal(V.stable(input),V.stable({payload:input.payload,generation:2}));assert.notEqual(V.stable(input),V.stable({...input,payload:{...input.payload,lines:[]}}));assert.throws(()=>V.stable({version:Number.MAX_SAFE_INTEGER+1}));assert.throws(()=>V.stable({value:undefined}));
 });
+test('each contribution page loads once, because its button retires after a successful page',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/finance-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.trimStart().startsWith('async function moreContributions('));
+ assert.ok(line,'Contribution paging exists');
+ const pages={first:{rows:['row 1','row 2'],next_cursor:'second'},second:{rows:['row 3'],next_cursor:''}},rows=[],target={children:[],append(node){this.children.push(node);}};
+ const button=(title,action)=>({title,action,removed:false,remove(){this.removed=true;}});
+ const context={request:async cursor=>pages[cursor],url:query=>query.cursor,fail(message){throw Error(message);},renderContributionRows:(page)=>rows.push(...page),button,_householdText_finance_workspace_js:text=>text};
+ vm.createContext(context);vm.runInContext(line+'\nthis.moreContributions=moreContributions;',context);
+ const first=button('Weitere Beiträge laden');await context.moreContributions('goal','first',target,first);
+ assert.equal(first.removed,true);assert.deepEqual(rows,['row 1','row 2']);
+ const next=target.children.at(-1);assert.equal(next.title,'Weitere Beitragsseite laden');await next.action();
+ assert.equal(next.removed,true);assert.deepEqual(rows,['row 1','row 2','row 3']);assert.equal(target.children.length,1);
+});
