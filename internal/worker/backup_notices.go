@@ -81,8 +81,11 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		notices = append(notices, backupNotice{"backup_service_missing", "Der Sicherungsdienst meldet sich nicht.", fmt.Sprintf("backup/service/%d", seen)})
 	}
 	var verified *time.Time
-	// Only a check of the configured probe target keeps the probe fresh.
-	if err = w.Pool.QueryRow(ctx, "SELECT max(verified_at) FROM core.backup_runs WHERE repository_kind=coalesce((SELECT probe_target FROM core.backup_settings LIMIT 1),'local')").Scan(&verified); err != nil {
+	// Only a trial restore of the configured probe target's current
+	// repository keeps the probe fresh; an archive upload's own validation
+	// does not.
+	if err = w.Pool.QueryRow(ctx, `SELECT max(r.verified_at) FROM core.backup_runs r
+ WHERE r.repository_kind=coalesce((SELECT probe_target FROM core.backup_settings LIMIT 1),'local') AND `+backupplan.ProbeCheck).Scan(&verified); err != nil {
 		return err
 	}
 	if settled && local.success != nil && backupplan.ProbeStale(now, settings.ProbeIntervalDays, verified) {

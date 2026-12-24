@@ -541,3 +541,75 @@ func TestFileDeletionWaitsForBackupWork(t *testing.T) {
 		t.Fatalf("the worker did not catch up after backup work: %v, queued=%d", statErr, pending())
 	}
 }
+
+// Only a trial restore of the probe target's current repository keeps the
+// restore probe fresh. An upload's own validation and a check of a replaced
+// repository do not, for the in-app notice and the backup page alike.
+func TestBackupNoticesIgnoreImportedVerification(t *testing.T) {
+	f := newIntegrationFixture(t)
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_settings(household_id,probe_target,probe_interval_days,local_label,service_seen_at) VALUES($1,'local',7,'/data/backups',now())
+ ON CONFLICT(household_id) DO UPDATE SET probe_target='local',probe_interval_days=7,local_label='/data/backups',service_seen_at=now()`, f.identity.HouseholdID); err != nil {
+		t.Fatal(err)
+	}
+	// A settled household with a backup that was never restore-tested.
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.households SET created_at=now()-interval '3 days' WHERE id=$1", f.identity.HouseholdID); err != nil {
+		t.Fatal(err)
+	}
+	seedBackupRun(t, f, backupFixtureSnapshot, true)
+	imported := backupplan.ArchiveID(time.Now().Add(-48 * time.Hour))
+	var job string
+	if err := f.owner.QueryRow(f.ctx, `INSERT INTO core.backup_jobs(household_id,kind,target,snapshot_reference,requested_by,state,started_at,finished_at,result_code)
+ VALUES($1,'verify','local',$3,$2,'complete',now(),now(),'ok') RETURNING id`, f.identity.HouseholdID, f.identity.UserID, imported).Scan(&job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,job_id,snapshot_reference,schema_manifest,started_at,finished_at,verified_at)
+ VALUES('complete','0.1.0','/data/backups','local',$1,$2,'{}',now()-interval '2 days',now(),now())`, job, imported); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at,verified_at)
+ VALUES('complete','0.1.0','/data/old-backups','local',$1,'{}',now()-interval '2 days',now()-interval '2 days',now())`, "dddddddd"+backupFixtureSnapshot[8:]); err != nil {
+		t.Fatal(err)
+	}
+	background := &worker.Worker{Pool: f.pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Cfg: f.app.Cfg}
+	staleNotice := func() bool {
+		t.Helper()
+		if err := background.BackupNotices(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		var notices int
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notifications WHERE user_id=$1 AND kind='backup_probe_stale'", f.identity.UserID).Scan(&notices); err != nil {
+			t.Fatal(err)
+		}
+		return notices > 0
+	}
+	stalePage := func() bool {
+		t.Helper()
+		response, body, err := f.request("GET", "/api/v1/core/backup", f.token, "", "", nil, nil)
+		if err != nil || response.StatusCode != 200 {
+			t.Fatalf("overview: %v %v", response, err)
+		}
+		var overview struct {
+			ProbeStale bool `json:"probe_stale"`
+		}
+		if err = json.Unmarshal(body, &overview); err != nil {
+			t.Fatal(err)
+		}
+		return overview.ProbeStale
+	}
+	if !staleNotice() {
+		t.Error("an upload's validation or a replaced repository's check suppressed the stale-probe notice")
+	}
+	if !stalePage() {
+		t.Error("an upload's validation or a replaced repository's check refreshed the probe on the backup page")
+	}
+	// A trial restore of the current repository refreshes both.
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.backup_runs SET verified_at=now() WHERE snapshot_reference=$1", backupFixtureSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, "DELETE FROM core.notifications WHERE kind='backup_probe_stale'"); err != nil {
+		t.Fatal(err)
+	}
+	if staleNotice() || stalePage() {
+		t.Error("a trial restore of the current repository did not refresh the probe")
+	}
+}

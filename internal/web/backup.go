@@ -189,13 +189,12 @@ func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error)
 	if o.Offsite, err = health("offsite", o.Settings.OffsiteEnabled, o.Settings.OffsiteIntervalHours); err != nil {
 		return o, err
 	}
-	// Verification freshness is read independently of the listed snapshots,
-	// and only a check of the configured probe target keeps the probe fresh.
+	// Verification freshness is read independently of the listed snapshots.
+	// Only trial restores of current repositories count (backupplan.ProbeCheck),
+	// and only one of the configured probe target keeps the probe fresh.
 	var probeVerified *time.Time
-	// An upload records its own validation as verified_at=finished_at; that is
-	// no check of an existing restore point, but a later trial restore is.
-	if err = s.Pool.QueryRow(ctx, `SELECT max(r.verified_at),max(r.verified_at) FILTER (WHERE r.repository_kind=$1
- AND NOT (r.verified_at=r.finished_at AND `+backupplan.ImportedRun+`)) FROM core.backup_runs r WHERE r.verified_at IS NOT NULL`,
+	if err = s.Pool.QueryRow(ctx, `SELECT max(r.verified_at),max(r.verified_at) FILTER (WHERE r.repository_kind=$1)
+ FROM core.backup_runs r WHERE `+backupplan.ProbeCheck,
 		o.Settings.ProbeTarget).Scan(&o.LastVerified, &probeVerified); err != nil {
 		return o, err
 	}

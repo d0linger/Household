@@ -251,6 +251,19 @@ FROM configured c LEFT JOIN LATERAL (SELECT ended,failed FROM (
      AND (c.label IS NULL OR c.label=CASE WHEN $1='local' THEN j.local_label ELSE j.offsite_label END)
   ) attempts ORDER BY ended DESC LIMIT 1) latest ON true`
 
+// CurrentRepository matches a backup run r of the repository the service
+// reports for the run's kind (core.backup_settings), by the same label rule as
+// HealthQuery: runs of a replaced repository do not match, and before the
+// service reported a label every run matches.
+const CurrentRepository = `coalesce(r.repository_reference=(SELECT CASE WHEN r.repository_kind='local' THEN b.local_label ELSE b.offsite_label END
+  FROM core.backup_settings b LIMIT 1),true)`
+
+// ProbeCheck matches a backup run r of a current repository whose verified_at
+// proves a trial restore. An archive upload records its own validation as
+// verified_at=finished_at; that checks no existing restore point of this
+// installation, but a later trial restore of the uploaded point does.
+const ProbeCheck = `r.verified_at IS NOT NULL AND NOT (r.verified_at=r.finished_at AND ` + ImportedRun + `) AND ` + CurrentRepository
+
 // ProbeStale reports whether the restore probe is older than its interval
 // plus one day. A disabled probe still counts as stale after 30 days: module
 // purge requires a backup verified within seven days.

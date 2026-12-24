@@ -681,9 +681,13 @@ func (s *Service) scheduledProbe(ctx context.Context, settings backupplan.Settin
 	var lastProbe *time.Time
 	// Only checks that actually started count; a cancelled request never ran.
 	// An archive upload is also a verify job; it does not test an existing
-	// restore point, so it does not delay the scheduled test.
+	// restore point, so it does not delay the scheduled test. A check counts
+	// for the repository it used, like lastAttempt, so a replaced repository
+	// is tested without waiting out the old one's interval. A failed check
+	// counts too, so a failing probe waits for its interval.
 	if err = pool.QueryRow(ctx, `SELECT max(j.started_at) FROM core.backup_jobs j WHERE j.kind='verify' AND j.target=$1 AND j.started_at IS NOT NULL
- AND EXISTS(SELECT 1 FROM core.backup_runs r WHERE r.snapshot_reference=j.snapshot_reference AND r.job_id IS DISTINCT FROM j.id)`, settings.ProbeTarget).Scan(&lastProbe); err != nil {
+ AND CASE WHEN $1='local' THEN j.local_label ELSE j.offsite_label END=$2
+ AND EXISTS(SELECT 1 FROM core.backup_runs r WHERE r.snapshot_reference=j.snapshot_reference AND r.job_id IS DISTINCT FROM j.id)`, settings.ProbeTarget, target.Label()).Scan(&lastProbe); err != nil {
 		return err
 	}
 	if lastProbe != nil && now.Sub(*lastProbe) < time.Duration(settings.ProbeIntervalDays)*24*time.Hour {
