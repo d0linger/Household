@@ -245,9 +245,14 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   // renders one key for all of its record forms, so a key that already holds a
   // queued mutation is never sent again for different content: such a submit
   // gets a fresh key before its request. An identical resubmit keeps its key,
-  // because the earlier request may have reached the server.
+  // because the earlier request may have reached the server. A later save of
+  // the same edit form replaces its queued earlier save: both carry the same
+  // record version, so only one of them could ever apply, and the later one
+  // holds the final input.
   const queuedMutations = new Map();
   const mutationFingerprint = (url, method, body) => JSON.stringify([url, method, body]);
+  const formShape = body => JSON.stringify([body?.version, body?.generation, Object.keys(body?.data || {}).sort()]);
+  const supersedes = (entry, url, method, body) => method === 'PATCH' && entry.method === 'PATCH' && entry.format === 1 && entry.user === user && entry.household === household && entry.url === url && formShape(entry.body) === formShape(body);
   function mutationKey(form, url, method, body) {
     const input = form.elements.idempotency_key, fingerprint = mutationFingerprint(url, method, body);
     let key = input?.value || '';
@@ -260,7 +265,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   async function queueMutation(url, method, body, key) {
     if (financialMutation(url)) throw new Error((_householdText_app_js('Ausgaben werden nicht auf diesem Gerät vorgemerkt. Verbindung wiederherstellen und den unveränderten Vorgang erneut prüfen. Deine Formulareingaben bleiben erhalten.')));
     if (!user || localStorage.getItem('household-offline-owner') !== user) throw new Error((_householdText_app_js('Offline-Speicherung ist auf diesem Gerät nicht aktiviert.')));
-    const fingerprint = mutationFingerprint(url, method, body), db = await dbPromise;
+    const fingerprint = mutationFingerprint(url, method, body), db = await dbPromise, replaced = [];
     // One read-write transaction checks and adds atomically; add never replaces an entry.
     const outcome = await new Promise((resolve, reject) => {
       const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue');
@@ -269,9 +274,11 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       existing.onsuccess = () => {
         const entry = existing.result;
         if (entry) {result = entry.user === user && entry.household === household && mutationFingerprint(entry.url, entry.method, entry.body) === fingerprint ? 'duplicate' : 'conflict'; return;}
-        const count = store.count();
-        count.onsuccess = () => {
-          if (count.result >= 100) {result = 'full'; return;}
+        const entries = store.getAll();
+        entries.onsuccess = () => {
+          const earlier = entries.result.filter(queued => supersedes(queued, url, method, body));
+          if (entries.result.length - earlier.length >= 100) {result = 'full'; return;}
+          for (const queued of earlier) {store.delete(queued.key); replaced.push(queued.key);}
           store.add({key,user,household,url,method,body,format:1,created:new Date().toISOString()});
         };
       };
@@ -279,6 +286,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     });
     if (outcome === 'full') throw new Error((_householdText_app_js('Maximal 100 wartende Änderungen. Zuerst synchronisieren.')));
     if (outcome === 'conflict') throw new Error((_householdText_app_js('Diese Änderung konnte nicht vorgemerkt werden. Verbindung wiederherstellen und erneut speichern. Deine Formulareingaben bleiben erhalten.')));
+    for (const old of replaced) queuedMutations.delete(old);
     queuedMutations.set(key, fingerprint);
     toast(outcome === 'duplicate' ? (_householdText_app_js('Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')) : (_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
     return outcome;
@@ -447,7 +455,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       const bootstrap=await fetch('/api/v1/core/bootstrap',{headers:{Accept:'application/json'}});if(!bootstrap.ok)throw new Error((_householdText_app_js('Bitte erneut anmelden.')));
       const fresh=await bootstrap.json();
       if(fresh.user?.id!==user||fresh.user?.household_id!==household)throw new Error((_householdText_app_js('Das angemeldete Konto hat gewechselt. Einstellungen nach der Anmeldung neu öffnen.')));
-      const entries=await queueOp('readonly',store=>store.getAll()),cache=new Map();box.replaceChildren();
+      // Oldest first, the order in which they were saved.
+      const entries=(await queueOp('readonly',store=>store.getAll())).sort((a,b)=>String(a.created).localeCompare(String(b.created))),cache=new Map();box.replaceChildren();
       if(!entries.length){box.textContent=(_householdText_app_js('Keine wartenden Änderungen.'));return;}
       for(const entry of entries){
         const article=document.createElement('article');article.className=("session-row queue-entry");
