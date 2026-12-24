@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -387,5 +389,191 @@ func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testin
 	defer mu.Unlock()
 	if documents != 1 || polls != 2 || downloads["/api/documents/42/download/"] != 1 || downloads["/api/documents/43/download/"] != 1 {
 		t.Fatalf("documents=%d finished polls=%d downloads=%v", documents, polls, downloads)
+	}
+}
+
+// intakePaperless is a fake Paperless instance: tagged documents by id with
+// their name and original, the scoped list in id order with page_size and page
+// as Paperless serves them, and original downloads, which it counts. A gone
+// document is listed, but its original answers 404.
+type intakePaperless struct {
+	mu        sync.Mutex
+	names     map[int64]string
+	originals map[int64]string
+	gone      map[int64]bool
+	downloads map[int64]int
+	server    *httptest.Server
+}
+
+func startIntakePaperless(t *testing.T) *intakePaperless {
+	t.Helper()
+	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, gone: map[int64]bool{}, downloads: map[int64]int{}}
+	p.server = httptest.NewTLSServer(http.HandlerFunc(p.serve))
+	t.Cleanup(p.server.Close)
+	return p
+}
+
+func (p *intakePaperless) config() documentinput.Config {
+	roots := x509.NewCertPool()
+	roots.AddCert(p.server.Certificate())
+	return documentinput.Config{PaperlessURL: p.server.URL, PaperlessToken: "paperless-test-token", PaperlessTag: 17, RootCAs: roots}
+}
+
+func (p *intakePaperless) add(id int64, name, original string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.names[id], p.originals[id] = name, original
+}
+
+func (p *intakePaperless) setGone(id int64, gone bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gone[id] = gone
+}
+
+func (p *intakePaperless) requested(id int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.downloads[id]
+}
+
+func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var id int64
+	if _, err := fmt.Sscanf(r.URL.Path, "/api/documents/%d/download/", &id); err == nil {
+		original, ok := p.originals[id]
+		if ok {
+			p.downloads[id]++
+		}
+		if !ok || p.gone[id] || r.URL.Query().Get("original") != "true" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, original)
+		return
+	}
+	query := r.URL.Query()
+	if r.URL.Path != "/api/documents/" || query.Get("tags__id__all") != "17" || query.Get("page_size") != "10" {
+		http.Error(w, "unscoped request", http.StatusBadRequest)
+		return
+	}
+	ids := slices.Sorted(maps.Keys(p.originals))
+	if query.Get("ordering") == "-id" {
+		slices.Reverse(ids)
+	}
+	page := 1
+	if raw := query.Get("page"); raw != "" {
+		page, _ = strconv.Atoi(raw)
+	}
+	start := (page - 1) * 10
+	if page < 1 || page > 1 && start >= len(ids) {
+		http.NotFound(w, r)
+		return
+	}
+	end := min(start+10, len(ids))
+	results := []map[string]any{}
+	for _, id := range ids[start:end] {
+		results = append(results, map[string]any{"id": id, "title": "Document", "original_file_name": p.names[id]})
+	}
+	var next any
+	if end < len(ids) {
+		next = "https://paperless.invalid/api/documents/?page=" + strconv.Itoa(page+1)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"next": next, "results": results})
+}
+
+// Every import receipt counted as proof that a Paperless document had been
+// imported. After the operator pointed the source at another Paperless
+// instance, whose ids name other documents, a document whose id had been
+// imported from the old one was never downloaded. An original that answered
+// 404 once was skipped for good. Receipts now count from the time the source
+// moved; originals the new instance shares with the old one are compared and
+// not imported again, and a 404 is tried again in the next sweep.
+func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
+	f := newIntegrationFixture(t)
+	documents := func() map[string]int {
+		t.Helper()
+		rows, err := f.owner.Query(f.ctx, `SELECT title FROM documents.documents`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		titles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := map[string]int{}
+		for _, title := range titles {
+			counts[title]++
+		}
+		return counts
+	}
+	version := int64(0)
+	poll := func(w *worker.Worker, approve func(int64)) {
+		t.Helper()
+		approve(version) // a new approval version schedules the next poll at once
+		version++
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]int{}
+	old := startIntakePaperless(t)
+	for id := int64(1); id <= 12; id++ {
+		name := "paperless-" + strconv.FormatInt(id, 10) + ".pdf"
+		old.add(id, name, "%PDF-1.4\nold instance "+strconv.FormatInt(id, 10)+"\n")
+		want[name] = 1
+	}
+	w, approve := f.intakeWorker(t, "paperless", old.config())
+	for range 3 {
+		poll(w, approve)
+	}
+	if got := documents(); !maps.Equal(got, want) {
+		t.Fatalf("old instance documents %v", got)
+	}
+
+	moved := startIntakePaperless(t)
+	for id := int64(1); id <= 11; id++ {
+		// The same documents, now served from the new address.
+		moved.add(id, "paperless-"+strconv.FormatInt(id, 10)+".pdf", "%PDF-1.4\nold instance "+strconv.FormatInt(id, 10)+"\n")
+	}
+	for id := int64(12); id <= 14; id++ {
+		name := "moved-" + strconv.FormatInt(id, 10) + ".pdf"
+		moved.add(id, name, "%PDF-1.4\nnew instance "+strconv.FormatInt(id, 10)+"\n")
+		want[name] = 1
+	}
+	moved.setGone(14, true)
+	w, approve = f.intakeWorker(t, "paperless", moved.config())
+	for range 8 {
+		poll(w, approve)
+		if moved.requested(14) > 0 {
+			// Paperless serves the original from now on.
+			moved.setGone(14, false)
+		}
+		if maps.Equal(documents(), want) {
+			break
+		}
+	}
+	if got := documents(); !maps.Equal(got, want) {
+		t.Fatalf("new instance documents %v, want %v", got, want)
+	}
+	source := f.intakeSource(t, "paperless")
+	if source.Status != "ready" || source.Failures != 0 {
+		t.Fatalf("source %+v", source)
+	}
+	// The fullest cursor the source can write passes the column's check.
+	full := source.Cursor
+	full.Page = 10000
+	for i := range int64(60) {
+		key := strconv.FormatInt(math.MaxInt64-i, 10)
+		full.RejectPaperless(key)
+		full.PassPaperless(key)
+	}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.owner.Exec(f.ctx, `UPDATE documents.integration_sources SET cursor=$1 WHERE adapter='paperless'`, raw); err != nil {
+		t.Fatal("the fullest Paperless cursor does not fit its column:", err)
 	}
 }

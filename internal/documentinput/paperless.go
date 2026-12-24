@@ -3,10 +3,13 @@ package documentinput
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,16 +30,30 @@ var errPaperlessNotFound = errors.New("paperless resource not found")
 // paperlessFileLimit bounds one original download.
 const paperlessFileLimit = 10 << 20
 
-// paperlessPollBytes bounds the original bytes one poll holds: at most three
-// originals of the largest size.
-const paperlessPollBytes = 30 << 20
+// A poll makes at most paperlessPollDownloads original downloads and holds at
+// most paperlessPollBytes of originals: at most three of the largest size.
+// The newest documents get at most paperlessNewestDownloads of them and
+// paperlessNewestBytes, so new documents cannot hold back the sweep, which
+// gets the rest. Each share has room for an original of the largest size.
+const (
+	paperlessPollDownloads   = 10
+	paperlessPollBytes       = 30 << 20
+	paperlessNewestDownloads = 5
+	paperlessNewestBytes     = 15 << 20
+)
 
-// paperlessRejectedMemory bounds how many rejected documents a cursor keeps.
-const paperlessRejectedMemory = 50
+// paperlessRequestReserve is how much of the poll's time must be left to
+// start another request: the client's 15 seconds for one request, and time
+// for the worker to store what the poll holds.
+const paperlessRequestReserve = 20 * time.Second
 
-// Imported reports which of keys the source has already imported. A nil
-// Imported reports none.
-type Imported func(keys []string) (map[string]bool, error)
+// paperlessMemory bounds each document list of a cursor. With both lists
+// full, a cursor stays well below the 4000 bytes its column allows.
+const paperlessMemory = 50
+
+// Imported reports which of keys the source has imported since the given
+// time. A nil Imported reports none.
+type Imported func(keys []string, since time.Time) (map[string]bool, error)
 
 type paperlessDocument struct {
 	ID    int64  `json:"id"`
@@ -49,9 +66,12 @@ type paperlessDocument struct {
 // arrives with the next poll, and then continues the sweep through all tagged
 // documents page by page, which also finds a document tagged after newer ones
 // were imported. Documents the source has imported or rejected are not
-// downloaded again, and a poll holds at most 30 MiB of originals; a page the
-// budget cuts short is continued by the next poll.
-func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) ([]Candidate, Cursor, error) {
+// downloaded again; passed ones wait for the next sweep. A poll makes at most
+// ten downloads holding at most 30 MiB, of which the newest documents get at
+// most five and 15 MiB, and it starts no request close to its deadline; a page
+// that this cuts short is continued by the next poll. now is the database
+// time; it dates a move of the source to another Paperless instance.
+func Paperless(ctx context.Context, c Config, cursor Cursor, now time.Time, imported Imported) ([]Candidate, Cursor, error) {
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
 	}
@@ -113,12 +133,22 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	}
 	next := cursor
 	next.PaperlessRejected = slices.Clone(cursor.PaperlessRejected)
+	next.PaperlessPassed = slices.Clone(cursor.PaperlessPassed)
+	next.bindPaperless(paperlessInstance(u), now)
 	out := []Candidate{}
 	seen := map[int64]bool{}
+	downloads := 0
 	var held int64
+	// late reports whether too little of the poll's time is left to start
+	// another request.
+	late := func() bool {
+		deadline, ok := ctx.Deadline()
+		return ok && time.Until(deadline) < paperlessRequestReserve
+	}
 	// fetch downloads the originals of items new to the source, in order,
-	// while the poll has room, and reports whether it reached the end.
-	fetch := func(items []paperlessDocument) (bool, error) {
+	// while the poll has room within maxDownloads and maxBytes, and reports
+	// whether it reached the end.
+	fetch := func(items []paperlessDocument, maxDownloads int, maxBytes int64) (bool, error) {
 		keys := make([]string, len(items))
 		for i, item := range items {
 			keys[i] = strconv.FormatInt(item.ID, 10)
@@ -126,35 +156,35 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		known := map[string]bool{}
 		if imported != nil && len(keys) > 0 {
 			var e error
-			if known, e = imported(keys); e != nil {
+			if known, e = imported(keys, next.PaperlessSince); e != nil {
 				return false, e
 			}
 		}
 		for i, item := range items {
-			if seen[item.ID] || known[keys[i]] || slices.Contains(next.PaperlessRejected, item.ID) {
+			if seen[item.ID] || known[keys[i]] || slices.Contains(next.PaperlessRejected, item.ID) || slices.Contains(next.PaperlessPassed, item.ID) {
 				continue
 			}
-			if held+paperlessFileLimit > paperlessPollBytes {
+			if downloads >= maxDownloads || held+paperlessFileLimit > maxBytes || late() {
 				return false, nil
 			}
 			seen[item.ID] = true
+			downloads++
 			body, header, e := get("/api/documents/"+keys[i]+"/download/?original=true", paperlessFileLimit)
-			rejected := ""
 			switch {
 			case errors.Is(e, errPaperlessTooLarge):
-				rejected = "paperless document exceeds the file size limit"
-			case errors.Is(e, errPaperlessNotFound):
-				// Listed, but deleted before its download.
-				rejected = "paperless document original not found"
-			}
-			if rejected != "" {
-				// It cannot be imported: report it once, then skip it. The rest
-				// of the page still imports.
-				out = append(out, Candidate{Key: keys[i], Rejected: rejected})
+				// It can never be imported: report it once, then skip it. The
+				// rest of the page still imports.
+				out = append(out, Candidate{Key: keys[i], Rejected: "paperless document exceeds the file size limit"})
 				next.RejectPaperless(keys[i])
 				continue
-			}
-			if e != nil {
+			case errors.Is(e, errPaperlessNotFound):
+				// Listed, but its original is missing, for example because the
+				// document was deleted after the list. The next sweep tries it
+				// again.
+				out = append(out, Candidate{Key: keys[i], Rejected: "paperless document original not found"})
+				next.PassPaperless(keys[i])
+				continue
+			case e != nil:
 				return false, e
 			}
 			name := item.Name
@@ -176,50 +206,100 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		return nil, cursor, err
 	}
 	slices.SortFunc(newest, func(a, b paperlessDocument) int { return cmp.Compare(a.ID, b.ID) })
-	complete, err := fetch(newest)
-	if err != nil {
+	if _, err = fetch(newest, paperlessNewestDownloads, paperlessNewestBytes); err != nil {
 		return nil, cursor, err
 	}
-	if !complete {
-		// The newest documents filled the poll; the sweep waits.
+	if late() {
+		// The sweep continues with the next poll.
 		return out, next, nil
 	}
-	page := cursor.Page
+	page := next.Page
 	if page < 1 || page > 10000 {
 		page = 1
 	}
 	items, more, err := list("ordering=id&page=" + strconv.Itoa(page))
 	if errors.Is(err, errPaperlessNotFound) && page > 1 {
-		// Fewer tagged documents than before no longer fill this page.
+		// Fewer tagged documents than before no longer fill this page; the
+		// sweep starts over.
 		page = 1
+		next.PaperlessPassed = nil
 		items, more, err = list("ordering=id&page=1")
 	}
 	if err != nil {
 		return nil, cursor, err
 	}
-	if complete, err = fetch(items); err != nil {
+	complete, err := fetch(items, paperlessPollDownloads, paperlessPollBytes)
+	if err != nil {
 		return nil, cursor, err
 	}
 	next.Page = page
 	if complete {
-		next.Page = 1
-		if more {
-			next.Page = page + 1
+		next.Page = page + 1
+		if !more {
+			// The sweep has been through all tagged documents. The next one
+			// starts over and tries the passed documents again.
+			next.Page = 1
+			next.PaperlessPassed = nil
 		}
 	}
 	return out, next, nil
+}
+
+// paperlessInstance identifies the Paperless instance at u by a digest of its
+// normalized address: scheme, host, port and path, without credentials.
+func paperlessInstance(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	address := strings.ToLower(u.Scheme) + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port) + strings.TrimRight(u.EscapedPath(), "/")
+	sum := sha256.Sum256([]byte(address))
+	return hex.EncodeToString(sum[:16])
+}
+
+// bindPaperless ties the cursor to the Paperless instance it reads. A cursor
+// written before instances were recorded takes the current one and keeps
+// counting all import receipts. After a move to another instance, whose ids
+// name other documents, receipts count from now, both document lists empty
+// and the sweep starts over.
+func (c *Cursor) bindPaperless(instance string, now time.Time) {
+	switch c.PaperlessSource {
+	case instance:
+	case "":
+		c.PaperlessSource = instance
+	default:
+		c.PaperlessSource, c.PaperlessSince = instance, now
+		c.PaperlessRejected, c.PaperlessPassed = nil, nil
+		c.Page = 1
+	}
 }
 
 // RejectPaperless remembers a Paperless document that cannot be imported, so
 // later polls neither download nor report it again. The cursor keeps the 50
 // most recent rejections; an older one is reported again once per sweep.
 func (c *Cursor) RejectPaperless(key string) {
+	c.PaperlessRejected = rememberPaperless(c.PaperlessRejected, key)
+}
+
+// PassPaperless remembers a Paperless document that the sweep passes over
+// until it has been through all tagged documents: one whose original was
+// missing, or one the worker found imported before the source moved to
+// another instance. The cursor keeps the 50 most recent; an older one is
+// downloaded again within the same sweep.
+func (c *Cursor) PassPaperless(key string) {
+	c.PaperlessPassed = rememberPaperless(c.PaperlessPassed, key)
+}
+
+// rememberPaperless adds the document named by key to ids, which keeps the
+// paperlessMemory most recent ones.
+func rememberPaperless(ids []int64, key string) []int64 {
 	id, err := strconv.ParseInt(key, 10, 64)
-	if err != nil || id < 1 || slices.Contains(c.PaperlessRejected, id) {
-		return
+	if err != nil || id < 1 || slices.Contains(ids, id) {
+		return ids
 	}
-	c.PaperlessRejected = append(c.PaperlessRejected, id)
-	if extra := len(c.PaperlessRejected) - paperlessRejectedMemory; extra > 0 {
-		c.PaperlessRejected = c.PaperlessRejected[extra:]
+	ids = append(ids, id)
+	if extra := len(ids) - paperlessMemory; extra > 0 {
+		ids = ids[extra:]
 	}
+	return ids
 }

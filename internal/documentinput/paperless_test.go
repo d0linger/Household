@@ -1,18 +1,23 @@
 package documentinput
 
 import (
+	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 // paperlessTestServer serves the scoped document list and original downloads
@@ -55,7 +60,7 @@ func TestPaperlessRejectsAnOversizedDocumentAndKeepsThePage(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	rows, cursor, err := Paperless(t.Context(), cfg, Cursor{Page: 2}, nil)
+	rows, cursor, err := Paperless(t.Context(), cfg, Cursor{Page: 2}, time.Now(), nil)
 	want := []string{"41", "42 rejected: paperless document exceeds the file size limit", "43 rejected: paperless document exceeds the file size limit", "44"}
 	if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.Page != 3 {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
@@ -81,26 +86,28 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 		}
 	})
 	start := Cursor{Page: 2}
-	rows, cursor, err := Paperless(t.Context(), cfg, start, nil)
+	rows, cursor, err := Paperless(t.Context(), cfg, start, time.Now(), nil)
 	if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
 }
 
-// paperlessInventory is a fake Paperless API: tagged documents by id, the
-// scoped list with ordering, page_size and page as Paperless serves them
-// (an id bound is not a filter there), and original downloads, which it
-// counts. A gone document is listed, but its original answers 404.
+// paperlessInventory is a fake Paperless API: tagged documents by id with
+// the size of their originals, the scoped list with ordering, page_size and
+// page as Paperless serves them (an id bound is not a filter there), and
+// original downloads, which it counts. A gone document is listed, but its
+// original answers 404. A slow original's body follows its headers late.
 type paperlessInventory struct {
 	mu        sync.Mutex
-	documents map[int64][]byte
+	documents map[int64]int
 	downloads map[int64]int
 	gone      map[int64]bool
+	slow      map[int64]time.Duration
 }
 
 func newPaperlessInventory(t *testing.T, sizes map[int64]int) (*paperlessInventory, Config) {
 	t.Helper()
-	inventory := &paperlessInventory{documents: map[int64][]byte{}, downloads: map[int64]int{}, gone: map[int64]bool{}}
+	inventory := &paperlessInventory{documents: map[int64]int{}, downloads: map[int64]int{}, gone: map[int64]bool{}, slow: map[int64]time.Duration{}}
 	for id, size := range sizes {
 		inventory.add(id, size)
 	}
@@ -110,9 +117,13 @@ func newPaperlessInventory(t *testing.T, sizes map[int64]int) (*paperlessInvento
 func (p *paperlessInventory) add(id int64, size int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	data := make([]byte, size)
-	copy(data, "%PDF-1.4\n")
-	p.documents[id] = data
+	p.documents[id] = size
+}
+
+func (p *paperlessInventory) setGone(id int64, gone bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.gone[id] = gone
 }
 
 func (p *paperlessInventory) downloaded(id int64) int {
@@ -122,24 +133,34 @@ func (p *paperlessInventory) downloaded(id int64) int {
 }
 
 func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	var id int64
 	if _, err := fmt.Sscanf(r.URL.Path, "/api/documents/%d/download/", &id); err == nil {
-		data, ok := p.documents[id]
-		if !ok || r.URL.Query().Get("original") != "true" {
+		p.mu.Lock()
+		size, ok := p.documents[id]
+		if ok && r.URL.Query().Get("original") == "true" {
+			p.downloads[id]++
+		}
+		gone, delay := p.gone[id], p.slow[id]
+		p.mu.Unlock()
+		if !ok || r.URL.Query().Get("original") != "true" || gone {
 			http.NotFound(w, r)
 			return
 		}
-		p.downloads[id]++
-		if p.gone[id] {
-			http.NotFound(w, r)
-			return
-		}
+		data := make([]byte, size)
+		copy(data, "%PDF-1.4\n")
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if delay > 0 {
+			if http.NewResponseController(w).Flush() != nil {
+				return
+			}
+			time.Sleep(delay)
+		}
 		_, _ = w.Write(data)
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	query := r.URL.Query()
 	if r.URL.Path != "/api/documents/" || query.Get("tags__id__all") != "17" || query.Get("page_size") != "10" {
 		http.Error(w, "unscoped request", http.StatusBadRequest)
@@ -180,7 +201,7 @@ func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 // does with its import receipts.
 func (p *paperlessInventory) poll(t *testing.T, cfg Config, cursor Cursor, imported map[string]bool) ([]string, Cursor) {
 	t.Helper()
-	rows, next, err := Paperless(t.Context(), cfg, cursor, func(keys []string) (map[string]bool, error) {
+	rows, next, err := Paperless(t.Context(), cfg, cursor, time.Now(), func(keys []string, _ time.Time) (map[string]bool, error) {
 		known := map[string]bool{}
 		for _, key := range keys {
 			known[key] = imported[key]
@@ -318,19 +339,19 @@ func TestPaperlessRemembersARejectedDocument(t *testing.T) {
 
 // A listed document whose original download answered 404 (deleted since the
 // list) failed the whole poll, and while it stayed among the newest ten it
-// blocked every later poll. It is reported once and skipped like an
-// oversized one.
+// blocked every later poll. It is reported and skipped while the rest of the
+// page imports, and tried again once per sweep, which here is every poll.
 func TestPaperlessSkipsADocumentWhoseOriginalIsGone(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
-	inventory.gone[2] = true
+	inventory.setGone(2, true)
 	imported := map[string]bool{}
 	keys, cursor := inventory.poll(t, cfg, Cursor{}, imported)
-	if !slices.Equal(keys, []string{"1", "2 rejected: paperless document original not found", "3"}) || !slices.Equal(cursor.PaperlessRejected, []int64{2}) {
+	if !slices.Equal(keys, []string{"1", "2 rejected: paperless document original not found", "3"}) || len(cursor.PaperlessRejected) != 0 || len(cursor.PaperlessPassed) != 0 {
 		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
 	}
 	keys, cursor = inventory.poll(t, cfg, cursor, imported)
-	if len(keys) != 0 || inventory.downloaded(2) != 1 || !slices.Equal(cursor.PaperlessRejected, []int64{2}) {
+	if !slices.Equal(keys, []string{"2 rejected: paperless document original not found"}) || inventory.downloaded(2) != 2 || len(cursor.PaperlessRejected) != 0 {
 		t.Fatalf("second poll keys=%q requests for the gone original=%d cursor=%+v", keys, inventory.downloaded(2), cursor)
 	}
 }
@@ -348,5 +369,192 @@ func TestPaperlessRestartsTheSweepWhenItsPageIsGone(t *testing.T) {
 	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 5}, imported)
 	if !slices.Equal(keys, []string{"1"}) || cursor.Page != 2 {
 		t.Fatalf("keys=%q cursor=%+v", keys, cursor)
+	}
+}
+
+// The ten newest documents could fill the whole poll. Their pass then
+// returned early, so while new documents kept coming the sweep never ran, and
+// a poll could make twenty downloads, each allowed 15 of the worker's 48
+// seconds. The newest documents now get at most five downloads and the sweep
+// the rest, up to ten in all; a sweep page cut short keeps its place.
+func TestPaperlessNewestDocumentsLeaveTheSweepItsShare(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 20, 64))
+	imported := map[string]bool{}
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 1}, imported)
+	if !slices.Equal(keys, []string{"11", "12", "13", "14", "15", "1", "2", "3", "4", "5"}) || cursor.Page != 1 {
+		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
+	}
+	keys, cursor = inventory.poll(t, cfg, cursor, imported)
+	if !slices.Equal(keys, []string{"16", "17", "18", "19", "20", "6", "7", "8", "9", "10"}) || cursor.Page != 2 {
+		t.Fatalf("second poll keys=%q cursor=%+v", keys, cursor)
+	}
+}
+
+// Each pass has room for one original of the largest size, so neither can
+// starve the other.
+func TestPaperlessSharesFitTheLargestOriginal(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 11, paperlessFileLimit))
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 1}, map[string]bool{})
+	if !slices.Equal(keys, []string{"2", "1", "3"}) || cursor.Page != 1 {
+		t.Fatalf("keys=%q cursor=%+v", keys, cursor)
+	}
+}
+
+// A poll started downloads however little of the worker's time was left. One
+// that ran out of it lost everything it had downloaded, and a slow Paperless
+// could make every poll run out. Near its deadline a poll returns what it
+// holds and keeps its place.
+func TestPaperlessStopsBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
+	late, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	rows, cursor, err := Paperless(late, cfg, Cursor{Page: 1}, time.Now(), nil)
+	if err != nil || len(rows) != 0 || cursor.Page != 1 || inventory.downloaded(1) != 0 {
+		t.Fatalf("rows=%q cursor=%+v err=%v downloads=%d", candidateKeys(rows), cursor, err, inventory.downloaded(1))
+	}
+	// The first original takes six seconds; afterwards too little time is
+	// left for another download.
+	inventory.mu.Lock()
+	inventory.slow[1] = 6 * time.Second
+	inventory.mu.Unlock()
+	deadline, stop := context.WithTimeout(t.Context(), 25*time.Second)
+	defer stop()
+	rows, cursor, err = Paperless(deadline, cfg, Cursor{Page: 1}, time.Now(), nil)
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"1"}) || cursor.Page != 1 || inventory.downloaded(2) != 0 {
+		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+	}
+}
+
+// A listed document whose original answered 404 was rejected for good,
+// although Paperless may serve it later, for example once it has stored it.
+// It is skipped until the sweep has been through all tagged documents, then
+// tried again.
+func TestPaperlessRetriesAGoneOriginalOncePerSweep(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 25, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 25; id++ {
+		imported[strconv.Itoa(id)] = id != 24
+	}
+	inventory.setGone(24, true)
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 1}, imported)
+	if !slices.Equal(keys, []string{"24 rejected: paperless document original not found"}) || slices.Contains(cursor.PaperlessRejected, 24) || !slices.Equal(cursor.PaperlessPassed, []int64{24}) || cursor.Page != 2 {
+		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
+	}
+	// The newest documents include it on every poll; the rest of the sweep
+	// does not download it again.
+	for _, page := range []int{3, 1} {
+		keys, cursor = inventory.poll(t, cfg, cursor, imported)
+		if len(keys) != 0 || cursor.Page != page || inventory.downloaded(24) != 1 {
+			t.Fatalf("poll to page %d keys=%q cursor=%+v downloads=%d", page, keys, cursor, inventory.downloaded(24))
+		}
+	}
+	if len(cursor.PaperlessPassed) != 0 {
+		t.Fatalf("the finished sweep still passes over %v", cursor.PaperlessPassed)
+	}
+	inventory.setGone(24, false)
+	keys, cursor = inventory.poll(t, cfg, cursor, imported)
+	if !slices.Equal(keys, []string{"24"}) || inventory.downloaded(24) != 2 {
+		t.Fatalf("after the sweep keys=%q cursor=%+v", keys, cursor)
+	}
+}
+
+// Every import receipt counted as an import. After the source moved to
+// another Paperless instance, whose ids name other documents, a document
+// whose id had been imported from the old instance was never downloaded.
+// Receipts now count from the move, and the sweep starts over without the old
+// instance's rejected and passed documents.
+func TestPaperlessStartsAfreshForAnotherInstance(t *testing.T) {
+	t.Parallel()
+	imported := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	receipts := map[string]time.Time{"1": imported, "2": imported}
+	poll := func(cfg Config, cursor Cursor, now time.Time) ([]string, Cursor) {
+		t.Helper()
+		rows, next, err := Paperless(t.Context(), cfg, cursor, now, func(keys []string, since time.Time) (map[string]bool, error) {
+			known := map[string]bool{}
+			for _, key := range keys {
+				at, ok := receipts[key]
+				known[key] = ok && !at.Before(since)
+			}
+			return known, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Rejected == "" {
+				receipts[row.Key] = now
+			}
+		}
+		return candidateKeys(rows), next
+	}
+	_, old := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
+	// A cursor from before instances were recorded keeps all its receipts.
+	keys, cursor := poll(old, Cursor{Page: 1, PaperlessRejected: []int64{3}}, imported.Add(time.Hour))
+	if len(keys) != 0 || len(cursor.PaperlessSource) != 32 || !cursor.PaperlessSince.IsZero() || !slices.Equal(cursor.PaperlessRejected, []int64{3}) {
+		t.Fatalf("old instance keys=%q cursor=%+v", keys, cursor)
+	}
+	before := cursor.PaperlessSource
+	_, moved := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
+	at := imported.Add(2 * time.Hour)
+	cursor.Page, cursor.PaperlessPassed = 7, []int64{1}
+	keys, cursor = poll(moved, cursor, at)
+	if !slices.Equal(keys, []string{"1", "2", "3"}) || cursor.PaperlessSource == before || !cursor.PaperlessSince.Equal(at) || len(cursor.PaperlessRejected) != 0 || len(cursor.PaperlessPassed) != 0 || cursor.Page != 1 {
+		t.Fatalf("moved keys=%q cursor=%+v", keys, cursor)
+	}
+	// What it imported from the new instance counts from then on.
+	if keys, _ = poll(moved, cursor, at.Add(time.Minute)); len(keys) != 0 {
+		t.Fatalf("after the move keys=%q", keys)
+	}
+}
+
+// The instance is told by its normalized address, never by its credentials.
+func TestPaperlessInstanceNormalizesTheAddress(t *testing.T) {
+	t.Parallel()
+	instance := func(raw string) string {
+		t.Helper()
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return paperlessInstance(u)
+	}
+	want := instance("https://paperless.example")
+	for _, raw := range []string{"https://PAPERLESS.example/", "HTTPS://paperless.example:443", "https://user:secret@paperless.example"} {
+		if instance(raw) != want {
+			t.Errorf("%s names another instance", raw)
+		}
+	}
+	for _, raw := range []string{"https://paperless.example:8443", "https://archive.example", "https://paperless.example/archive"} {
+		if instance(raw) == want {
+			t.Errorf("%s names the same instance", raw)
+		}
+	}
+}
+
+// The source's cursor column allows 4000 bytes of JSON text. A Paperless
+// cursor with both document lists full of the largest ids stays below that.
+func TestPaperlessCursorFitsItsColumn(t *testing.T) {
+	t.Parallel()
+	cursor := Cursor{Page: 10000, PaperlessSource: paperlessInstance(&url.URL{Scheme: "https", Host: "paperless.example"}), PaperlessSince: time.Date(2026, 12, 24, 15, 4, 5, 123456789, time.FixedZone("", -(12*3600+45*60)))}
+	for i := range paperlessMemory + 5 {
+		key := strconv.FormatInt(math.MaxInt64-int64(i), 10)
+		cursor.RejectPaperless(key)
+		cursor.PassPaperless(key)
+	}
+	if len(cursor.PaperlessRejected) != paperlessMemory || len(cursor.PaperlessPassed) != paperlessMemory {
+		t.Fatalf("lists hold %d and %d documents", len(cursor.PaperlessRejected), len(cursor.PaperlessPassed))
+	}
+	raw, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PostgreSQL prints jsonb with a space after each colon and comma; this
+	// bound adds one for every colon and comma in the text.
+	if size := len(raw) + bytes.Count(raw, []byte(",")) + bytes.Count(raw, []byte(":")); size > 4000 {
+		t.Fatalf("cursor text up to %d bytes: %s", size, raw)
 	}
 }

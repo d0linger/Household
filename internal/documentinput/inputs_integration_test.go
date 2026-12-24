@@ -78,13 +78,13 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	cfg := Config{PaperlessURL: server.URL, PaperlessToken: "private-test-token", PaperlessTag: 17, RootCAs: roots}
-	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{}, nil)
+	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{}, time.Now(), nil)
 	if err != nil || len(rows) != 1 || rows[0].Key != "42" || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
 		t.Fatal(rows, cursor, err)
 	}
 	untrusted := cfg
 	untrusted.RootCAs = nil
-	if _, _, err = Paperless(context.Background(), untrusted, Cursor{}, nil); err == nil {
+	if _, _, err = Paperless(context.Background(), untrusted, Cursor{}, time.Now(), nil); err == nil {
 		t.Fatal("untrusted TLS certificate accepted")
 	}
 	mu.Lock()
