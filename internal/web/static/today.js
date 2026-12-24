@@ -98,10 +98,12 @@ const _householdText_today_js=(source,...args)=>{
   function settle(write,status,data){
     write.resolve();if(held.get(write.id)!==write)return;
     const visible=document.visibilityState==='visible';
-    if(status>=200&&status<300){held.delete(write.id);const li=taskRow(write.id);announce(tr('%s ist erledigt.',write.title),false);if(visible)load({quiet:true,focus:Boolean(li&&li.contains(document.activeElement))});return;}
+    // While Today is hidden its sections are empty; nothing naming a task is written then.
+    if(status>=200&&status<300){held.delete(write.id);if(visible){announce(tr('%s ist erledigt.',write.title),false);load({quiet:true});}return;}
     const outcome=globalThis.HouseholdPending?.outcome({status})??(status===0||status===502||status===504?'unclear':status>=500?'failed':null);
-    if(outcome){write.state=outcome;if(taskRow(write.id)){repaint(write);announce(tr('%s: nicht gespeichert.',write.title),false);}
-      else announce(tr('Eine Erledigung wurde nicht gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'),true,'unsent');return;}
+    if(outcome){write.state=outcome;const unclear=outcome==='unclear';
+      if(taskRow(write.id)){repaint(write);if(visible)announce(unclear?tr('%s: nicht bestätigt, vielleicht schon gespeichert.',write.title):tr('%s: nicht gespeichert.',write.title),false);}
+      else announce(unclear?tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'):tr('Eine Erledigung wurde nicht gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'),true,'unsent');return;}
     // Refusals are final: the write is dropped and the visible message names no task, so nothing private stays if Today clears.
     held.delete(write.id);if(status===401)$('today-login').hidden=false;
     announce(status===409?tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'):status===401?tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'):tr('Nicht gespeichert.')+(typeof data?.error==='string'&&data.error?' '+data.error.slice(0,300):''),true,'refused');
@@ -113,7 +115,7 @@ const _householdText_today_js=(source,...args)=>{
   // Logout revokes the session before pagehide fires, so a submit waits briefly for held writes first.
   document.addEventListener('submit',event=>{
     const form=event.target,open=[...held.values()].filter(write=>write.state==='waiting'||write.state==='sending');
-    if(!open.length||!(form instanceof HTMLFormElement)||resubmitted.has(form))return;
+    if(!open.length||!(form instanceof HTMLFormElement)||form.method!=='post'||resubmitted.has(form))return;
     // The form's own handlers (logout clears device data, then submits) run on the re-dispatched submit only.
     event.preventDefault();event.stopImmediatePropagation();const submitter=event.submitter;flush();
     // After the flush every open write is sending; wait for those sends, at most four seconds.
@@ -193,12 +195,19 @@ const _householdText_today_js=(source,...args)=>{
       const data=await response.json();if(request!==sequence)return;
       const label=dayLabel(data.day,document.documentElement.lang||'de');const device=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}})();
       $('today-date').textContent=dateLine(label,String(data.timezone||''),device)||tr('Der Haushaltstag ist gerade nicht verfügbar.');
+      // A quiet load replaces rows under the user's focus: keep it on the same row and control, or the same link.
+      const focused=document.activeElement,focusTask=quiet&&focused instanceof Element?focused.closest('#today-tasks li[data-task]')?.dataset.task||'':'',
+        focusControl=Boolean(focusTask&&focused.closest('.today-task-control')),focusHref=quiet&&!focusTask&&focused instanceof HTMLAnchorElement&&root.contains(focused)?focused.getAttribute('href'):null;
       if(quiet)resetChrome();
       let complete=Boolean(label);for(const name of Object.keys(descriptions))if(!renderSection(name,data[name]))complete=false;
       if(!renderProgress(data))complete=false;
       status.classList.toggle('sr-only',complete);
-      if(!quiet||!complete)status.textContent=complete?tr('Aktueller Stand geladen.'):tr('Ein Teil der Übersicht ist nicht verfügbar. Die übrigen Bereiche sind aktuell.');
-      if(options?.focus)($('today-tasks').querySelector('.today-task-control button')||$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();
+      const loaded=complete?tr('Aktueller Stand geladen.'):tr('Ein Teil der Übersicht ist nicht verfügbar. Die übrigen Bereiche sind aktuell.');
+      if(!quiet||status.textContent!==loaded)status.textContent=loaded;
+      if(focusTask){const li=taskRow(focusTask);
+        // The saved row has left the open list: focus moves to a link there, never to another chore's action.
+        (li?(focusControl&&li.querySelector('.today-task-control button'))||li.querySelector('a'):$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();}
+      else if(focusHref!==null&&!root.contains(document.activeElement))[...root.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===focusHref)?.focus();
     }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'));$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
     finally{clearTimeout(timer);if(request===sequence){refresh.disabled=false;active=null;}}
   }

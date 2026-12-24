@@ -25,7 +25,7 @@
 .today-shopping .shopping-art{position:absolute;z-index:-1;bottom:15px;right:12px;width:min(34%,195px);height:auto;pointer-events:none}
 .today-shopping:has(.shopping-art)>div,.today-shopping:has(.shopping-art) .tile-link{max-width:68%}
 /* Direct completion (decision 1): link and action are siblings; a held row stays struck through until it is saved or undone. */
-.today-tasks li.today-task-direct{display:flex;align-items:center;gap:8px}.today-tasks li.today-task-direct>a{flex:1;min-width:0}
+.today-tasks li.today-task-direct{display:flex;align-items:center;gap:8px;padding-block:4px}.today-tasks li.today-task-direct>a{flex:1;min-width:0}
 .today-task-control{display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 8px;max-width:58%}
 .today-task-action{padding:0 14px;font-weight:600}.today-task-held .today-item-title{text-decoration:line-through;color:var(--muted)}
 .today-task-note{font-size:13px;color:var(--muted)}.today-task-note.today-task-failed{color:var(--danger)}

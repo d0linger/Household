@@ -679,6 +679,7 @@ async function checkTodayCompletion(browser) {
     // Double click, refresh during the window, expiry: exactly one send with the click-time facts.
     await completeButton(expiryTitle).dblclick();
     await undoButton(expiryTitle).waitFor();
+    const heldAt = Date.now();
     must(await row(expiryTitle).evaluate(li => li.classList.contains('today-task-held')), 'A double click on "Erledigt" holds the chore instead of undoing it');
     await page.locator('#today-refresh').click();
     await ready();
@@ -686,10 +687,17 @@ async function checkTodayCompletion(browser) {
     await shot(page, 'today-held-completion');
     await axe(page, 'today held completion');
     must(sends.length === 0, 'Nothing is sent while "Rückgängig" is offered');
+    // A second chore held shortly before the first saves keeps focus through the settle load.
+    await page.waitForTimeout(Math.max(0, heldAt + 7000 - Date.now()));
+    await hold(undoTitle);
     await saved(expiryTitle, byTitle[expiryTitle].id);
     must(sends.length === 1 && sends[0].id === byTitle[expiryTitle].id && sends[0].body === JSON.stringify({generation: today.tasks.generation, version: byTitle[expiryTitle].version, action: 'complete', actual_minutes: null}) && /^[0-9a-f-]{36}$/.test(sends[0].key || ''), 'The window end sends one completion with the click-time generation and version; the undone chore sent nothing: ' + JSON.stringify(sends));
     // The meter only shows while every open and done task fits on Today; when it shows, it moves after the save.
     must((await page.locator('#today-task-status').textContent()) === `${expiryTitle} ist erledigt.` && (fraction === '' || await page.locator('#today-fraction').textContent() !== fraction), 'After the save Today announces it and moves the progress');
+    must(await undoButton(undoTitle).evaluate(button => button === document.activeElement), 'Focus stays on the other held chore\'s "Rückgängig" while the saved one leaves');
+    await undoButton(undoTitle).click();
+    await completeButton(undoTitle).waitFor();
+    must(!sends.some(send => send.id === byTitle[undoTitle].id), 'The chore undone in its window sent nothing');
 
     // Hidden page: flush at once; a rolled-back send is offered again with the same key and body.
     let fail = true;
@@ -725,6 +733,30 @@ async function checkTodayCompletion(browser) {
     must(JSON.parse(sends.filter(send => send.id === byTitle[undoTitle].id).pop().body).version === byTitle[undoTitle].version, 'The held completion kept its click-time version');
     must((await notice()).startsWith('Eine Aufgabe wurde inzwischen geändert') && await completeButton(undoTitle).count() === 1, 'A conflict is refused visibly and the chore stays open on Today');
 
+    // An unclear send (no answer) is called unclear, also on a 320px phone, and is resent unchanged.
+    await page.setViewportSize({width: 320, height: 700});
+    let abort = true;
+    await page.route('**/api/v1/chores/occurrences/*', route => { if (abort) { abort = false; return route.abort('connectionreset'); } return route.fallback(); });
+    await hold(undoTitle);
+    const lost = page.waitForEvent('requestfailed', request => request.url().endsWith('/' + byTitle[undoTitle].id));
+    await visibility('hidden');
+    await lost;
+    await page.locator('#today-task-status:not(.sr-only)').waitFor();
+    must((await notice()).startsWith('Eine Erledigung ist nicht bestätigt') && !(await notice()).includes(undoTitle), 'With no answer the notice says unclear, not "not saved", and names no task');
+    await visibility('visible');
+    await ready();
+    const resend = row(undoTitle).getByRole('button', {name: `Erneut senden: ${undoTitle}`, exact: true});
+    await resend.waitFor();
+    must((await row(undoTitle).locator('.today-task-note').textContent()) === 'Nicht bestätigt. Vielleicht schon gespeichert.' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'The unclear row offers "Erneut senden" and fits 320px');
+    await shot(page, 'today-completion-unclear-320');
+    await axe(page, 'today completion unclear 320');
+    await resend.click();
+    await saved(undoTitle, byTitle[undoTitle].id);
+    const resent = sends.filter(send => send.id === byTitle[undoTitle].id).slice(-2);
+    must(resent.length === 2 && resent[0].key === resent[1].key && resent[0].body === resent[1].body, '"Erneut senden" repeats the key and body of the unclear send');
+    await page.unroute('**/api/v1/chores/occurrences/*');
+    await page.setViewportSize(viewports.desktop);
+
     // Logout during the window still saves before the session ends.
     await hold(logoutTitle);
     await page.locator('.navigation-trigger').click();
@@ -733,10 +765,11 @@ async function checkTodayCompletion(browser) {
     must(await completedOnServer(byTitle[logoutTitle].id), 'A completion held while signing out is saved before the session ends');
 
     // Leaving Today by a link or any other navigation sends the held completion.
-    for (const title of [linkTitle, leaveTitle]) await create(title);
+    const hiddenTitle = `Werkbank Aufgabe Versteckt ${run}`, phoneTitle = `Werkbank Aufgabe Telefon ${run}`;
+    for (const title of [linkTitle, leaveTitle, hiddenTitle, phoneTitle]) await create(title);
     today = await facts();
     for (const item of today.tasks?.items || []) byTitle[item.title] = item;
-    must(byTitle[linkTitle] && byTitle[leaveTitle], 'Today lists the chores for the navigation checks');
+    must([linkTitle, leaveTitle, hiddenTitle, phoneTitle].every(title => byTitle[title]), 'Today lists the chores for the navigation, hidden and phone checks');
     await page.goto(base + '/');
     await ready();
     await hold(linkTitle);
@@ -748,24 +781,48 @@ async function checkTodayCompletion(browser) {
     await page.goto(base + '/m/shopping/lists');
     must(await completedOnServer(byTitle[leaveTitle].id), 'Leaving Today otherwise (pagehide) saves the held completion');
 
+    // A save while Today is hidden writes nothing that names the task.
+    await page.goto(base + '/');
+    await ready();
+    await hold(hiddenTitle);
+    const quietSave = page.waitForResponse(response => response.url().endsWith('/' + byTitle[hiddenTitle].id) && response.status() === 200);
+    await visibility('hidden');
+    await quietSave;
+    await page.waitForTimeout(200);
+    must(await page.locator('#today-task-status').textContent() === '' && await page.locator('#today-tasks li').count() === 0, 'A save while Today is hidden leaves the cleared page without the task title');
+    await visibility('visible');
+    await ready();
+    await saved(hiddenTitle, byTitle[hiddenTitle].id);
+
+    // German held rows on phones.
+    for (const width of [390, 320]) {
+      await page.setViewportSize({width, height: 760});
+      await hold(phoneTitle);
+      must(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `The held row fits ${width}px`);
+      await shot(page, `today-held-completion-${width}`);
+      if (width === 320) await axe(page, 'today held completion 320');
+      await undoButton(phoneTitle).click();
+      await completeButton(phoneTitle).waitFor();
+    }
+
     // English labels and the phone layout ("Erledigt" is "Completed" throughout the English interface).
     await setLocale(page, 'en');
     await page.setViewportSize(viewports.phone);
     await page.goto(base + '/');
     await ready();
-    const done = row(undoTitle).getByRole('button', {name: `Mark ${undoTitle} as completed`, exact: true});
+    const done = row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true});
     must(await done.count() === 1 && (await done.textContent()).trim() === 'Completed', 'English Today offers "Completed" with a name that contains it');
     await done.click();
-    const undo = row(undoTitle).getByRole('button', {name: `${undoTitle}: undo completion`, exact: true});
+    const undo = row(phoneTitle).getByRole('button', {name: `${phoneTitle}: undo completion`, exact: true});
     await undo.waitFor();
     must((await undo.textContent()).trim() === 'Undo' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'English Today offers "Undo" and the held row fits the phone width');
     await shot(page, 'today-held-completion-phone-en');
     await axe(page, 'today held completion phone en');
     await page.waitForTimeout(450);
     await undo.click();
-    await row(undoTitle).getByRole('button', {name: `Mark ${undoTitle} as completed`, exact: true}).waitFor();
+    await row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}).waitFor();
     today = await facts();
-    for (const item of today.tasks.items) if ([undoTitle, stepsTitle].includes(item.title)) await skip(item);
+    for (const item of today.tasks.items) if ([phoneTitle, stepsTitle].includes(item.title)) await skip(item);
     await setLocale(page, 'de');
   } finally {
     await context.close();
