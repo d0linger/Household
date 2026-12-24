@@ -298,8 +298,10 @@ function totp(secretValue) {
   must(await newUser.locator('[name=password]').inputValue() === '' && await newUser.locator('[name=username]').inputValue() === '', 'Cancelling creation clears credentials and the draft from the dialog');
   await createOpener.click();
   await page.mouse.click(2,2);
+  must(await createDialog.evaluate(dialog => dialog.open && dialog.matches(':modal')), 'A backdrop press keeps the credential dialog open (shared backdrop policy)');
+  await page.keyboard.press('Escape');
   await createDialog.waitFor({state:'hidden'});
-  must(await createOpener.evaluate(button => button === document.activeElement), 'Backdrop closes only the requested user dialog and restores focus');
+  must(await createOpener.evaluate(button => button === document.activeElement), 'Escape closes only the requested user dialog and restores focus');
   await createOpener.click();
   await newUser.locator('[name=username]').fill(readerName);
   await newUser.locator('[name=display_name]').fill('Nicht bekannt');

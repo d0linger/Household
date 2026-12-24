@@ -89,7 +89,7 @@ module.exports = async function checkAccessibilityHardening(page, report = {chec
   await page.keyboard.press('Escape');
   await page.goto(base + '/m/shopping/lists');
   await page.getByRole('button', {name: 'Hinzufügen', exact: true}).click();
-  const createDialog = page.getByRole('dialog', {name: 'Listen', exact: true});
+  const createDialog = page.getByRole('dialog', {name: 'Neuer Eintrag: Listen', exact: true});
   must(await createDialog.isVisible(), 'Create dialog has its visible heading as accessible name');
   await scanDialog('Create', '#create-dialog');
   const typedName = 'Preserved accessibility input';
@@ -109,7 +109,7 @@ module.exports = async function checkAccessibilityHardening(page, report = {chec
   await page.keyboard.press('Escape');
   await page.goto(base + '/m/shopping/lists/' + fixtures.list);
   await page.locator('[data-delete]').click();
-  must(await page.getByRole('dialog', {name: 'Eintrag löschen?', exact: true}).isVisible(), 'Delete dialog has an accessible name and warning description');
+  must(await page.getByRole('dialog', {name: /^„Accessibility list \d+“ löschen\?$/}).isVisible(), 'Delete dialog names the record and has a warning description');
   must(await page.locator('#confirm-dialog').getAttribute('aria-describedby') === 'confirm-dialog-description', 'Delete dialog explicitly associates its irreversible-action warning');
   await scanDialog('Delete', '#confirm-dialog');
   await page.keyboard.press('Escape');

@@ -10,6 +10,90 @@ window.HouseholdIcon = name => {
   svg.append(use);
   return svg;
 };
+// One confirmation dialog for every binding or destructive decision (DESIGN.md).
+// It reuses the page's #confirm-dialog (or builds it on pages without one), names
+// the decision in its title, explains the consequence in its body and labels the
+// confirming button with the verb. Escape and the cancel button answer no; the
+// backdrop never decides. Calls queue, so two decisions never share the dialog.
+window.HouseholdConfirm = (() => {
+  let queue = Promise.resolve();
+  function dialogElement() {
+    let dialog = document.getElementById('confirm-dialog');
+    if (dialog) return dialog;
+    dialog = document.createElement('dialog');
+    dialog.id = 'confirm-dialog';
+    dialog.setAttribute('aria-labelledby', 'confirm-dialog-title');
+    const title = document.createElement('h2'), body = document.createElement('p'), actions = document.createElement('div'), cancel = document.createElement('button'), accept = document.createElement('button');
+    title.id = 'confirm-dialog-title';
+    body.id = 'confirm-dialog-description';
+    actions.className = 'actions';
+    cancel.type = 'button';
+    cancel.dataset.confirmCancel = '';
+    accept.type = 'button';
+    accept.id = 'confirm-delete';
+    actions.append(cancel, accept);
+    dialog.append(title, body, actions);
+    document.body.append(dialog);
+    return dialog;
+  }
+  function ask({title, body = '', confirm, cancel, danger = true}) {
+    return new Promise(resolve => {
+      const dialog = dialogElement(), heading = dialog.querySelector('#confirm-dialog-title'), description = dialog.querySelector('#confirm-dialog-description');
+      const accept = dialog.querySelector('#confirm-delete'), dismiss = dialog.querySelector('[data-close],[data-confirm-cancel]'), opener = document.activeElement;
+      heading.textContent = title || _householdText_app_js('Bestätigen?');
+      description.textContent = body;
+      description.hidden = !body;
+      if (body) dialog.setAttribute('aria-describedby', description.id); else dialog.removeAttribute('aria-describedby');
+      accept.textContent = confirm || _householdText_app_js('Bestätigen');
+      accept.className = danger ? 'danger' : 'primary';
+      accept.disabled = false;
+      dismiss.textContent = cancel || _householdText_app_js('Abbrechen');
+      let answer = false;
+      const yes = () => { answer = true; dialog.close(); };
+      const no = () => dialog.close();
+      accept.addEventListener('click', yes);
+      dismiss.addEventListener('click', no);
+      const restore = () => { if (opener instanceof HTMLElement && opener.isConnected && !opener.matches(':disabled')) opener.focus({preventScroll: true}); };
+      dialog.addEventListener('close', () => {
+        accept.removeEventListener('click', yes);
+        dismiss.removeEventListener('click', no);
+        restore();
+        resolve(answer);
+        // A guard may keep its opener disabled until the answer settles; return
+        // focus once it is enabled again, unless the page has moved focus since.
+        if (document.activeElement !== opener) setTimeout(() => {
+          const active = document.activeElement;
+          if (!active || active === document.body || active === dialog || dialog.contains(active)) restore();
+        });
+      }, {once: true});
+      dialog.showModal();
+      // The safe answer has the initial focus, so Enter never confirms by accident.
+      dismiss.focus();
+    });
+  }
+  return options => {
+    const turn = queue.then(() => ask(options || {}));
+    queue = turn.catch(() => false);
+    return turn;
+  };
+})();
+// Backdrop policy (DESIGN.md): only dialogs marked data-light-dismiss, which hold
+// no input and decide nothing, close when a press starts and ends on the backdrop.
+(() => {
+  let started = null;
+  const outside = (dialog, event) => {
+    const box = dialog.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  };
+  const light = target => target instanceof HTMLDialogElement && target.open && target.hasAttribute('data-light-dismiss');
+  document.addEventListener('pointerdown', event => { started = light(event.target) && outside(event.target, event) ? event.target : null; });
+  document.addEventListener('pointercancel', () => { started = null; });
+  document.addEventListener('click', event => {
+    const dialog = event.target;
+    if (started && dialog === started && light(dialog) && outside(dialog, event) && dialog.getAttribute('aria-busy') !== 'true') dialog.close();
+    started = null;
+  });
+})();
 // Report script errors of signed-in pages without personal data: the error
 // class (never its message, which can quote user input), script file and
 // position only, at most five per page load.
@@ -46,7 +130,7 @@ window.HouseholdIcon = name => {
     const focus=JSON.parse(sessionStorage.getItem('household-focus')||'null');sessionStorage.removeItem('household-focus');
     if(focus&&focus.user===user&&focus.household===household&&focus.path===location.pathname+location.search&&focus.until>Date.now())all('[data-check]').find(button=>button.dataset.actionUrl===focus.url)?.focus();
   } catch {}
-  let deferredInstall, worker, pendingDelete;
+  let deferredInstall, worker;
   let toastTimer;
   function toast(message) {const box = $('#toast'); box.textContent = message; box.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => box.hidden = true, 6000);}
   async function clearPrivateDeviceData(includePush=false){
@@ -333,12 +417,24 @@ window.HouseholdIcon = name => {
     try {const result=await request(button.dataset.actionUrl,'POST',body,key);try{sessionStorage.setItem('household-undo',JSON.stringify({user,url:button.dataset.actionUrl,until:Date.now()+10000,body:{data:{checked:!body.data.checked},version:result.version,generation:body.generation}}));}catch{}rememberShoppingFocus(button.dataset.actionUrl);location.reload();}
     catch(error){if(!error.status && !navigator.onLine){try{await queueMutation(button.dataset.actionUrl,'POST',body,key);}catch(e){toast(e.message);}}else toast(error.message);button.disabled=false;}
   }));
-  all('[data-delete]').forEach(button => button.addEventListener('click',() => {pendingDelete=button;$('#confirm-dialog').showModal();}));
-  $('#confirm-delete')?.addEventListener('click',async event => {
-    if(!pendingDelete)return;const button=pendingDelete;event.currentTarget.disabled=true;
+  // Record deletion names the record and keeps the decision in the shared dialog.
+  // Dates read as dates and long primary texts (notes, steps) are shortened.
+  const recordName=value=>{
+    const raw=String(value||'').replace(/\s+/g,' ').trim();
+    if(/^\d{4}-\d{2}-\d{2}$/.test(raw)){const date=new Date(raw+'T00:00:00Z');if(!Number.isNaN(date.getTime()))return new Intl.DateTimeFormat(document.documentElement.lang||undefined,{dateStyle:'medium',timeZone:'UTC'}).format(date);}
+    if(raw.length<=60)return raw;
+    const cut=raw.lastIndexOf(' ',57);
+    return raw.slice(0,cut>20?cut:57)+'…';
+  };
+  all('[data-delete]').forEach(button => button.addEventListener('click',async () => {
+    if(button.disabled)return;
+    const name=recordName(button.dataset.name);
+    const confirmed=await window.HouseholdConfirm({title:name?_householdText_app_js('„%s“ löschen?',name):_householdText_app_js('Eintrag löschen?'),body:_householdText_app_js('Verknüpfte Daten können betroffen sein. Dieser Vorgang kann nicht rückgängig gemacht werden.'),confirm:_householdText_app_js('Löschen')});
+    if(!confirmed||button.disabled)return;
+    button.disabled=true;button.setAttribute('aria-busy','true');
     try{await request(button.dataset.delete,'DELETE',{data:{},version:Number(button.dataset.version),generation:Number(button.dataset.generation)},crypto.randomUUID());location.assign(button.dataset.return);}
-    catch(error){toast(error.message);$('#confirm-dialog').close();}finally{event.currentTarget.disabled=false;}
-  });
+    catch(error){toast(error.message);button.disabled=false;button.removeAttribute('aria-busy');}
+  }));
   // One-shot confirmation for an edit that reloads the record page; it stores no record content.
   try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');sessionStorage.removeItem(savedKey);if(saved&&saved.user===user&&saved.path===location.pathname&&saved.until>Date.now())toast((_householdText_app_js('Änderungen gespeichert.')));}catch{}
   try{const saved=JSON.parse(sessionStorage.getItem('household-undo')||'null');sessionStorage.removeItem('household-undo');if(saved&&saved.user===user&&saved.until>Date.now()&&/^\/api\/v1\/m\/shopping\/items\/[0-9a-f-]{36}\/actions\/check$/.test(saved.url)){toast((_householdText_app_js('Artikel aktualisiert.')));const undo=document.createElement('button');undo.textContent=(_householdText_app_js('Rückgängig'));undo.addEventListener('click',async()=>{undo.disabled=true;try{await request(saved.url,'POST',saved.body,crypto.randomUUID());rememberShoppingFocus(saved.url);location.reload();}catch(error){toast(error.message);}});$('#toast').append(undo);setTimeout(()=>undo.remove(),saved.until-Date.now());}}catch{}

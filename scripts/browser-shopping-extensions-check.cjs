@@ -3,6 +3,7 @@
 // remain separate from this actual browser/API/storage acceptance.
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const {chromium}=require('playwright'),AxeBuilder=require('@axe-core/playwright').default;
+const {acceptConfirmations}=require('./browser-confirm.cjs');
 const base=process.env.HOUSEHOLD_BROWSER_URL||'http://127.0.0.1:8101',origin=new URL(base);
 if(!['127.0.0.1','localhost'].includes(origin.hostname)||origin.port!=='8101'||origin.pathname!=='/'||origin.username||origin.password||origin.search||origin.hash)throw Error('Shopping extensions browser requires isolated Household8101');
 const output=path.resolve(process.env.HOUSEHOLD_BROWSER_OUTPUT || 'outputs/shopping-extensions-review'),report={checks:[],screenshots:[],accessibility:[],errors:[],externalRequests:[],evidence:{vendor_display:'not verified',physical_device:'not verified'}};
@@ -51,7 +52,7 @@ async function rawDevice(page){return page.evaluate(async()=>{
  try{
   const context=await browser.newContext({viewport:{width:1440,height:1000},serviceWorkers:'allow',...(process.env.HOUSEHOLD_BROWSER_HANDOFF?{storageState:process.env.HOUSEHOLD_BROWSER_HANDOFF}:{})});
   async function isolate(ctx){await ctx.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin!==origin.origin){report.externalRequests.push(url.origin);return route.abort();}return route.continue();});}
-  await isolate(context);const page=await context.newPage();page.setDefaultTimeout(20000);page.on('pageerror',failure=>report.errors.push(safe(failure)));page.on('dialog',dialog=>dialog.accept());
+  await isolate(context);const page=await context.newPage();page.setDefaultTimeout(20000);page.on('pageerror',failure=>report.errors.push(safe(failure)));page.on('dialog',dialog=>dialog.accept());await acceptConfirmations(context);
   async function saveWatch(target,panel,listID){
    const [response]=await Promise.all([target.waitForResponse(response=>response.request().method()==='PUT'&&new URL(response.url()).pathname==='/api/v1/shopping/lists/'+listID+'/notification-preferences'),panel.locator('[data-watch-save]').click()]);
    if(response.status()!==200)throw Error('Actual personal preference save was refused: '+response.status());
@@ -68,7 +69,7 @@ async function rawDevice(page){return page.evaluate(async()=>{
   const readerName='shopread_'+crypto.randomBytes(6).toString('hex');
   await require('./browser-locale-helper.cjs').setBrowserLocale(page);
   await page.goto(base+'/settings/users');await page.locator('[data-open-user]').click();await page.locator('form[action="/settings/users"] [name=username]').fill(readerName);await page.locator('form[action="/settings/users"] [name=display_name]').fill('Shopping reader');await page.locator('form[action="/settings/users"] [name=password]').fill(readerPassword);await page.locator('form[action="/settings/users"] [name=role]').selectOption('reader');await page.locator('form[action="/settings/users"]').getByRole('button',{name:'Benutzer anlegen',exact:true}).click();await page.locator('.security-user').filter({hasText:readerName}).waitFor();
-  const readerContext=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'allow'});await isolate(readerContext);const reader=await readerContext.newPage();diagnosticPage=reader;reader.on('dialog',dialog=>dialog.accept());reader.on('pageerror',failure=>report.errors.push(safe(failure)));await login(reader,readerName,readerPassword);
+  const readerContext=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'allow'});await isolate(readerContext);const reader=await readerContext.newPage();diagnosticPage=reader;reader.on('dialog',dialog=>dialog.accept());await acceptConfirmations(readerContext);reader.on('pageerror',failure=>report.errors.push(safe(failure)));await login(reader,readerName,readerPassword);
   let currentReaderPassword=readerPassword;if(new URL(reader.url()).pathname==='/change-password'){const own='Shopping reader changed '+crypto.randomUUID();secrets.push(own);currentReaderPassword=own;await reader.locator('[name=current]').fill(readerPassword);await reader.locator('[name=next]').fill(own);await Promise.all([reader.waitForURL(url=>url.pathname==='/login'),reader.getByRole('button',{name:'Passwort speichern',exact:true}).click()]);await login(reader,readerName,own);}
   await reader.goto(base+'/m/shopping/lists/'+list.id);const watch=reader.locator('[data-shopping-watch="'+list.id+'"]');await watch.locator('summary').focus();await reader.keyboard.press('Enter');await watch.locator('[data-watch-load]').click();await watch.locator('[data-watch-form]:not([hidden])').waitFor();must(await reader.locator('[data-shopping-list]').getAttribute('data-can-write')==='false','Reader has personal controls without domain editing');await watch.locator('[data-watch-enabled]').check();await saveWatch(reader,watch,list.id);
   const own=(await api(reader,'/api/v1/shopping/lists/'+list.id+'/notification-preferences?generation='+generation));must(own.preference.enabled===true&&typeof own.revision==='string','Reader watch is actually committed with string revision');

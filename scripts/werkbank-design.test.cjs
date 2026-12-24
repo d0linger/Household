@@ -80,3 +80,35 @@ test('fuel and meters render their capture task as the primary action', () => {
   assert.match(css, /\.workspace-actions a:is\(\[data-pane="capture"\],\[data-energy-pane="capture"\]\) \{ background:var\(--accent\); border-color:var\(--accent\); color:var\(--on-accent\); \}/);
   assert.match(read('internal/web/static/fuel-module.css'), /a\[aria-current=page\]:not\(\[data-pane=capture\]\)/);
 });
+
+test('binding questions use the shared confirmation dialog, never native confirm()', () => {
+  const found = [];
+  for (const file of scripts) {
+    const source = read(file);
+    if (/(?:window|globalThis|self)\.confirm\(/.test(source)) found.push(file + ': global confirm()');
+    // cooking.js names its own styled dialog helper confirm(); everything else must not call the browser's.
+    if (!/function confirm\(/.test(source) && /(?<![\w.$])confirm\(/.test(source)) found.push(file + ': confirm()');
+  }
+  assert.deepEqual(found, []);
+  const app = read('internal/web/static/app.js');
+  assert.match(app, /window\.HouseholdConfirm = \(\(\) => \{/);
+  assert.match(app, /dismiss\.focus\(\);/, 'the safe answer has the initial focus');
+  assert.match(app, /window\.HouseholdConfirm\(\{title:name\?_householdText_app_js\('„%s“ löschen\?',name\)/, 'record deletion names the record');
+  assert.match(read('internal/web/templates/module.html'), /data-delete="[^"]*" data-name="\{\{text \(index \.Record \.Entity\.Primary\)\}\}"/);
+});
+
+test('only the shared policy closes dialogs on a backdrop press', () => {
+  for (const file of scripts.filter(name => !name.endsWith('/app.js'))) assert.doesNotMatch(read(file), /clientX/, file);
+  assert.match(read('internal/web/static/app.js'), /hasAttribute\('data-light-dismiss'\)/);
+  const light = templates.flatMap(file => [...read(file).matchAll(/<dialog id="([^"]+)"[^>]*\bdata-light-dismiss\b/g)].map(match => match[1])).sort();
+  assert.deepEqual(light, ['appearance-dialog', 'more-dialog']);
+});
+
+test('create dialogs name the action and user creation is confirmed', () => {
+  assert.match(read('internal/web/templates/module.html'), /<h2 id="create-dialog-title">\{\{t "Neuer Eintrag: %s" \.Entity\.Title\}\}<\/h2>/);
+  assert.match(read('internal/web/templates/users.html'), /<p id="users-status" class="notice" role="status" tabindex="-1" hidden><\/p>/);
+  const users = read('internal/web/static/security-users.js');
+  assert.match(users, /household:security-saved/);
+  assert.match(users, /'Benutzer „%s“ wurde angelegt\.'/);
+  assert.match(users, /sessionStorage\.removeItem\(flashKey\)/, 'the name is kept for one reload only');
+});

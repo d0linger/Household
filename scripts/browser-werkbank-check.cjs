@@ -2,11 +2,13 @@
 // Rendered checks for the Werkbank refinement of Warm Midnight (DESIGN.md).
 // Runs only against the disposable review fixture on loopback port 8101 and
 // creates its own synthetic records; it never resets or reads other data.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const AxeBuilder = require('@axe-core/playwright').default;
+const {answerConfirm} = require('./browser-confirm.cjs');
 
 const base = process.env.HOUSEHOLD_BROWSER_URL || 'http://localhost:8101';
 const target = new URL(base);
@@ -53,9 +55,13 @@ async function prepare(page) {
       if (!response.ok) throw Error('Unable to enable synthetic module ' + module.id);
     }
     boot = await fetch('/api/v1/core/bootstrap').then(r => r.json());
-    const response = await fetch('/api/v1/m/shopping/stores', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({generation: boot.states.shopping.generation, data: {name: 'Werkbank Markt ' + Date.now()}})});
-    if (!response.ok) throw Error('Unable to create synthetic store: ' + response.status);
-    return {store: (await response.json()).id};
+    const store = async name => {
+      const response = await fetch('/api/v1/m/shopping/stores', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({generation: boot.states.shopping.generation, data: {name}})});
+      if (!response.ok) throw Error('Unable to create synthetic store: ' + response.status);
+      return (await response.json()).id;
+    };
+    const suffix = Date.now(), disposableName = 'Werkbank Abriss ' + suffix;
+    return {store: await store('Werkbank Markt ' + suffix), disposable: await store(disposableName), disposableName};
   });
 }
 
@@ -132,6 +138,102 @@ async function checkTokens(page, locale, fixture) {
   await shot(page, 'item1-sidebar-1280x800');
 }
 
+// Item 2: one shared confirmation dialog and one backdrop policy.
+const focusReturns = (page, id) => page.waitForFunction(expected => document.activeElement?.id === expected, id, {timeout: 3000}).then(() => true, () => false);
+async function checkConfirmations(page, fixture) {
+  const native = [];
+  const onDialog = dialog => { if (dialog.type() !== 'beforeunload') native.push(dialog.message()); dialog.dismiss().catch(() => {}); };
+  page.on('dialog', onDialog);
+  for (const size of [viewports.desktop, viewports.phone]) {
+    await page.setViewportSize(size);
+    const label = size === viewports.phone ? 'phone' : 'desktop';
+    await page.goto(base + '/m/shopping/stores/' + fixture.disposable);
+    const opener = page.locator('[data-delete]'), dialog = page.locator('#confirm-dialog[open]');
+    await opener.click();
+    await dialog.waitFor();
+    must(await page.getByRole('dialog', {name: '„' + fixture.disposableName + '“ löschen?', exact: true}).isVisible(), 'Delete confirmation names the record: ' + label);
+    must((await dialog.locator('#confirm-delete').textContent()).trim() === 'Löschen', 'Confirming button carries the verb: ' + label);
+    must(await page.evaluate(() => document.activeElement?.matches('#confirm-dialog [data-close]')), 'The safe answer has the initial focus: ' + label);
+    await axe(page, 'shared confirmation ' + label);
+    await shot(page, 'item2-confirm-' + label);
+    await page.mouse.click(4, 4);
+    must(await dialog.count() === 1, 'A backdrop press does not answer the confirmation: ' + label);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'hidden'});
+    must(new URL(page.url()).pathname === '/m/shopping/stores/' + fixture.disposable, 'Escape keeps the record: ' + label);
+    must(await page.evaluate(() => document.activeElement?.matches('[data-delete]')), 'Focus returns to the delete button: ' + label);
+  }
+  await page.setViewportSize(viewports.desktop);
+  await page.locator('[data-delete]').click();
+  await Promise.all([page.waitForURL(url => url.pathname === '/m/shopping/stores'), answerConfirm(page, true, '„' + fixture.disposableName + '“ löschen?')]);
+  const gone = await api(page, 'GET', '/api/v1/m/shopping/stores/' + fixture.disposable);
+  must(gone.status === 404, 'Confirmed deletion removed the record');
+  // A dialog with input ignores the backdrop; the navigation tray closes on it.
+  await page.goto(base + '/m/shopping/lists');
+  await page.locator('[data-open="create-dialog"]').click();
+  await page.locator('#create-dialog[open]').waitFor();
+  await page.mouse.click(4, 4);
+  must(await page.locator('#create-dialog[open]').count() === 1, 'A dialog with input stays open on a backdrop press');
+  await page.keyboard.press('Escape');
+  await page.locator('.navigation-trigger').click();
+  await page.locator('#more-dialog[open]').waitFor();
+  await page.mouse.click(4, 450);
+  await page.locator('#more-dialog[open]').waitFor({state: 'hidden'});
+  must(true, 'The navigation tray closes on a backdrop press');
+  await page.locator('.appearance-trigger').click();
+  await page.locator('#appearance-dialog[open]').waitFor();
+  await page.mouse.click(4, 450);
+  await page.locator('#appearance-dialog[open]').waitFor({state: 'hidden'});
+  must(await page.evaluate(() => document.activeElement?.matches('.appearance-trigger')), 'The appearance picker closes on a backdrop press and returns focus');
+  // A discard guard asks in the shared dialog and keeps the draft on "Abbrechen".
+  await page.goto(base + '/m/pantry/batches');
+  await page.locator('#pb-new-intake').click();
+  await page.locator('#pb-editor:not([hidden])').waitFor();
+  await page.locator('#pb-home-button').click();
+  must(await answerConfirm(page, false) === 'Ungespeicherte Eingaben verwerfen?', 'Leaving an unsaved batch asks the specific question');
+  must(await page.locator('#pb-editor:not([hidden])').count() === 1, 'Cancelling keeps the unsaved batch open');
+  // The guard disables its fieldset while it asks; focus returns once the controls are enabled again.
+  must(await focusReturns(page, 'pb-home-button'), 'Focus returns to the control that asked, after the guard unlocks it');
+  await page.locator('#pb-reload').click();
+  await answerConfirm(page, false);
+  must(await focusReturns(page, 'pb-reload'), 'Focus returns to a control the guard disabled while asking');
+  await page.locator('#pb-home-button').click();
+  await answerConfirm(page, true);
+  await page.locator('#pb-editor[hidden]').waitFor({state: 'attached'});
+  must(true, 'Confirming discards the batch and returns home');
+  // Create dialogs name the action; a created account is confirmed by name, once.
+  await page.goto(base + '/m/shopping/lists');
+  await page.locator('[data-open="create-dialog"]').click();
+  must(await page.getByRole('dialog', {name: 'Neuer Eintrag: Listen', exact: true}).isVisible(), 'Create dialog title names the action');
+  await page.keyboard.press('Escape');
+  const userName = 'werkbank_' + Date.now().toString(36);
+  await page.goto(base + '/settings/users');
+  const userDialog = page.locator('#new-household-user'), userOpener = page.locator('[data-open-user]');
+  await userOpener.click();
+  await page.mouse.click(4, 4);
+  must(await userDialog.evaluate(dialog => dialog.open), 'A backdrop press keeps the credential dialog open');
+  await page.keyboard.press('Escape');
+  await userDialog.waitFor({state: 'hidden'});
+  must(await userOpener.evaluate(button => button === document.activeElement), 'Escape closes the credential dialog and returns focus');
+  await userOpener.click();
+  const create = page.locator('form[action="/settings/users"]');
+  await create.locator('[name=username]').fill(userName);
+  await create.locator('[name=display_name]').fill('Werkbank Leser');
+  await create.locator('[name=password]').fill('Werkbank reader ' + crypto.randomUUID());
+  await create.locator('[name=role]').selectOption('reader');
+  await create.getByRole('button', {name: 'Benutzer anlegen', exact: true}).click();
+  await page.locator('.security-user').filter({hasText: userName}).waitFor();
+  const notice = page.locator('#users-status');
+  await notice.waitFor();
+  must((await notice.textContent()).trim() === 'Benutzer „' + userName + '“ wurde angelegt.', 'Creating a user confirms the new account by name');
+  must(await page.evaluate(() => document.activeElement?.id === 'users-status'), 'The creation confirmation receives focus');
+  await axe(page, 'user created confirmation');
+  await page.reload();
+  must(await notice.isHidden(), 'The creation confirmation is shown only once');
+  page.off('dialog', onDialog);
+  must(native.length === 0, 'No native browser dialog appeared: ' + JSON.stringify(native));
+}
+
 (async () => {
   await fsp.mkdir(output, {recursive: true});
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
@@ -162,6 +264,7 @@ async function checkTokens(page, locale, fixture) {
       await checkTokens(page, locale, fixture);
     }
     await setLocale(page, 'de');
+    await checkConfirmations(page, fixture);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;

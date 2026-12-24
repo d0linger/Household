@@ -33,10 +33,5 @@
    expanded();const content=tray.querySelector('.tray-content'),active=content.querySelector('[aria-current="page"]');
    if(active){const target=active.getBoundingClientRect(),bounds=content.getBoundingClientRect();if(target.bottom>bounds.bottom||target.top<bounds.top)content.scrollTop+=target.top-bounds.top-12;}
   }));
-  let startedOutside=false;
-  const outside=event=>{const bounds=tray.getBoundingClientRect();return event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom;};
-  tray.addEventListener('pointerdown',event=>{startedOutside=event.target===tray&&outside(event);});
-  tray.addEventListener('pointerup',event=>{if(startedOutside&&event.target===tray&&outside(event))tray.close();startedOutside=false;});
-  tray.addEventListener('pointercancel',()=>{startedOutside=false;});
  }
 })();
