@@ -525,11 +525,11 @@ dialog [data-security-status].security-error { border-inline-start-color: var(--
 .review-slip .slip-rows > * { margin: 0; border-bottom: 1px dashed var(--line); }
 .review-slip .slip-rows > p, .review-slip dl.slip-rows > * { padding: 10px 0; }
 .review-slip dl.slip-rows { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr); column-gap: 16px; }
-.review-slip dl.slip-rows > dt { color: var(--muted); font-size: 13px; }
+.review-slip dl.slip-rows > dt { color: var(--muted); font-size: 14px; }
 .review-slip dl.slip-rows > dd { font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
 .review-slip > .actions, .review-slip form > .actions { justify-content: space-between; }
 .review-slip .actions > .primary:last-child { margin-inline-start: auto; }
-.slip-unclear { border-color: var(--warning); border-inline-start-width: 4px; }
+.slip-unclear { border: 2px solid var(--warning); }
 .slip-unclear > h3 { margin: 0 0 4px; font-size: 16px; }
 .slip-unclear > p { margin: 0 0 12px; }
 @media (max-width: 760px) {
@@ -545,7 +545,7 @@ dialog [data-security-status].security-error { border-inline-start-color: var(--
 #cooking .cooking-step{background:var(--data-ground);background-image:none}
 #cooking .cooking-step h2{color:var(--data-ink)}
 .cooking-timer.is-pending{opacity:.85}
-.cooking-timer.is-pending output{font-size:18px;color:var(--muted)}
+.cooking-timer.is-pending output{font-size:16px;color:var(--muted)}
 @media (min-width: 1050px) {
   #cooking-controls{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(17rem,1fr);column-gap:24px;align-items:start}
   #cooking-controls>*{grid-column:1/-1;min-width:0}
