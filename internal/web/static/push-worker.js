@@ -184,6 +184,8 @@ const _householdText_push_worker_js = (source, ...args) => { const i18n = global
   });
   self.addEventListener('message',event=>{
     if(event.data?.type!=='PUSH_DEVICE_RESET')return;
+    // Like every worker message, a reset is accepted only from a page of this origin.
+    try{if(!event.source?.url||new URL(event.source.url).origin!==self.location.origin)return;}catch{return;}
     event.waitUntil(self.registration.getNotifications().then(notices=>{
       for(const value of notices)if(value.tag?.startsWith('household-'))value.close();
     }).catch(()=>{}));

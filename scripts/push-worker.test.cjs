@@ -43,7 +43,10 @@ test('service worker installs only the offline inventory and caches immutable as
   assert.equal(await env.request(env.asset),env.response);assert.deepEqual(env.writes,[env.asset]);
   assert.equal(await env.request(env.asset),env.response);assert.equal(env.fetches.length,1);
   await env.dispatch('activate');assert.deepEqual(env.deleted,['household-old']);assert.equal(env.claims,1);
-  await env.dispatch('message',{data:{type:'ACTIVATE'}});assert.equal(env.activations,1);
+  // Worker messages count only from a page of this origin.
+  for(const source of [undefined,{url:'https://outside.invalid/'},{url:'not a url'}])await env.dispatch('message',{data:{type:'ACTIVATE'},source});
+  assert.equal(env.activations,0);
+  await env.dispatch('message',{data:{type:'ACTIVATE'},source:{url:'https://household.example.invalid/settings'}});assert.equal(env.activations,1);
 });
 
 test('service worker never caches failed, partial, opaque, cross-origin or redirected responses',async()=>{
@@ -121,7 +124,7 @@ function environment(options={}){
     push:raw=>dispatch('push',{data:{text:()=>JSON.stringify(raw),json:()=>raw}}),
     pushText:raw=>dispatch('push',{data:{text:()=>raw,json:()=>JSON.parse(raw)}}),
     click:raw=>dispatch('notificationclick',{notification:{data:raw,close(){closed.push('notification');}}}),
-    reset:()=>dispatch('message',{data:{type:'PUSH_DEVICE_RESET'}})};
+    reset:(source={url:'https://household.example.invalid/settings'})=>dispatch('message',{data:{type:'PUSH_DEVICE_RESET'},source})};
 }
 
 test('push displays only a fixed generic same-origin notice for the registered audience',async()=>{
@@ -282,7 +285,7 @@ test('schema 2 clicks use only the fixed authorized delivery route',async()=>{
 
 test('reset closes legacy and current Household notices but preserves unrelated ones',async()=>{
   const closed=[];const env=environment({notices:['household-shopping-1','household-notice-2','other-app'].map(tag=>({tag,close(){closed.push(tag);}}))});
-  await env.reset();assert.deepEqual(closed,['household-shopping-1','household-notice-2']);
+  await env.reset({url:'https://outside.invalid/'});await env.reset(null);assert.deepEqual(closed,[],'A reset from another origin or without a page closes nothing');await env.reset();assert.deepEqual(closed,['household-shopping-1','household-notice-2']);
 });
 
 test('display acknowledgment is bounded, same-origin, audience-checked and CSRF-protected',async()=>{
