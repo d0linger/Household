@@ -208,7 +208,8 @@ func (e Entity) Normalize(input map[string]json.RawMessage, partial bool) (map[s
 			if err != nil {
 				return nil, fmt.Errorf("%s: Datum mit Zeitzone erforderlich", f.Label)
 			}
-			out[f.Name] = t.Format(time.RFC3339)
+			// Parsing accepts fractional seconds, so formatting keeps them.
+			out[f.Name] = t.Format(time.RFC3339Nano)
 		case "quantity":
 			r, err := value.Decimal(s)
 			if err != nil || f.Positive && r.Sign() <= 0 {
