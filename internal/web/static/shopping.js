@@ -15,7 +15,8 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', undo, completedOpen = true, resetRequested = false;
   const node = (tag, text, className) => {const el = document.createElement(tag); if(text !== undefined) el.textContent = text; if(className) el.className = className; return el;};
   const unit = code => code === 'piece' ? _householdText_shopping_js("Stück") : code || '';
-  const money = raw => {const cents=BigInt(raw||'0');return new Intl.NumberFormat((globalThis.HouseholdI18n?.locale() || 'de-AT')).format(cents/100n)+(globalThis.HouseholdI18n?.language() === 'en' ? '.' : ',')+String(cents%100n).padStart(2,'0')+' €';};
+  // English shows money as "€1,234.56" like every other English amount; German output is unchanged.
+  const money = raw => {if(globalThis.HouseholdI18n?.language()==='en'&&/^-?\d{1,80}$/.test(String(raw||'0')))return HouseholdI18n.moneyExact(String(raw||'0'));const cents=BigInt(raw||'0');return new Intl.NumberFormat((globalThis.HouseholdI18n?.locale() || 'de-AT')).format(cents/100n)+(globalThis.HouseholdI18n?.language() === 'en' ? '.' : ',')+String(cents%100n).padStart(2,'0')+' €';};
   const variant = product => product?[product.name,product.brand,quantity(product.quantity)+' '+unit(product.unit)].filter(Boolean).join(' · '):'';
   const quantity = raw => String(raw ?? '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '').replace('.', globalThis.HouseholdI18n?.language() === 'en' ? '.' : ',');
   const announce = text => {message.textContent = text;};

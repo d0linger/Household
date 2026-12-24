@@ -10,7 +10,7 @@ const _householdText_shopping_barcode_js = (source, ...args) => { const i18n = g
   function formatQuantity(value) {
     const [whole,fraction=''] = String(value).split('.');
     const significant = fraction.replace(/0+$/,'');
-    return significant ? `${whole},${significant}` : whole;
+    return significant ? `${whole}${globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','}${significant}` : whole;
   }
   function camera({secure,media,Detector,video,onCode,onStatus,onActive,later=setTimeout,cancel=clearTimeout}) {
     let revision = 0, stream, timer, expiry;

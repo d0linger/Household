@@ -114,3 +114,23 @@ test('checkout, cooking, pantry comparison and meter costs show stored values in
  assert.equal(meters('de-AT')(1987200),'23 Tage');assert.equal(meters('en-GB')('5400'),'1 hour 30 minutes');
  const en=runtime('en-GB').HouseholdI18n;assert.equal(en.t('Für %s fehlt ein gültiger Tarif. Diese Zeit wird nicht als kostenlos gerechnet.','23 days'),'No valid tariff covers 23 days. This time is not treated as free of charge.');
 });
+test('English money, decimals and civil dates follow the page language while German output stays unchanged',()=>{
+ const pick=(lang,file,marker,name,extra='')=>{const context=runtime(lang),lines=fs.readFileSync(path.join(root,'internal/web/static',file),'utf8').split('\n');
+  const line=lines.find(line=>line.includes(marker));assert.ok(line,file+' has '+marker);vm.runInContext([lines.find(line=>line.startsWith('const _householdText_'))||'',extra,line].join('\n')+'\nthis.result='+name+';',context);return context.result;};
+ const group=new Intl.NumberFormat('de-AT').format(1234);
+ for(const [lang,thousand,five,negative,day,half,quarter] of [['de-AT',group+',56 €','0,05 €','−0,05 €','24.12.2026','1,5','1,25'],['en-GB','€1,234.56','€0.05','-€0.05','24 Dec 2026','1.5','1.25']]){
+  const shop=pick(lang,'shopping.js','const money = raw =>','money');assert.equal(shop('123456'),thousand);assert.equal(shop('5'),five);
+  const meters=pick(lang,'meters-workspace.js','const money=minor=>','money');assert.equal(meters('123456'),thousand);assert.equal(meters('-5'),negative);
+  const expense=pick(lang,'expense-editor.js','const money = minor =>','money',"const values={minorText:value=>value==='1234'?'12,34':null};");assert.equal(expense('1234'),lang==='en-GB'?'€12.34':'12,34 €');
+  assert.equal(pick(lang,'pantry.js','const date=value=>','date')('2026-12-24'),day);assert.equal(pick(lang,'pantry-priority.js','date=v=>','date')('2026-12-24T10:00:00Z'),day);
+  const previous=globalThis.HouseholdI18n;globalThis.HouseholdI18n=runtime(lang).HouseholdI18n;
+  try{
+   const checkout=require('../internal/web/static/shopping-checkout.js'),planning=require('../internal/web/static/planning-extensions.js'),barcode=require('../internal/web/static/shopping-barcode.js'),repurchase=require('../internal/web/static/shopping-repurchase.js');
+   assert.equal(checkout.money('123456'),thousand);assert.equal(checkout.money('-5'),negative);assert.equal(checkout.money(null),lang==='en-GB'?'unknown':'unbekannt');
+   assert.equal(planning.money('123456'),lang==='en-GB'?'€1,234.56':'1234,56 €');
+   assert.equal(barcode.formatQuantity('1.500000'),half);assert.equal(barcode.formatQuantity('2.000000'),'2');assert.equal(repurchase.formatQuantity('1.250000'),quarter);
+  }finally{if(previous===undefined)delete globalThis.HouseholdI18n;else globalThis.HouseholdI18n=previous;}
+ }
+ // Generic record and finance input values use the page-language separator instead of a fixed comma.
+ for(const file of ['app.js','finance-workspace.js'])assert.doesNotMatch(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),/replace\('\.',','\)|toString\(\)\+','\+/,file+' fixes the decimal comma');
+});

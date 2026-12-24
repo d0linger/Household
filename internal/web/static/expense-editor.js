@@ -10,7 +10,8 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
   const state = {bundle:null, lines:[], removed:[], editable:false, busy:false, dirty:false, pending:null, review:null, fresh:null, categoryKey:null, returnFocus:null};
   const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
   const node = (tag, text, className) => {const result=document.createElement(tag); if(text!==undefined)result.textContent=text; if(className)result.className=className; return result;};
-  const money = minor => minor === null || minor === undefined ? _householdText_expense_editor_js("Noch offen") : (values.minorText(String(minor)) ?? _householdText_expense_editor_js("Nicht darstellbar")) + ' €';
+  // English shows money as "€1,234.56" like every other English amount; German output is unchanged.
+  const money = minor => minor === null || minor === undefined ? _householdText_expense_editor_js("Noch offen") : globalThis.HouseholdI18n?.language()==='en'&&/^-?\d{1,80}$/.test(String(minor)) ? HouseholdI18n.moneyExact(String(minor)) : (values.minorText(String(minor)) ?? _householdText_expense_editor_js("Nicht darstellbar")) + ' €';
   const canEdit = () => state.editable && !state.busy && !state.pending && !state.review;
   function button(label, action) {const result=node('button',label);result.type='button';result.addEventListener('click',action);return result;}
   function status(text) {$('expense-status').textContent=text;$('expense-status').hidden=false;}

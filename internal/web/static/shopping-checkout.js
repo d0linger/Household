@@ -17,7 +17,7 @@ const HouseholdCheckoutValues = (() => {
     return decimal(result);
   }
   function minor(value){if(value==='')return null;const n=scaled(value,2);if(n>1000000000000n)throw Error(_householdText_shopping_checkout_js("Betrag ist zu groß."));return n;}
-  function money(value){if(value===null||value===undefined||value==='')return (_householdText_shopping_checkout_js("unbekannt"));let n=BigInt(value),sign='';if(n<0n){sign='−';n=-n;}return sign+(n/100n).toLocaleString((globalThis.HouseholdI18n?.locale() || 'de-AT'))+(globalThis.HouseholdI18n?.language() === 'en' ? '.' : ',')+(n%100n).toString().padStart(2,'0')+' €';}
+  function money(value){if(value===null||value===undefined||value==='')return (_householdText_shopping_checkout_js("unbekannt"));if(globalThis.HouseholdI18n?.language()==='en'&&/^-?\d{1,80}$/.test(String(value)))return HouseholdI18n.moneyExact(String(value));let n=BigInt(value),sign='';if(n<0n){sign='−';n=-n;}return sign+(n/100n).toLocaleString((globalThis.HouseholdI18n?.locale() || 'de-AT'))+(globalThis.HouseholdI18n?.language() === 'en' ? '.' : ',')+(n%100n).toString().padStart(2,'0')+' €';}
   return {convert,minor,money};
 })();
 if(typeof module!=='undefined')module.exports=HouseholdCheckoutValues;
