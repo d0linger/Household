@@ -643,6 +643,17 @@ func (s *Service) scheduled(ctx context.Context) error {
 		s.perform(ctx, Job{ID: id, Kind: "backup", Target: target})
 		return nil
 	case offsiteDue:
+		// An offsite-only copy needs a local snapshot. Before the first one
+		// exists it is not attempted: it would record and alert an offsite
+		// failure while the local backup is what is missing, and the offsite
+		// target's own schedule shows it overdue meanwhile.
+		_, _, err := latestCopyableSnapshot(ctx, pool, local, *offsite)
+		if errors.Is(err, errNoLocalSnapshot) {
+			break
+		}
+		if err != nil {
+			return err
+		}
 		id, err := s.startScheduled(ctx, "backup", "both", "", true)
 		if err != nil {
 			return err
