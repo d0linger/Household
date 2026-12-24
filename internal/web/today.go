@@ -22,6 +22,8 @@ type todayItem struct {
 	Image string `json:"image,omitempty"`
 	Minor string `json:"minor,omitempty"`
 	Read  bool   `json:"read,omitempty"`
+	// Overdue marks an open task due before the household day; the meta names the date.
+	Overdue bool `json:"overdue,omitempty"`
 	// Open tasks only: the facts a direct completion on Today needs (decision 1).
 	// Pointers keep a zero count and an unmet prerequisite in the JSON.
 	Version          *int64 `json:"version,omitempty"`
@@ -104,6 +106,7 @@ func (s *Server) todayAPI(w http.ResponseWriter, r *http.Request) {
 				out.Completed = todayTasks(completed, locale)
 				for i := range out.Completed.Items {
 					out.Completed.Items[i].Meta = i18n.Text(locale, "Erledigt")
+					out.Completed.Items[i].Overdue = false
 					out.Completed.Items[i].Read = true
 				}
 			}
@@ -236,7 +239,8 @@ func todayTasks(data store.Record, locale string) todaySection {
 		}
 		meta := i18n.Text(locale, "Heute fällig")
 		localDue := due.In(location)
-		if localDue.Format(time.DateOnly) < store.String(data["today"]) {
+		overdue := localDue.Format(time.DateOnly) < store.String(data["today"])
+		if overdue {
 			layout := "02.01.2006"
 			if i18n.Normalize(locale) == "en" {
 				layout = "2 Jan 2006"
@@ -246,7 +250,7 @@ func todayTasks(data store.Record, locale string) todaySection {
 		if ready, ok := task["prerequisites_met"].(bool); ok && !ready {
 			meta += " · " + i18n.Text(locale, "Voraussetzung offen")
 		}
-		out.Items = append(out.Items, todayItem{ID: id, Title: store.String(task["title"]), URL: "/m/chores/workspace/work/" + id, Meta: meta})
+		out.Items = append(out.Items, todayItem{ID: id, Title: store.String(task["title"]), URL: "/m/chores/workspace/work/" + id, Meta: meta, Overdue: overdue})
 	}
 	out.More = out.More || store.String(data["next_cursor"]) != ""
 	return out

@@ -14,7 +14,7 @@ const _householdText_today_js=(source,...args)=>{
     if(!value||!['ready','disabled','error'].includes(value.state))return {state:'error',items:[],more:false};
     if(value.state!=='ready')return {state:value.state,items:[],more:false};
     if(!Array.isArray(value.items))return {state:'error',items:[],more:false};
-    const items=value.items.slice(0,limit).filter(item=>item&&typeof item.title==='string'&&typeof item.url==='string').map(item=>({title:item.title.slice(0,1000),url:safeURL(item.url),meta:typeof item.meta==='string'?item.meta.slice(0,300):'',read:item.read===true,image:typeof item.image==='string'&&/^\/attachments\/[a-f0-9-]{36}\/preview$/.test(item.image)?item.image:'',minor:typeof item.minor==='string'&&/^-?(?:0|[1-9]\d{0,59})$/.test(item.minor)?item.minor:null,
+    const items=value.items.slice(0,limit).filter(item=>item&&typeof item.title==='string'&&typeof item.url==='string').map(item=>({title:item.title.slice(0,1000),url:safeURL(item.url),meta:typeof item.meta==='string'?item.meta.slice(0,300):'',read:item.read===true,overdue:item.overdue===true,image:typeof item.image==='string'&&/^\/attachments\/[a-f0-9-]{36}\/preview$/.test(item.image)?item.image:'',minor:typeof item.minor==='string'&&/^-?(?:0|[1-9]\d{0,59})$/.test(item.minor)?item.minor:null,
       id:typeof item.id==='string'&&/^[a-f0-9-]{36}$/.test(item.id)?item.id:'',version:Number.isSafeInteger(item.version)&&item.version>=0?item.version:null,
       requiredOpen:Number.isSafeInteger(item.required_open)&&item.required_open>=0?item.required_open:null,prerequisitesMet:typeof item.prerequisites_met==='boolean'?item.prerequisites_met:null}));
     return {state:'ready',items,more:value.more===true||value.items.length>limit,generation:Number.isSafeInteger(value.generation)&&value.generation>0?value.generation:null};
@@ -25,6 +25,8 @@ const _householdText_today_js=(source,...args)=>{
     if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==day)return '';
     return new Intl.DateTimeFormat(locale,{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}).format(date);
   }
+  // The count of the "Heute erledigt" disclosure; a cut list says so with "+".
+  function completedLabel(done){return tr('Heute erledigt (%s)',done.items.length+(done.more?'+':''));}
   function taskProgress(open,done){
     if([open,done].some(v=>!v||v.state!=='ready'||v.more||!Array.isArray(v.items)))return null;
     const total=open.items.length+done.items.length;
@@ -39,7 +41,7 @@ const _householdText_today_js=(source,...args)=>{
   }
   // The household zone is named only when it differs from this device's zone (F-N12).
   function dateLine(label,zone,device){return label?(zone&&zone!==device?label+' · '+zone:label):'';}
-  if(typeof module!=='undefined'&&module.exports){module.exports={safeURL,sectionModel,dayLabel,taskProgress,dateLine,taskAction};return;}
+  if(typeof module!=='undefined'&&module.exports){module.exports={safeURL,sectionModel,dayLabel,taskProgress,completedLabel,dateLine,taskAction};return;}
   const root=document.querySelector('#today');if(!root)return;
   const $=id=>document.getElementById(id),status=$('today-status'),refresh=$('today-refresh'),error=$('today-error');
   const descriptions={
@@ -125,7 +127,7 @@ const _householdText_today_js=(source,...args)=>{
   function resetChrome(){
     root.querySelector('.today-meal-cover')?.remove();
     $('today-meter').hidden=true;$('today-percent').textContent='';$('today-fraction').textContent='';
-    $('today-completed').replaceChildren();$('today-completed').hidden=true;
+    $('today-completed-list').replaceChildren();$('today-completed').hidden=true;$('today-completed-summary').textContent=tr('Heute erledigt');
     const shop=$('today-shop-link');if(shop){shop.href='/m/shopping/lists';tileLabel(shop,tr('Einkaufslisten'));}
   }
   function clearSections(message){
@@ -158,7 +160,7 @@ const _householdText_today_js=(source,...args)=>{
         photo.addEventListener('error',()=>photo.remove(),{once:true});target.parentElement.prepend(photo);
       }
       if(item.minor!==null)item.meta=HouseholdFinanceValues.money(item.minor,'EUR',2);
-      if(item.meta){const meta=document.createElement('span');meta.className='today-item-meta';meta.textContent=item.meta;text.append(meta);}
+      if(item.meta){const meta=document.createElement('span');meta.className='today-item-meta';if(item.overdue)meta.classList.add('is-overdue');meta.textContent=item.meta;text.append(meta);}
       if(name==='tasks'){taskItem(li,a,text,item,model.generation);list.append(li);continue;}
       a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);list.append(li);}
     target.append(list);if(model.more&&name!=='shopping')target.append(paragraph(tr('Weitere Einträge findest du im jeweiligen Bereich.'),'today-more'));return true;
@@ -174,7 +176,7 @@ const _householdText_today_js=(source,...args)=>{
     if(done.items.length){
       const list=document.createElement('ul');list.classList.add('today-list','completed-tasks');
       for(const item of done.items){const li=document.createElement('li'),link=document.createElement('a');link.href=item.url;link.textContent=item.title;link.setAttribute('aria-label',item.title+' · '+tr('Erledigt'));li.append(link);list.append(li);}
-      complete.replaceChildren(list);complete.hidden=false;
+      $('today-completed-list').replaceChildren(list);$('today-completed-summary').textContent=completedLabel(done);complete.hidden=false;
     }
     const shop=$('today-shop-link');
     if(shop&&data.shopping?.state==='ready'&&data.shopping.title&&data.shopping.url){shop.href=safeURL(data.shopping.url);tileLabel(shop,data.shopping.title);}

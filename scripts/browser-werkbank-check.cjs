@@ -425,15 +425,18 @@ async function checkEmptyStates(page) {
     await route.fulfill({response, json});
   };
   await page.route('**/api/v1/core/today', firstRun);
-  for (const size of [viewports.desktop, viewports.laptop, {width: 900, height: 900}, {width: 700, height: 900}, viewports.phone, {width: 320, height: 700}]) {
+  for (const size of [viewports.desktop, viewports.laptop, {width: 1050, height: 900}, {width: 900, height: 900}, {width: 700, height: 900}, viewports.phone, {width: 320, height: 700}]) {
     await page.setViewportSize(size);
     await page.goto(base + '/');
     await page.locator('#today-shopping[aria-busy=false]').waitFor();
     const layout = await page.evaluate(() => {
       const link = document.querySelector('#today-shop-link').getBoundingClientRect(), art = document.querySelector('.today-shopping .shopping-art').getBoundingClientRect();
-      return {text: document.querySelector('#today-shopping').textContent.trim(), linkBottom: link.bottom, artTop: art.top, overlap: !(link.right <= art.left || link.left >= art.right || link.bottom <= art.top || link.top >= art.bottom)};
+      const main = document.querySelector('.today-main')?.getBoundingClientRect(), side = document.querySelector('.today-side')?.getBoundingClientRect();
+      return {text: document.querySelector('#today-shopping').textContent.trim(), linkBottom: link.bottom, artTop: art.top, sized: link.width > 0 && link.height > 0 && art.width > 0 && art.height > 0, overlap: !(link.right <= art.left || link.left >= art.right || link.bottom <= art.top || link.top >= art.bottom),
+        grouped: Boolean(document.querySelector('#today-shopping')?.closest('.today-main > .today-progress')), beside: Boolean(main && side && side.left >= main.right - 1 && side.top < main.bottom), below: Boolean(main && side && side.top >= main.bottom - 1), overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1};
     });
-    must(layout.text === 'Noch keine Einkaufsliste angelegt.' && !layout.overlap, 'First-run Today shopping link stays off the art at ' + size.width + 'px: ' + JSON.stringify(layout));
+    must(layout.text === 'Noch keine Einkaufsliste angelegt.' && layout.sized && !layout.overlap, 'First-run Today shopping link stays off the art at ' + size.width + 'px: ' + JSON.stringify(layout));
+    must(layout.grouped && !layout.overflow && (size.width >= 1050 ? layout.beside : layout.below), 'First-run Today keeps "In Arbeit" in the main column, the side column ' + (size.width >= 1050 ? 'beside it' : 'below it') + ' and no overflow at ' + size.width + 'px: ' + JSON.stringify(layout));
     if (size.width === 1440) await shot(page, 'today-first-run-shopping');
   }
   await axe(page, 'today first run 320');

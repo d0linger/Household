@@ -28,6 +28,17 @@ test('Progress only describes a complete, authorized set of due tasks',()=>{
  for(const pair of [[rows(0),rows(0)],[rows(1),{...rows(1),more:true}],[{state:'disabled'},rows(1)],[rows(1),{state:'error'}]])assert.equal(taskProgress(...pair),null);
 });
 
+test('"Heute erledigt" counts the completed tasks and marks a cut list',()=>{
+ const {completedLabel}=require('../internal/web/static/today.js');
+ assert.equal(completedLabel({state:'ready',items:Array(2),more:false}),'Heute erledigt (2)');
+ assert.equal(completedLabel({state:'ready',items:Array(6),more:true}),'Heute erledigt (6+)');
+});
+
+test('Only overdue tasks carry the overdue mark into the model',()=>{
+ const model=sectionModel({state:'ready',items:[{title:'Late',url:'/m/chores/workspace/work/x',overdue:true},{title:'Today',url:'/m/chores/workspace/work/y'},{title:'Odd',url:'/m/chores/workspace/work/z',overdue:'yes'}]},6);
+ assert.deepEqual(model.items.map(item=>item.overdue),[true,false,false]);
+});
+
 test('Today displays only authorized local preview routes and retains exact minor-unit strings',()=>{
  const base={title:'Lunch',url:'/m/recipes/recipes',minor:'9007199254740993'};
  const model=image=>sectionModel({state:'ready',items:[{...base,image}]},1).items[0];

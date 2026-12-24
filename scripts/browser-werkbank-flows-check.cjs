@@ -620,6 +620,75 @@ async function checkExpenseSingle(page) {
   }
 }
 
+// Item 7: Today per direction B. "In Arbeit" groups cooking and shopping above the tasks in the main column;
+// notifications, meals and finances form the side column from 1050px and follow below it before. Completed tasks sit
+// in a closed "Heute erledigt (n)" disclosure that keeps its state when Today reloads; overdue meta is highlighted.
+async function checkTodayLayout(page) {
+  const late = crypto.randomUUID(), done = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  let completed = 2, de = true;
+  const shape = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.tasks = {state: 'ready', more: false, generation: json.tasks?.generation || 1, items: [{id: late, title: de ? 'Kühlschrank auswischen' : 'Wipe the fridge', url: '/m/chores/workspace/work/' + late, meta: de ? 'Überfällig · 21.12.2026' : 'Overdue · 21 Dec 2026', overdue: true}]};
+    json.completed = {state: 'ready', more: false, items: done.slice(0, completed).map((id, index) => ({id, title: (de ? 'Erledigt ' : 'Done ') + (index + 1), url: '/m/chores/workspace/work/' + id, meta: de ? 'Erledigt' : 'Done', read: true}))};
+    await route.fulfill({response, json});
+  };
+  await page.route('**/api/v1/core/today', shape);
+  try {
+    for (const locale of ['de', 'en']) {
+      de = locale === 'de';
+      await setLocale(page, locale);
+      for (const [viewport, label] of [[desktop, 'desktop'], [phone, 'phone']]) {
+        completed = 2;
+        await page.setViewportSize(viewport);
+        await page.goto(base + '/');
+        await page.locator('#today-tasks[aria-busy=false]').waitFor();
+        const layout = await page.evaluate(() => {
+          const box = selector => { const rect = document.querySelector(selector)?.getBoundingClientRect(); return rect ? {left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom)} : null; };
+          return {
+            title: document.querySelector('.today-main > .today-progress > h2#today-progress-title')?.textContent.trim() || '',
+            grouped: ['today-cooking', 'today-shopping'].every(id => document.getElementById(id)?.closest('.today-main > .today-progress')),
+            subheadings: ['today-cooking-title', 'today-shopping-title'].every(id => document.getElementById(id)?.tagName === 'H3'),
+            tasks: Boolean(document.getElementById('today-tasks')?.closest('.today-main')),
+            side: ['today-notifications', 'today-meals', 'today-finances'].every(id => document.getElementById(id)?.closest('.today-side')),
+            main: box('.today-main'), aside: box('.today-side'),
+            overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+          };
+        });
+        const name = label + ' ' + locale;
+        must(layout.title === (de ? 'In Arbeit' : 'In progress') && layout.grouped && layout.subheadings && layout.tasks && layout.side, '"In Arbeit" groups cooking and shopping above the tasks, and notifications, meals and finances form the side column (' + name + '): ' + JSON.stringify(layout));
+        const wide = viewport.width >= 1050;
+        const placed = wide ? layout.aside.left >= layout.main.right - 1 && layout.aside.top < layout.main.bottom : layout.aside.top >= layout.main.bottom - 1;
+        must(placed && !layout.overflow, (wide ? 'From 1050px the side column sits beside the main column' : 'Below 1050px the side column follows the main column') + ' without overflow (' + name + '): ' + JSON.stringify(layout));
+        must(await page.locator('#today-tasks .today-item-meta.is-overdue').count() === 1, 'An overdue task carries the overdue mark (' + name + ')');
+        const overdue = await page.locator('#today-tasks .today-item-meta.is-overdue').evaluate(meta => {
+          const style = getComputedStyle(meta), probe = document.createElement('span');
+          probe.style.color = 'var(--warning)'; meta.append(probe);
+          const warning = getComputedStyle(probe).color; probe.remove();
+          return {text: meta.textContent, color: style.color, warning, weight: Number(style.fontWeight)};
+        });
+        must(overdue.color === overdue.warning && overdue.weight >= 600 && overdue.text.startsWith(de ? 'Überfällig' : 'Overdue'), 'Overdue meta is highlighted in the warning colour (' + name + '): ' + JSON.stringify(overdue));
+        const disclosure = page.locator('#today-completed');
+        const closed = await disclosure.evaluate(element => ({tag: element.tagName, open: element.open, hidden: element.hidden, summary: element.querySelector('summary')?.textContent.trim() || ''}));
+        must(closed.tag === 'DETAILS' && !closed.open && !closed.hidden && closed.summary === (de ? 'Heute erledigt (2)' : 'Done today (2)'), 'Completed tasks sit in a closed "Heute erledigt (n)" disclosure (' + name + '): ' + JSON.stringify(closed));
+        await disclosure.locator('summary').click();
+        completed = 3;
+        await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/core/today'), page.locator('#today-refresh').click()]);
+        await page.waitForFunction(() => !document.querySelector('#today-refresh').disabled && document.querySelectorAll('#today-completed li').length === 3);
+        const reopened = await disclosure.evaluate(element => ({open: element.open, summary: element.querySelector('summary').textContent.trim(), visible: element.querySelector('li').getBoundingClientRect().height > 0}));
+        must(reopened.open && reopened.visible && reopened.summary === (de ? 'Heute erledigt (3)' : 'Done today (3)'), 'The opened disclosure stays open and recounts when Today reloads (' + name + '): ' + JSON.stringify(reopened));
+        await page.locator('#today-completed').scrollIntoViewIfNeeded();
+        await shot(page, 'today-layout-' + label + '-' + locale);
+        await axe(page, 'today layout ' + name);
+      }
+    }
+  } finally {
+    await page.unroute('**/api/v1/core/today', shape);
+    await setLocale(page, 'de');
+    await page.setViewportSize(desktop);
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -631,6 +700,7 @@ const sections = {
   'fuel-suggestions': checkFuelSuggestions,
   'chores-series': checkChoresSeries,
   'expense-single': checkExpenseSingle,
+  'today-layout': checkTodayLayout,
 };
 
 (async () => {
