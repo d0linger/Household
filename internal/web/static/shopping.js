@@ -109,8 +109,8 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       const snapshot=++selectionRevision,selectedKeep=keep.value,selectedRemove=remove.value;
       review.disabled=true;status.textContent=_householdText_shopping_js("Aktuelle Positionen werden verglichen …");comparison.hidden=true;
       try{
-        const response=await fetch('/api/v1/shopping/items/'+selectedKeep+'/merge-preview?other='+selectedRemove,{headers:{Accept:'application/json'}}),result=await response.json();
-        if(!response.ok)throw Error(result.error||_householdText_shopping_js("Vergleich konnte nicht geladen werden."));
+        const response=await fetch('/api/v1/shopping/items/'+selectedKeep+'/merge-preview?other='+selectedRemove,{headers:{Accept:'application/json'}}),result=await response.json().catch(()=>null);
+        if(!response.ok||!result)throw Error(result?.error||_householdText_shopping_js("Vergleich konnte nicht geladen werden."));
         if(snapshot!==selectionRevision||keep.value!==selectedKeep||remove.value!==selectedRemove)return;
         const a=result.keep,b=result.other;comparison.replaceChildren(node('h3',_householdText_shopping_js("Vor dem Zusammenführen prüfen")),node('p',_householdText_shopping_js("Je Feld: Position behalten → Position dazugeben.")));
         const fields=[['name',_householdText_shopping_js("Artikel"),v=>v],['quantity',_householdText_shopping_js("Menge"),v=>quantity(v)],['unit_code',_householdText_shopping_js("Einheit"),v=>unit(v)],['product',_householdText_shopping_js("Produktvariante"),variant],['replacement',_householdText_shopping_js("Ersatz"),variant],['availability',_householdText_shopping_js("Verfügbarkeit"),v=>({available:_householdText_shopping_js("Verfügbar"),unavailable:_householdText_shopping_js("Nicht verfügbar"),substituted:_householdText_shopping_js("Ersatz gewählt")})[v]],['assignee_name',_householdText_shopping_js("Zuständig"),v=>v],['group_name',_householdText_shopping_js("Gruppe"),v=>v],['note',_householdText_shopping_js("Notiz"),v=>v]];
@@ -141,7 +141,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     try{
       const params=new URLSearchParams({cursor,q:filter.value.trim()});
       const response=await fetch('/api/v1/shopping/lists/'+listID+'/items?'+params,{headers:{Accept:'application/json'},signal:controller.signal});
-      const result=await response.json();if(!response.ok)throw new Error(result.error||_householdText_shopping_js("Liste konnte nicht geladen werden."));
+      const result=await response.json().catch(()=>null);if(!response.ok||!result)throw new Error(result?.error||_householdText_shopping_js("Liste konnte nicht geladen werden."));
       if(result.generation!==generation)throw new Error(_householdText_shopping_js("Der Modulstand hat sich geändert. Seite neu öffnen."));
       if(current!==revision)return;
       page=result;records=result.records;nextCursor=result.next_cursor;
@@ -161,7 +161,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     try{
       const response=await fetch('/api/v1/shopping/items/'+row.id,{headers:{Accept:'application/json'}});
       if(!response.ok)throw new Error(_householdText_shopping_js("Artikel ist nicht mehr verfügbar. Liste aktualisieren."));
-      const current=await response.json();
+      const current=await response.json().catch(()=>null);if(!current)throw new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
       conflict.append(node('p',_householdText_shopping_js("Deine Auswahl: ")+(checked?(_householdText_shopping_js("erledigt")):(_householdText_shopping_js("offen")))+(_householdText_shopping_js(". Aktuell: "))+current.name+' · '+(current.checked_at?(_householdText_shopping_js("erledigt")):(_householdText_shopping_js("offen")))+(current.quantity?' · '+quantity(current.quantity)+' '+unit(current.unit_code):'')+'.'));
       for(const [field,label,format] of [['product',_householdText_shopping_js("Produkt"),variant],['replacement',_householdText_shopping_js("Ersatz"),variant],['assignee_name',_householdText_shopping_js("Zuständig"),value=>value||_householdText_shopping_js("Nicht zugewiesen")],['availability',_householdText_shopping_js("Verfügbarkeit"),value=>({available:_householdText_shopping_js("Verfügbar"),unavailable:_householdText_shopping_js("Nicht verfügbar"),substituted:_householdText_shopping_js("Ersatz gewählt")})[value]||_householdText_shopping_js("Verfügbar")]]){const before=format(row[field])||_householdText_shopping_js("Keine Auswahl"),after=format(current[field])||_householdText_shopping_js("Keine Auswahl");if(before!==after)conflict.append(node('p',label+': '+before+' → '+after));}
       if(['name','quantity','unit_code','note','group_name','availability','product_id','replacement_product_id','assignee_id'].some(field=>String(current[field]??'')!==String(row[field]??''))){conflict.append(node('p',_householdText_shopping_js("Auch Artikeldetails wurden geändert. Prüfe den aktuellen Eintrag vor der Bestätigung.")));const link=node('a',_householdText_shopping_js("Aktuelle Details öffnen"));link.href='/m/shopping/items/'+row.id;conflict.append(link);}
@@ -196,7 +196,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       try{
         const response=await fetch('/api/v1/m/shopping/products/'+id,{headers:{Accept:'application/json'}});
         if(!response.ok)throw Error(_householdText_shopping_js("Favorit ist nicht mehr verfügbar. Auswahl aktualisieren."));
-        const product=await response.json();
+        const product=await response.json().catch(()=>null);if(!product)throw Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
         if(JSON.stringify(Object.fromEntries(new FormData(form)))!==before||selected.value!==id){announce(_householdText_shopping_js("Dein Entwurf wurde inzwischen geändert. Favorit bei Bedarf erneut übernehmen."));return;}
         if(![...productSelect.options].some(option=>option.value===id)){const option=node('option',selected.selectedOptions[0].textContent);option.value=id;productSelect.append(option);}
         productSelect.value=id;input.value=product.name;form.elements.quantity.value='1';form.elements.unit_code.value='piece';preview.hidden=true;$('#shopping-details').open=true;

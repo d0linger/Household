@@ -30,7 +30,7 @@ if(typeof document!=='undefined')(() => {
   let source,position=0,busy=false,pending,receiptRows=[];
   const node=(tag,text,className)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;};
   function say(text,focus=false){$('#checkout-message').textContent=text;if(focus)$('#checkout-message').focus();}
-  async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json();if(!response.ok)throw Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));return data;}
+  async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data)throw Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)throw Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));return data;}
   function current(){return source.items[position];}
   function values(){return Object.fromEntries(new FormData(form));}
   function retain(){if(source?.items[position])draft.set(current().id,{...draft.get(current().id),...values()});}

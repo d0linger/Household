@@ -41,3 +41,8 @@ test('Downloads, new tabs and modified clicks keep both drafts without a discard
  click(anchor(other));
  assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty},{confirmations:1,prevented:0,dirty:false,notificationDirty:false},'A confirmed plain navigation still discards the drafts');
 });
+test('Every documents JSON read tolerates a non-JSON proxy page',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),reads=[...source.matchAll(/\.json\(\)(\.catch)?/g)];
+ assert.ok(reads.length>=3,'Documents reads JSON answers');
+ for(const match of reads)assert.ok(match[1],'documents-workspace.js reads JSON without a fallback');
+});

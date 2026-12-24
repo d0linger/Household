@@ -14,3 +14,15 @@ test('checkout unknown money is distinct from a free item and preserves signed l
  assert.equal(money('-1201'),'−12,01 €');assert.equal(money(null),'unbekannt');
  assert.ok(money('9007199254740993').endsWith(',93 €'));
 });
+test('an unreadable checkout or list answer never surfaces a raw parse error',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const read=file=>fs.readFileSync(path.join(__dirname,'../internal/web/static',file),'utf8');
+ const line=read('shopping-checkout.js').split('\n').find(line=>line.trimStart().startsWith('async function request('));assert.ok(line,'Checkout request exists');
+ const proxyPage=status=>({ok:status<300,status,json:async()=>JSON.parse('<html>Bad gateway</html>')});
+ for(const status of [200,502]){
+  const context={fetch:async()=>proxyPage(status),_householdText_shopping_checkout_js:text=>text};vm.createContext(context);vm.runInContext(line+'\nthis.request=request;',context);
+  await assert.rejects(context.request('/api/v1/shopping/checkout'),error=>error.message==='Antwort konnte nicht gelesen werden.');
+ }
+ // Every JSON read in the list and checkout scripts tolerates a non-JSON proxy page.
+ for(const file of ['shopping.js','shopping-checkout.js'])for(const match of read(file).matchAll(/\.json\(\)(\.catch)?/g))assert.ok(match[1],file+' reads JSON without a fallback');
+});
