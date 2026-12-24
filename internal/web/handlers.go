@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -788,6 +787,3 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
-
-var _ = errors.Is
-var _ = fmt.Sprint
