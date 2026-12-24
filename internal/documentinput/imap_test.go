@@ -425,16 +425,19 @@ func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
 func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 	t.Parallel()
 	for name, data := range map[string]string{
-		"body of another UID":       fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
-		"body without a UID":        fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"body naming two UIDs":      fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"oversized another UID":     fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
-		"oversized without a UID":   fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n", imapMessageLimit+1),
-		"oversized naming two UIDs": fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
-		"oversized another item":    fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n", imapMessageLimit+1),
-		"quoted body":               "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
-		"literal of another item":   fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"literal outside any FETCH": fmt.Sprintf("* OK [ALERT] {%d}\r\n%s\r\n", len(pipeMail(5)), pipeMail(5)),
+		"body of another UID":        fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
+		"body without a UID":         fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"body naming two UIDs":       fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"oversized another UID":      fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized without a UID":    fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized naming two UIDs":  fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized another item":     fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n", imapMessageLimit+1),
+		"quoted body":                "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
+		"literal of another item":    fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"literal outside any FETCH":  fmt.Sprintf("* OK [ALERT] {%d}\r\n%s\r\n", len(pipeMail(5)), pipeMail(5)),
+		"UID only among keywords":    fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"oversized, UID in keywords": fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n", imapMessageLimit+1),
+		"body inside an open list":   fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (\\Seen BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -467,6 +470,98 @@ func TestIMAPPollIgnoresUpdatesForOtherMessages(t *testing.T) {
 	}
 	if string(rows[0].Bytes) != "%PDF-1.4\nmessage 5\n" {
 		t.Fatalf("attachment %q", rows[0].Bytes)
+	}
+}
+
+// Flag keywords are atoms that any mail client may set, such as RFC822.SIZE
+// or UID followed by a number, and labels are quoted strings. The reader took
+// them for items of the response: a second size or UID failed the poll and
+// kept the cursor, so one message whose flags another client had set blocked
+// the mailbox, and a keyword could be read as the message's own size. Only
+// the response's top-level items count now.
+func TestIMAPPollIgnoresKeywordsThatLookLikeItems(t *testing.T) {
+	t.Parallel()
+	body := pipeMail(5)
+	size := func(items string) string {
+		return fmt.Sprintf("* 1 FETCH (UID 5 RFC822.SIZE %d%s)\r\n", len(body), items)
+	}
+	data := func(items string) string {
+		return fmt.Sprintf("* 1 FETCH (UID 5%s BODY[] {%d}\r\n%s)\r\n", items, len(body), body)
+	}
+	labels := ` X-GM-LABELS ("UID 6" "RFC822.SIZE 200" "BODY[] NIL")`
+	imported := []string{"9/5/1", "9/6/1"}
+	for name, test := range map[string]struct {
+		size, data string
+		rows       []string
+		last       uint64
+		attachment string
+	}{
+		"size keyword in the size reply": {size(" FLAGS (RFC822.SIZE)"), data(""), imported, 6, "%PDF-1.4\nmessage 5\n"},
+		"UID keywords in the size reply": {size(" FLAGS (UID 6)"), data(""), imported, 6, "%PDF-1.4\nmessage 5\n"},
+		"UID keywords in the body reply": {size(""), data(" FLAGS (UID 6)"), imported, 6, "%PDF-1.4\nmessage 5\n"},
+		"size keyword in the body reply": {size(""), data(" FLAGS (RFC822.SIZE)"), imported, 6, "%PDF-1.4\nmessage 5\n"},
+		"quoted labels in both replies":  {size(labels), data(labels), imported, 6, "%PDF-1.4\nmessage 5\n"},
+		"UID keywords beside an oversized body": {
+			size(""), fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (UID 6) BODY[] {%d}\r\n", imapMessageLimit+1),
+			[]string{"9/5/0 rejected: IMAP message exceeds the message size limit"}, 5, "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: test.data}, sizes: map[uint32]string{5: test.size}}
+			rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+			if err != nil || !slices.Equal(candidateKeys(rows), test.rows) || cursor.LastUID != test.last || string(rows[0].Bytes) != test.attachment {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+}
+
+// imapFetchItems splits a FETCH response into its own items only: a list or
+// quoted string is one value whatever it holds, the data of a literal is not
+// in the text, and a response cut off after a literal ends there. A response
+// it cannot split fails.
+func TestIMAPFetchItemsSplitsOnlyTopLevelItems(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		text  string
+		items []imapItem
+		fails bool
+	}{
+		"lists and quoted strings": {
+			text:  `* 1 FETCH (UID 5 FLAGS (\Seen $Label RFC822.SIZE (UID 6) "a) UID 7") X-NOTE "UID 8 \"(" RFC822.SIZE 100)`,
+			items: []imapItem{{"UID", "5"}, {"FLAGS", `(\Seen $Label RFC822.SIZE (UID 6) "a) UID 7")`}, {"X-NOTE", `"UID 8 \"("`}, {"RFC822.SIZE", "100"}},
+		},
+		"the rest after a literal": {
+			text:  "* 1 FETCH (BODY[] {3}  UID 5)",
+			items: []imapItem{{"BODY[]", "{3}"}, {"UID", "5"}},
+		},
+		"sections and partial ranges": {
+			text:  `* 1 FETCH (BODY[HEADER.FIELDS (FROM "X]")] NIL BODY[]<0> {3}  UID 5)`,
+			items: []imapItem{{`BODY[HEADER.FIELDS (FROM "X]")]`, "NIL"}, {"BODY[]<0>", "{3}"}, {"UID", "5"}},
+		},
+		"cut off after a literal": {
+			text:  "* 1 FETCH (UID 5 BODY[] {99}",
+			items: []imapItem{{"UID", "5"}, {"BODY[]", "{99}"}},
+		},
+		"no items":                  {text: "* 1 FETCH ()"},
+		"unclosed list":             {text: `* 1 FETCH (UID 5 FLAGS (\Seen)`, fails: true},
+		"unclosed quoted string":    {text: `* 1 FETCH (UID 5 X-NOTE "a)`, fails: true},
+		"a name without a value":    {text: "* 1 FETCH (UID)", fails: true},
+		"text after the response":   {text: "* 1 FETCH (UID 5) UID 6", fails: true},
+		"cut off without a literal": {text: "* 1 FETCH (UID 5", fails: true},
+		"unclosed section":          {text: "* 1 FETCH (BODY[ {3}", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			items, fetch, err := imapFetchItems(test.text)
+			if !fetch || (err != nil) != test.fails || !slices.Equal(items, test.items) {
+				t.Fatalf("items=%q fetch=%v err=%v", items, fetch, err)
+			}
+		})
+	}
+	if items, fetch, err := imapFetchItems("* 2 EXISTS"); items != nil || fetch || err != nil {
+		t.Fatalf("status response: items=%q fetch=%v err=%v", items, fetch, err)
 	}
 }
 
@@ -510,6 +605,9 @@ func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
 		"a size beside an unreadable one":    "* 1 FETCH (UID 5 RFC822.SIZE 15728641 RFC822.SIZE NIL)\r\n",
 		"two different UIDs beside the size": "* 1 FETCH (UID 5 UID 6 RFC822.SIZE 15728641)\r\n",
 		"literal in the size reply":          "* 1 FETCH (UID 5 RFC822.SIZE 3 BODY[] {3}\r\nabc)\r\n",
+		"a size only among keywords":         "* 1 FETCH (UID 5 FLAGS (RFC822.SIZE 100))\r\n",
+		"a UID only among keywords":          "* 1 FETCH (RFC822.SIZE 100 FLAGS (UID 5))\r\n",
+		"an unclosed flag list":              "* 1 FETCH (UID 5 RFC822.SIZE 100 FLAGS (\\Seen)\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
