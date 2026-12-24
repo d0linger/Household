@@ -59,7 +59,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    }
   }
   await reviewAll();
-  must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500.007000 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('ausdrücklich ausgelassen')),'Review distinguishes exact stock, non-stock goods and skipped goods');
+  must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500,007 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('ausdrücklich ausgelassen')),'Review distinguishes exact stock, non-stock goods and skipped goods');
   await page.locator('[name=receipt_id]').selectOption(fixture.receipt.id);await page.locator('[name=receipt_total]').fill('8.50');
   must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('0,50 €')&&text.includes('1 Positionen ohne Schätzung')),'Receipt difference stays explicit and unknown estimates remain unknown');
   await page.setViewportSize({width:390,height:844});await page.evaluate(()=>document.documentElement.dataset.theme='dark');await capture('checkout-review-mobile-dark');
