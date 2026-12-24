@@ -147,9 +147,8 @@ func (w *Worker) thumbnail(ctx context.Context, job, lease string) error {
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", job, lease); err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
-	}
-	retained = tag.RowsAffected() == 1
-	return nil
+	// The thumbnail stays once its derivative row may be committed.
+	err = audit.CommitDetached(ctx, tx)
+	retained = tag.RowsAffected() == 1 && (err == nil || !audit.CommitFailed(err))
+	return err
 }

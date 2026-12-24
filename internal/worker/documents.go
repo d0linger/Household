@@ -246,9 +246,10 @@ func (w *Worker) finishDocumentJob(ctx context.Context, root *os.Root, job, leas
 		return err
 	}
 	written := []string{}
-	committed := false
+	// The results stay once the rows that refer to them may be committed.
+	keep := false
 	defer func() {
-		if !committed {
+		if !keep {
 			for _, key := range written {
 				_ = root.Remove(key)
 			}
@@ -325,9 +326,9 @@ func (w *Worker) finishDocumentJob(ctx context.Context, root *os.Root, job, leas
 		}
 	}
 	if err == nil {
-		err = tx.Commit(ctx)
+		err = audit.CommitDetached(ctx, tx)
+		keep = err == nil || !audit.CommitFailed(err)
 	}
-	committed = err == nil
 	return err
 }
 

@@ -123,9 +123,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		}
 		defer func() { _ = root.Close() }()
 		written := []string{}
-		committed := false
+		// The originals stay once the rows that refer to them may be committed.
+		keep := false
 		defer func() {
-			if !committed {
+			if !keep {
 				for _, key := range written {
 					_ = root.Remove(key)
 				}
@@ -216,8 +217,8 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		if tag.RowsAffected() != 1 {
 			return nil
 		}
-		e = tx.Commit(ctx)
-		committed = e == nil
+		e = audit.CommitDetached(ctx, tx)
+		keep = e == nil || !audit.CommitFailed(e)
 		return e
 	}
 	if e != nil {

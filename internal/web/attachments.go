@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"household/internal/audit"
 	"household/internal/auth"
 	"household/internal/store"
 	"household/internal/value"
@@ -243,9 +244,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	committed := false
+	// The file stays once the attachment row may be committed.
+	keep := false
 	defer func() {
-		if !committed {
+		if !keep {
 			_ = root.Remove(key)
 		}
 	}()
@@ -314,13 +316,15 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		err = tx.Commit(r.Context())
+		// A closed request must not cut the commit short; after a commit with
+		// an unknown outcome the file stays for the orphan scan to judge.
+		err = audit.CommitDetached(r.Context(), tx)
+		keep = err == nil || !audit.CommitFailed(err)
 	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	committed = true
 	if m.ID == "documents" {
 		writeJSON(w, http.StatusCreated, documentReceipt)
 		return
