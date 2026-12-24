@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -364,6 +366,86 @@ func documentNativeVersion(t *testing.T, f *recipeExpansionFixture, rid string) 
 		t.Fatal(err)
 	}
 	return Int(detail["version"])
+}
+
+func TestDocumentsNativeViewLimitTextLengthsAndScanPages(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	write := func(t *testing.T, action, rid string, version int64, data Record) error {
+		t.Helper()
+		_, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, action, rid, version, data))
+		return err
+	}
+	invalid := func(err error, message string) bool {
+		var problem Invalid
+		return errors.As(err, &problem) && problem.Message == message
+	}
+	filters := Record{"document_type": "invoice"}
+
+	// Lengths counted bytes, so text with umlauts failed long before the 100
+	// and 200 characters the tables allow (G077, G128.6).
+	t.Run("view names count characters", func(t *testing.T) {
+		if err := write(t, "view", "", 0, Record{"name": strings.Repeat("ä", 60), "filters": filters}); err != nil {
+			t.Fatal("view name of 60 characters", err)
+		}
+		if err := write(t, "view", "", 0, Record{"name": strings.Repeat("ä", 101), "filters": filters}); !invalid(err, "Ansichtsname prüfen") {
+			t.Fatal("view name of 101 characters", err)
+		}
+	})
+	t.Run("scan labels count characters", func(t *testing.T) {
+		rid := String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Scan label source"))["id"])
+		pages := []Record{{"version_id": documentNativeOriginal(t, f, rid), "page_number": 1}}
+		if err := write(t, "scan_preview", rid, documentNativeVersion(t, f, rid), Record{"label": strings.Repeat("ä", 60), "pages": pages}); err != nil {
+			t.Fatal("scan label of 60 characters", err)
+		}
+		if err := write(t, "scan_preview", rid, documentNativeVersion(t, f, rid), Record{"label": strings.Repeat("ä", 101), "pages": pages}); !invalid(err, "Scanbezeichnung prüfen") {
+			t.Fatal("scan label of 101 characters", err)
+		}
+	})
+	t.Run("batch fields count characters", func(t *testing.T) {
+		rid := String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Batch source"))["id"])
+		items := []Record{{"id": rid, "version": documentNativeVersion(t, f, rid)}}
+		if err := write(t, "batch_preview", "", 0, Record{"items": items, "issuer": strings.Repeat("ä", 150), "category": strings.Repeat("ö", 200)}); err != nil {
+			t.Fatal("batch issuer of 150 and category of 200 characters", err)
+		}
+		if err := write(t, "batch_preview", "", 0, Record{"items": items, "issuer": strings.Repeat("ä", 201)}); !invalid(err, "1 bis 50 Dokumente und begrenzte Änderungen auswählen") {
+			t.Fatal("batch issuer of 201 characters", err)
+		}
+	})
+
+	// At 100 saved views, saving an existing view again was refused as if it
+	// added a view (G077).
+	t.Run("an existing view saves at the limit", func(t *testing.T) {
+		var count int
+		if err := f.owner.QueryRow(f.ctx, `SELECT count(*) FROM documents.saved_views WHERE household_id=$1`, f.identity.HouseholdID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		for i := count; i < 100; i++ {
+			documentNativeWrite(t, f, "view", "", 0, Record{"name": fmt.Sprintf("View %03d", i), "filters": filters})
+		}
+		if err := write(t, "view", "", 0, Record{"name": "View 099", "filters": Record{"document_type": "warranty"}}); err != nil {
+			t.Fatal("saving an existing view at the limit", err)
+		}
+		if err := write(t, "view", "", 0, Record{"name": "View 100", "filters": filters}); !invalid(err, "Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt") {
+			t.Fatal("a 101st view", err)
+		}
+		var stored string
+		if err := f.owner.QueryRow(f.ctx, `SELECT filters->>'document_type' FROM documents.saved_views WHERE household_id=$1 AND name='View 099'`, f.identity.HouseholdID).Scan(&stored); err != nil || stored != "warranty" {
+			t.Fatal("the existing view was not replaced", stored, err)
+		}
+	})
+
+	// A scan of one document accepted pages of another document of the
+	// household (G128.7).
+	t.Run("scan pages belong to the document", func(t *testing.T) {
+		own := String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Scan target"))["id"])
+		documentNativeOriginal(t, f, own)
+		other := String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Other document"))["id"])
+		foreign := documentNativeOriginal(t, f, other)
+		pages := []Record{{"version_id": foreign, "page_number": 1}}
+		if err := write(t, "scan_preview", own, documentNativeVersion(t, f, own), Record{"label": "Foreign pages", "pages": pages}); !errors.Is(err, ErrNotFound) {
+			t.Fatal("scan with pages of another document", err)
+		}
+	})
 }
 
 func TestDocumentsNativeJobControlLocksTheJobFirstAndKeepsEndedJobs(t *testing.T) {

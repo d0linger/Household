@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/document"
@@ -93,15 +94,9 @@ func (s *Store) documentSave(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 }
 
 func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, in DocumentCommand) (Record, error) {
-	switch in.Action {
-	case "view", "rule_save":
+	if in.Action == "rule_save" {
 		var count int
-		table := "documents.saved_views"
-		if in.Action == "rule_save" {
-			table = "documents.rules"
-		}
-		// security: table is the closed local action allowlist, never a request identifier.
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+table+" WHERE household_id=$1", id.HouseholdID).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM documents.rules WHERE household_id=$1`, id.HouseholdID).Scan(&count); err != nil {
 			return nil, err
 		}
 		if count >= 100 && in.ID == "" {
@@ -123,7 +118,9 @@ func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		if err := documentDecode(in.Data, &v); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(v.Name) == "" || len(v.Name) > 100 {
+		// The limit counts characters of the name without surrounding spaces,
+		// as the table constraint does.
+		if strings.TrimSpace(v.Name) == "" || utf8.RuneCountInString(strings.Trim(v.Name, " ")) > 100 {
 			return nil, Invalid{"Ansichtsname prüfen"}
 		}
 		if err := v.Filters.Validate(); err != nil {
@@ -131,6 +128,16 @@ func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		}
 		if v.Filters.Cursor != "" {
 			return nil, Invalid{"Ansicht ohne Seitencursor speichern"}
+		}
+		// Saving under an existing name replaces that view, so only a new name
+		// counts against the household's 100 views.
+		var count int
+		var replaces bool
+		if err := tx.QueryRow(ctx, `SELECT count(*),coalesce(bool_or(user_id=$2 AND name=$3),false) FROM documents.saved_views WHERE household_id=$1`, id.HouseholdID, id.UserID, v.Name).Scan(&count, &replaces); err != nil {
+			return nil, err
+		}
+		if count >= 100 && !replaces {
+			return nil, Invalid{"Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"}
 		}
 		raw, _ := json.Marshal(v.Filters)
 		var rid string
@@ -267,7 +274,7 @@ func (s *Store) documentBatch(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 	if err := documentDecode(in.Data, &v); err != nil {
 		return nil, err
 	}
-	if len(v.Items) < 1 || len(v.Items) > 50 || v.Issuer == nil && v.Category == nil || v.Issuer != nil && len(*v.Issuer) > 200 || v.Category != nil && len(*v.Category) > 200 {
+	if len(v.Items) < 1 || len(v.Items) > 50 || v.Issuer == nil && v.Category == nil || v.Issuer != nil && utf8.RuneCountInString(*v.Issuer) > 200 || v.Category != nil && utf8.RuneCountInString(*v.Category) > 200 {
 		return nil, Invalid{"1 bis 50 Dokumente und begrenzte Änderungen auswählen"}
 	}
 	slices.SortFunc(v.Items, func(a, b documentBatchItem) int { return strings.Compare(a.ID, b.ID) })
@@ -463,7 +470,9 @@ func (s *Store) documentScan(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 	if err := document.ValidatePages(v.Pages); err != nil {
 		return nil, Invalid{err.Error()}
 	}
-	if strings.TrimSpace(v.Label) == "" || len(v.Label) > 100 {
+	// The limit counts characters of the label without surrounding spaces, as
+	// the table constraint does.
+	if strings.TrimSpace(v.Label) == "" || utf8.RuneCountInString(strings.Trim(v.Label, " ")) > 100 {
 		return nil, Invalid{"Scanbezeichnung prüfen"}
 	}
 	for _, p := range v.Pages {
@@ -471,7 +480,7 @@ func (s *Store) documentScan(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 			return nil, Invalid{"Seitendatei prüfen"}
 		}
 		var found bool
-		if err := tx.QueryRow(ctx, `SELECT true FROM documents.file_versions v JOIN documents.documents d ON d.id=v.document_id JOIN core.attachments a ON a.id=v.attachment_id AND a.state='ready' AND a.module_generation=$4 WHERE v.household_id=$1 AND v.id=$2 AND v.page_count>=$3 AND d.archived_at IS NULL FOR SHARE OF v,d,a`, id.HouseholdID, p.VersionID, p.PageNumber, in.Generation).Scan(&found); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT true FROM documents.file_versions v JOIN documents.documents d ON d.id=v.document_id JOIN core.attachments a ON a.id=v.attachment_id AND a.state='ready' AND a.module_generation=$4 WHERE v.household_id=$1 AND v.id=$2 AND v.page_count>=$3 AND v.document_id=$5 AND d.archived_at IS NULL FOR SHARE OF v,d,a`, id.HouseholdID, p.VersionID, p.PageNumber, in.Generation, in.ID).Scan(&found); err != nil {
 			return nil, energyError(err)
 		}
 	}
