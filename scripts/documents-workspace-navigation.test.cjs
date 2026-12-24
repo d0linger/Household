@@ -21,8 +21,23 @@ test('Actual document click guard preserves both drafts during keyboard tools an
  let handler,confirmations=0,focused=0,scrolled=0,prevented=0;const current='https://household.invalid/m/documents/workspace/review?id=one&from=inbox';
  const S={dirty:true,notificationDirty:true},environment={S,URL,location:{href:current},sameDocumentAnchor,root:{addEventListener:(type,callback)=>{handler=callback;}},document:{getElementById:id=>id==='doc-tool-details'?{focus(){focused++;},scrollIntoView(){scrolled++;}}:null},confirm:()=>{confirmations++;return false;},_householdText_documents_workspace_js:text=>text};
  vm.runInNewContext(line,environment);
- handler({target:{closest:()=>({href:current+'#doc-tool-details'})},preventDefault(){prevented++;}});
+ handler({button:0,target:{closest:()=>({href:current+'#doc-tool-details',hasAttribute:()=>false})},preventDefault(){prevented++;}});
  assert.equal(focused,1);assert.equal(scrolled,1);assert.equal(confirmations,0);assert.equal(prevented,1);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
- handler({target:{closest:()=>({href:'https://household.invalid/m/documents/manage'})},preventDefault(){prevented++;}});
+ handler({button:0,target:{closest:()=>({href:'https://household.invalid/m/documents/manage',hasAttribute:()=>false})},preventDefault(){prevented++;}});
  assert.equal(confirmations,1);assert.equal(prevented,2);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
+});
+test('Downloads, new tabs and modified clicks keep both drafts without a discard question',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.includes("root.addEventListener('click',"));
+ let handler,confirmations=0,prevented=0;const current='https://household.invalid/m/documents/workspace/review?id=one&from=inbox';
+ const S={dirty:true,notificationDirty:true},environment={S,URL,location:{href:current},sameDocumentAnchor,root:{addEventListener:(type,callback)=>{handler=callback;}},document:{getElementById:()=>null},confirm:()=>{confirmations++;return true;},_householdText_documents_workspace_js:text=>text};
+ vm.runInNewContext(line,environment);
+ const anchor=(href,{download=false,target=''}={})=>({href,target,hasAttribute:name=>name==='download'&&download});
+ const click=(a,modifiers={})=>handler({button:0,ctrlKey:false,metaKey:false,shiftKey:false,altKey:false,...modifiers,target:{closest:()=>a},preventDefault(){prevented++;}});
+ const original='https://household.invalid/attachments/00000000-0000-4000-8000-000000000001',other='https://household.invalid/m/documents/workspace/library';
+ for(const [name,a,modifiers] of [['original download',anchor(original,{download:true})],['archive download',anchor('https://household.invalid/api/v1/documents/export.zip?ids=one',{download:true})],['new tab target',anchor(other,{target:'_blank'})],['control click',anchor(other),{ctrlKey:true}],['command click',anchor(other),{metaKey:true}],['shift click',anchor(other),{shiftKey:true}],['alt click',anchor(other),{altKey:true}],['middle button',anchor(other),{button:1}]]){
+  click(a,modifiers);
+  assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty},{confirmations:0,prevented:0,dirty:true,notificationDirty:true},name);
+ }
+ click(anchor(other));
+ assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty},{confirmations:1,prevented:0,dirty:false,notificationDirty:false},'A confirmed plain navigation still discards the drafts');
 });
