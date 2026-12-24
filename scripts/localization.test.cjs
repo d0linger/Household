@@ -166,6 +166,7 @@ test('step timers, cooking history and booking views show durations, servings an
  assert.match(cooking,/\$\('#cooking-record-meta'\)\.textContent=civilDay\(record\.cooked_on\)\+' · '\+portions\(record\.actual_servings\)/);
  assert.match(cooking,/paragraph\(civilDay\(record\.cooked_on\)\+' · '\+portions\(record\.actual_servings\)/);
  assert.match(cooking,/Zutatenmengen für das Originalrezept mit "\)\+portions\(bundle\.recipe\.base_servings\)/);
+ assert.match(cooking,/confirm\(_householdText_cooking_js\("Zubereitung verbindlich abschließen\?"\),portions\(values\.actual_servings\)\+' · '\+civilDay\(values\.cooked_on\)/);
  assert.match(expense,/"Datum"\),day\(h\.occurred_on\)\]/);assert.match(expense,/\$\{day\(state\.review\.header\.occurred_on\)\}/);
 });
 test('checkout change review names planned quantities without six-decimal tails',()=>{
