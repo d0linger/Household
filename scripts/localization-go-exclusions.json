@@ -518,6 +518,7 @@
   "error pattern\ninternal/maintenance/restore.go\ninvalid backup storage key": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/config/backup.go\ninvalid offsite repository": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/config/backup.go\ninvalid offsite repository path": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
+  "error pattern\ninternal/backupplan/archive.go\n%s must be an absolute path": "Operator configuration diagnostic of the backup service and maintenance CLI at startup; not an application form or translated HTTP error.",
   "error pattern\ninternal/backupplan/backupplan.go\ninvalid schedule": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",
   "error pattern\ninternal/backupplan/backupplan.go\nkeep_daily": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",
   "error pattern\ninternal/backupplan/backupplan.go\nkeep_monthly": "Pure backup schedule validation field code; the HTTP boundary converts it to a translated Invalid message.",

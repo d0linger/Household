@@ -42,6 +42,10 @@ type Service struct {
 
 // NewService opens the owner pool of the backup service.
 func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superuser string) (*Service, error) {
+	// The work directory holds the restore lock and journal read below.
+	if err := backupplan.ValidateDirectories(); err != nil {
+		return nil, err
+	}
 	channels, err := alerts.Load(config.Secret)
 	if err != nil {
 		return nil, err

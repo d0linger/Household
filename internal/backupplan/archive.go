@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,20 @@ func ArchiveName(id string) string {
 		return ""
 	}
 	return "household-" + at.Format("2006-01-02T15-04-05Z") + "-" + id[:36] + ".tar.age"
+}
+
+// ValidateDirectories rejects relative backup directory settings. Each process
+// resolves HOUSEHOLD_BACKUP_WORK and HOUSEHOLD_BACKUP_EXCHANGE on its own, so a
+// relative value would name another folder in every working directory (and
+// split the restore lock), and the exchange folder would fall back to its
+// default without a word.
+func ValidateDirectories() error {
+	for _, name := range []string{"HOUSEHOLD_BACKUP_WORK", "HOUSEHOLD_BACKUP_EXCHANGE"} {
+		if dir := os.Getenv(name); dir != "" && !filepath.IsAbs(dir) {
+			return fmt.Errorf("%s must be an absolute path", name)
+		}
+	}
+	return nil
 }
 
 // ExchangeDirectory contains encrypted imports and short-lived downloads only.
