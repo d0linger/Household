@@ -509,7 +509,21 @@ func fuelModuleFact(ctx context.Context, tx pgx.Tx, id auth.Identity, entity, re
 	for _, field := range textFields {
 		terms = append(terms, "coalesce(octet_length(t."+pgx.Identifier{field}.Sanitize()+"),0)::bigint")
 	}
-	query := "SELECT CASE WHEN " + strings.Join(terms, "+") + "<=131072 THEN to_jsonb(t) END FROM " + pgx.Identifier{"fuel", entity}.Sanitize() + " t WHERE household_id=$1 AND id=$2 FOR UPDATE NOWAIT"
+	// The lock keeps the reviewed fact unchanged until commit and fails at once
+	// while another transaction changes the row. It must not conflict with the
+	// app's own background work, which FOR UPDATE did: the consumption
+	// projection holds the key share lock of a foreign key check while it
+	// inserts segments referencing the odometer series, and receipt capture
+	// shares the vehicle row (fuel.capture_transition). FOR NO KEY UPDATE, the
+	// lock an UPDATE takes, allows key share locks; vehicles take a share lock,
+	// and a later vehicle UPDATE waits for that short capture transaction.
+	// Writers never share a lock with each other: fuel.module_begin serializes
+	// every Fuel operation of the household before its plan runs.
+	lock := " FOR NO KEY UPDATE NOWAIT"
+	if entity == "vehicles" {
+		lock = " FOR SHARE NOWAIT"
+	}
+	query := "SELECT CASE WHEN " + strings.Join(terms, "+") + "<=131072 THEN to_jsonb(t) END FROM " + pgx.Identifier{"fuel", entity}.Sanitize() + " t WHERE household_id=$1 AND id=$2" + lock
 	var raw []byte
 	err := tx.QueryRow(ctx, query, id.HouseholdID, recordID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {

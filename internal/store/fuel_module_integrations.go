@@ -204,8 +204,10 @@ func fuelModuleCoreRecord(ctx context.Context, tx pgx.Tx, id auth.Identity, enti
 	// Costs are append-only for the runtime role. The operation serializes Fuel
 	// changes through household_state; a row lock must not require UPDATE rights
 	// on immutable facts. BeginMutation also prevents concurrent owner purging.
+	// As in fuelModuleFact, the lock allows the key share locks of foreign key
+	// checks: the notification scan inserts observations referencing a plan.
 	if lock && entity != "vehicle_costs" {
-		query += " FOR UPDATE NOWAIT"
+		query += " FOR NO KEY UPDATE NOWAIT"
 	}
 	var raw []byte
 	err := tx.QueryRow(ctx, query, id.HouseholdID, rid).Scan(&raw)

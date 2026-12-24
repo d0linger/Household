@@ -54,7 +54,7 @@ The existing optional OCR Docker target additionally includes `poppler-utils`. E
 
 ## Reviewed commands and uncertain outcomes
 
-The UI obtains a current source stamp, previews one closed typed command, and accepts a ten-minute actor/session-bound review envelope under one stable idempotency key. Execution checks current session, membership, role, module generation, dependencies, source versions and current warnings again. Signatures do not replace authorization.
+The UI obtains a current source stamp, previews one closed typed command, and accepts a ten-minute actor/session-bound review envelope under one stable idempotency key. Execution checks current session, membership, role, module generation, dependencies, source versions and current warnings again. Signatures do not replace authorization. One operation per household runs at a time; a concurrent save, a changed source stamp or a row another transaction is changing fails at once with a conflict. Background work does not: the plan's row locks (`FOR NO KEY UPDATE`, for vehicles `FOR SHARE`) allow the foreign key checks of the consumption projection and the notification scan and the vehicle share lock of receipt capture.
 
 Fuel-owned durable operation fences and independently captured DML effects survive ordinary response-cache pruning and record deletion. An unfinished operation cannot commit. Responses are historical accepted receipts, not claims that the old record is still current. Current Core target visibility is checked before linked historical results are returned. Writer authority is required for execution, replay, status recovery and explicit abandonment.
 
