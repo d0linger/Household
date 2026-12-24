@@ -307,7 +307,11 @@ func (s *Server) backupAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backupJobAPI(w http.ResponseWriter, r *http.Request) {
-	if identity(r).Role != "admin" || !value.ValidUUID(r.PathValue("id")) {
+	if identity(r).Role != "admin" {
+		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	if !value.ValidUUID(r.PathValue("id")) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
@@ -477,13 +481,19 @@ func (s *Server) backupDone(w http.ResponseWriter, r *http.Request, body map[str
 	s.render(w, r, p)
 }
 
+// wantsJSON reads an Accept header naming JSON, also with parameters, as fail
+// does, or the CSRF header every app fetch sends.
 func wantsJSON(r *http.Request) bool {
-	return r.Header.Get("Accept") == "application/json" || len(r.Header.Values("X-CSRF-Token")) > 0
+	return strings.Contains(r.Header.Get("Accept"), "application/json") || len(r.Header.Values("X-CSRF-Token")) > 0
 }
 
 func (s *Server) cancelBackupJob(w http.ResponseWriter, r *http.Request) {
 	id := identity(r)
-	if id.Role != "admin" || !value.ValidUUID(r.PathValue("id")) {
+	if id.Role != "admin" {
+		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	if !value.ValidUUID(r.PathValue("id")) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}

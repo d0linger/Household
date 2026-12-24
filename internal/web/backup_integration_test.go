@@ -204,19 +204,44 @@ func TestBackupRequestsAreValidatedAndOnlyCancellable(t *testing.T) {
 	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.audit_log WHERE action IN('backup_requested','backup_cancelled')").Scan(&actions); err != nil || actions != 3 {
 		t.Fatalf("semantic audit events = %d %v", actions, err)
 	}
+	// A client that names JSON with a parameter and posts the token as a form
+	// field gets JSON, as fail would answer it, not the HTML message page.
+	form := url.Values{"kind": {"backup"}, "target": {"local"}, "csrf": {f.app.Auth.CSRF(f.token, "session")}}
+	request, err := http.NewRequestWithContext(f.ctx, "POST", f.server.URL+"/settings/backup/jobs", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: f.token})
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json; charset=utf-8")
+	formResponse, err := f.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formBody, err := io.ReadAll(formResponse.Body)
+	_ = formResponse.Body.Close()
+	created := map[string]string{}
+	if err != nil || formResponse.StatusCode != 200 || !strings.HasPrefix(formResponse.Header.Get("Content-Type"), "application/json") ||
+		json.Unmarshal(formBody, &created) != nil || !value.ValidUUID(created["id"]) {
+		t.Errorf("JSON form request: %d %q %.120s %v", formResponse.StatusCode, formResponse.Header.Get("Content-Type"), formBody, err)
+	}
 
-	// Other roles see neither the pages nor the API.
+	// Other roles see neither the pages nor the API; a job they may not see is
+	// forbidden, not missing.
 	if _, err := f.owner.Exec(f.ctx, "UPDATE core.memberships SET role='editor' WHERE user_id=$1", f.identity.UserID); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/settings/backup", "/settings/system", "/api/v1/core/backup"} {
+	for _, path := range []string{"/settings/backup", "/settings/system", "/api/v1/core/backup", "/api/v1/core/backup/jobs/" + backupJob} {
 		response, _, err := f.request("GET", path, f.token, "", "", nil, nil)
 		if err != nil || response.StatusCode != 403 {
-			t.Fatalf("editor at %s: %v %v", path, response, err)
+			t.Errorf("editor at %s: %v %v", path, response, err)
 		}
 	}
 	if status, _ = backupForm(f, "/settings/backup/jobs", url.Values{"kind": {"backup"}, "target": {"local"}}); status != 403 {
 		t.Fatalf("editor request: %d", status)
+	}
+	if status, _ = backupForm(f, "/settings/backup/jobs/"+restoreJob+"/cancel", url.Values{}); status != 403 {
+		t.Errorf("editor cancel: %d", status)
 	}
 }
 
