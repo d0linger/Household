@@ -330,7 +330,8 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 // Saved views took searches of up to 200 characters while the library takes
 // value.SearchLimit, so selecting such a view failed every time. Saving uses
 // the library rule now, and a view saved before is listed with the part of its
-// search that the library accepts.
+// search that the library accepts and marked as shortened, so the workspace
+// can say so instead of searching with the shorter term silently.
 func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	f := newRecipeExpansionFixture(t)
 	long := strings.Repeat("ä", value.SearchLimit+1)
@@ -346,11 +347,12 @@ func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	searches := map[string]string{}
+	searches, shortened := map[string]string{}, map[string]bool{}
 	for _, view := range context["views"].([]Record) {
 		filters, _ := view["filters"].(map[string]any)
 		search, _ := filters["search"].(string)
 		searches[String(view["name"])] = search
+		shortened[String(view["name"])], _ = view["search_shortened"].(bool)
 		if String(view["name"]) == "Saved before" && filters["document_type"] != "invoice" {
 			t.Fatal("listing the view changed its other filters", filters)
 		}
@@ -360,5 +362,8 @@ func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	}
 	if searches["Saved before"] != old[:value.SearchLimit*len("ö")] {
 		t.Fatalf("the older view lists %d characters, want %d", len([]rune(searches["Saved before"])), value.SearchLimit)
+	}
+	if !shortened["Saved before"] || shortened["At the limit"] {
+		t.Fatal("the listing does not mark exactly the view whose search it shortened", shortened)
 	}
 }

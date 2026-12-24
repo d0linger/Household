@@ -140,7 +140,8 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
   for(const tab of [first,second]){await tab.goto(base+'/settings');await tab.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await tab.locator('.queue-entry').filter({hasText:reviewed}).waitFor();}
   const pending=second.locator('.queue-entry').filter({hasText:reviewed}),failing=first.locator('.queue-entry').filter({hasText:reviewed});
   const sent=second.waitForRequest(request=>request.method()==='PATCH'&&isEntry(new URL(request.url())));
-  await pending.getByRole('button',{name:'Geprüft übertragen',exact:true}).click();await sent;
+  const lockedAtClick=await pending.evaluate(article=>{const buttons=[...article.querySelectorAll('button')],send=buttons.find(button=>button.textContent.trim()==='Geprüft übertragen'),discard=buttons.find(button=>button.textContent.trim()==='Verwerfen');send.click();return discard.disabled;});await sent;
+  must(lockedAtClick,'Discard is locked as soon as its send starts, before the send has claimed the entry');
   const failingSend=failing.getByRole('button',{name:'Geprüft übertragen',exact:true});await failingSend.click();
   for(let attempt=0;attempt<100&&await failingSend.isDisabled();attempt++)await first.waitForTimeout(50);
   await context.setOffline(true);await editForm.locator('[name=name]').fill(later);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();for(let attempt=0;attempt<100&&!(await queueEntries()).some(entry=>entry.name===later);attempt++)await page.waitForTimeout(50);
