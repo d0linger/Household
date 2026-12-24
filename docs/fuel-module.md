@@ -50,7 +50,7 @@ An absent missing-fill flag does not prove continuity: the user must declare whe
 
 Files use the existing authorized vehicle upload path and 10 MiB limit. Images are already sanitized and bounded to 20 megapixels. The local worker checks storage key, size and SHA-256 before invoking Tesseract outside a database transaction. PDF proposals cover the first page only, rasterized locally with Poppler at a bounded size. OCR text is limited to 64 KiB; extraction time and process output are bounded. Suggestions retain evidence and ambiguities; caller-supplied OCR text is not trusted as a source.
 
-The existing optional OCR Docker target additionally includes `poppler-utils`. Enable the OCR deployment only when local extraction is wanted. A disabled or failed recognizer reports that state and creates no business fact. Actual OCR/container/browser execution remains part of the pending joint acceptance phase.
+The existing optional OCR Docker target additionally includes `poppler-utils`. Enable the OCR deployment only when local extraction is wanted. A disabled or failed recognizer reports that state and creates no business fact. Recognized text that cannot become a proposal, such as more than 1,000 lines, goes to manual review after one attempt instead of being retried. Actual OCR/container/browser execution remains part of the pending joint acceptance phase.
 
 ## Reviewed commands and uncertain outcomes
 

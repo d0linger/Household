@@ -209,6 +209,12 @@ func (s *Store) FuelModuleCaptureHousekeeping(ctx context.Context, enabled bool,
 		return err
 	}
 	suggestions, warnings, err := fuelModuleCaptureSuggestions(lease.kind, text, lease.source.AttachmentID, Record{})
+	var unusable Invalid
+	if errors.As(err, &unusable) {
+		// OCR output the suggestions refuse, such as more than 1,000 lines,
+		// fails every retry the same way. It goes to manual review at once.
+		code, text, err = "ocr_output_limit", "", nil
+	}
 	if err != nil {
 		return err
 	}

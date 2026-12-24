@@ -121,7 +121,7 @@ func TestFuelModuleCaptureLeaseProposalAndExplicitPhotoConfirmation(t *testing.T
 }
 
 func TestFuelModuleCaptureRechecksAuthorityAndBoundedFailure(t *testing.T) {
-	for _, test := range []string{"revoked_session", "changed_attachment", "disabled_extractor", "oversized_output", "failed_extractor"} {
+	for _, test := range []string{"revoked_session", "changed_attachment", "disabled_extractor", "oversized_output", "too_many_lines", "failed_extractor"} {
 		t.Run(test, func(t *testing.T) {
 			f := newIntegrationFixture(t)
 			vehicle, series := fuelModuleNativeVehicle(t, f)
@@ -145,6 +145,8 @@ func TestFuelModuleCaptureRechecksAuthorityAndBoundedFailure(t *testing.T) {
 					}
 				case "oversized_output":
 					return strings.Repeat("1", 65537), nil
+				case "too_many_lines":
+					return strings.Repeat("Zeile\n", 1000) + "Zeile", nil
 				case "failed_extractor":
 					return "must not persist partial text", errors.New("synthetic extraction failure")
 				}
@@ -166,6 +168,15 @@ func TestFuelModuleCaptureRechecksAuthorityAndBoundedFailure(t *testing.T) {
  (SELECT count(*) FROM fuel.capture_transitions) FROM fuel.capture_jobs WHERE id=$1`, job.RecordID).Scan(&state, &text, &proposal, &facts, &caps)
 			if err != nil || state == "review" || text != "" || facts != 0 || caps != 0 {
 				t.Fatal("failed or unauthorized OCR published content/facts", state, text, proposal, facts, caps, err)
+			}
+			if test == "oversized_output" || test == "too_many_lines" {
+				// Output no retry can use goes to manual review after one attempt.
+				var code string
+				var attempts int
+				if err = f.owner.QueryRow(f.ctx, `SELECT state,coalesce(error_code,''),attempts FROM fuel.capture_jobs WHERE id=$1`, job.RecordID).Scan(&state, &code, &attempts); err != nil ||
+					state != "failed" || code != "ocr_output_limit" || attempts != 1 {
+					t.Fatal("unusable OCR output was not sent to manual review at once", state, code, attempts, err)
+				}
 			}
 		})
 	}
