@@ -61,10 +61,10 @@ colors:
 typography:
   headline:
     fontFamily: Georgia,ui-serif,serif
-    fontSize: clamp(36px,4.8vw,75px)
+    fontSize: 40px
     fontWeight: 600
-    lineHeight: 1.04
-    letterSpacing: -.035em
+    lineHeight: 1.1
+    letterSpacing: -.03em
   title:
     fontSize: 21px
     lineHeight: 1.3
@@ -196,7 +196,7 @@ The six appearance choices are `system`, `light`, `dark`, `pink-system`, `pink-l
 
 ## Typography
 
-Use the local serif stack for consumer page titles and selected editorial card headings. Use the system sans stack for controls, records and administrative titles. No font download is required. Consumer headings scale from 36px to 75px; administrative headings from 30px to 40px. Tables, definition lists and record rows use tabular numbers for quantities and amounts.
+Use the local serif stack for consumer page titles and selected editorial card headings. Use the system sans stack for controls, records and administrative titles. No font download is required. Consumer page titles are a fixed 40px (`--text-page`) on desktop and tablet and 32px (`--text-page-phone`) at 760px and below, with a 1.1 line height; the Today greeting and recipe titles use the same sizes, so a title never grows with the window. Administrative headings range from 30px to 40px. Tables, definition lists and record rows use tabular numbers for quantities and amounts.
 
 The headline role serves page titles; section titles use the title role and dialogs use the dialog-title role. Records use a compact semibold title with secondary metadata. Labels remain visible above fields. Inputs retain body size for readable mobile entry; fine text is for supporting detail, never the sole instruction for an important action. Shared labels and supporting text use 14px, including mobile record metadata. Consumer page headings start at 32px; administrative titles start at 30px. Shared mobile record titles retain their compact sizing. These are existing responsive adjustments, not a separate type system. Component-specific compact captions may retain their own sizes; the shared secondary-text role is also exposed as `--text-secondary: .875rem`.
 
@@ -236,7 +236,7 @@ Navigation icons come from the bundled outline SVG system, typically 22px with a
 
 ### Buttons
 
-Primary buttons use `accent` with `on-accent`; secondary buttons use `surface`, `ink`, and the stronger control border. Secondary hover uses `soft` and an accent border. Primary hover keeps its palette and underlines the label. Destructive controls use `danger`; subtle controls may have a transparent background. Shared buttons have a 44px minimum height, semibold labels, and a 1.35 line height. Mobile module-setting and list-toolbar action labels use 14px. Disabled buttons use half opacity and a default cursor. Keyboard-focusable controls use the shared three-pixel accent outline with a three-pixel offset; tab strips and mobile navigation draw it inward to prevent clipping. Pressed enabled buttons use a subtle brightness change; disabled hover does not imitate an enabled action. Busy buttons use a progress cursor. In Windows forced-colors mode, control borders use `ButtonText`, current navigation and focus use `Highlight`, and panel boundaries use `CanvasText`; preserve browser color adaptation.
+Primary buttons use `accent` with `on-accent`; secondary buttons use `surface`, `ink`, and the stronger control border. Secondary hover uses `soft` and an accent border. Primary hover keeps its palette and underlines the label. Destructive controls use `danger`; subtle controls may have a transparent background. Shared buttons have a 44px minimum height, semibold labels, and a 1.35 line height. Standalone text links outside running copy (back links, "Nachkauf prüfen", "Reihenfolge anpassen", "Öffnen") use `.text-action` or `.back-link` for a 44px target. Workspace actions are bordered secondary buttons; the capture task of Fuel ("Tankung erfassen") and Meters ("Ablesen") is the module's primary button. Mobile module-setting and list-toolbar action labels use 14px. Disabled buttons use half opacity and a default cursor. Keyboard-focusable controls use the shared three-pixel accent outline with a three-pixel offset; tab strips and mobile navigation draw it inward to prevent clipping. Pressed enabled buttons use a subtle brightness change; disabled hover does not imitate an enabled action. Busy buttons use a progress cursor. In Windows forced-colors mode, control borders use `ButtonText`, current navigation and focus use `Highlight`, and panel boundaries use `CanvasText`; preserve browser color adaptation.
 
 ### Inputs / Fields
 
@@ -279,7 +279,7 @@ Panels contain forms or coherent control groups; they do not wrap each record in
 - **Don't** restore the former green palette or hard-code light text on a light surface.
 - **Don't** turn record collections or module settings into grids of floating cards.
 - **Don't** add external fonts, frontend CDN dependencies, tracking scripts, or decorative gradients.
-- **Don't** add decorative eyebrows or substitute text glyphs for the bundled outline icon system.
+- **Don't** add decorative eyebrows or substitute text glyphs for the bundled outline icon system. Page headers carry no kicker above the title, and the shell header shows no module kicker. Directional links, record-row openers, refresh, add and close controls use `chevron-right`, `arrow-left`, `refresh`, `plus` and `x` from `icons.svg`; script-built rows use `HouseholdIcon(name)` with the page's hashed sprite. Arrows inside copy that describe a value change ("5 → 3") stay text.
 - **Don't** infer a passed operational or accessibility check from the existence of these design documents.
 
 ## Settings and account navigation
@@ -302,4 +302,4 @@ Use two or three primary module destinations, a short contextual row for the act
 
 The 17 approved household and administrative PNGs are mapped to application routes in [the visual review](docs/visual-fidelity.md). Standard light and system on a light device use the ivory/navy composition.
 
-Use the transparent copper branch in the household header, the Staffel monogram in the sidebar and the vector sprig in the sidebar and account drawer. Use the market bag as decoration for shopping. Recipe imagery comes from the recipe's authorized attachment. The empty photo treatment uses the book icon. Paper gradients, fine outlines, restrained shadows and serif card headings distinguish household records from the navy administrative surfaces. Financial amounts and task completion use explicitly labeled scales.
+Use the transparent copper branch in the household header, the Staffel monogram in the sidebar and the vector sprig in the sidebar and account drawer. In the sidebar the sprig occupies only the free space between the last module link and the account box and shrinks away on short windows, so it never sits behind a label. Use the market bag as decoration for shopping. Recipe imagery comes from the recipe's authorized attachment. The empty photo treatment uses the book icon. Paper gradients, fine outlines, restrained shadows and serif card headings distinguish household records from the navy administrative surfaces. Financial amounts and task completion use explicitly labeled scales.

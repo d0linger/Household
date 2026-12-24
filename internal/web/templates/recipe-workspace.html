@@ -2,7 +2,7 @@
 <section id="recipe-workspace" data-id="{{.Record.id}}" data-generation="{{with index .States "recipes"}}{{.Generation}}{{end}}" data-writable="{{.User.CanWrite}}">
  <div class="recipe-hero{{if .Record.id}} saved{{end}}">
   <div><a class="back-link" href="/m/recipes/recipes">{{t "Zur Rezeptübersicht"}}</a>
-   <p class="editorial-kicker">{{t "Kochbuch"}}</p><h1 id="recipe-heading">{{if .Record.title}}{{.Record.title}}{{else}}{{t "Neues Rezept"}}{{end}}</h1>
+   <h1 id="recipe-heading">{{if .Record.title}}{{.Record.title}}{{else}}{{t "Neues Rezept"}}{{end}}</h1>
    <p class="recipe-deck">{{if .Record.summary}}{{.Record.summary}}{{else}}{{t "Zutaten und Zubereitung an einem Ort."}}{{end}}</p>
    {{if .Record.id}}<ul class="recipe-facts">{{if .Record.base_servings}}<li>{{qty .Record.base_servings}} {{t "Portionen"}}</li>{{end}}{{if gt (integer .Record.prep_minutes) 0}}<li>{{t "Vorbereitung"}} · {{.Record.prep_minutes}} {{t "Minuten"}}</li>{{end}}{{if gt (integer .Record.cook_minutes) 0}}<li>{{t "Kochzeit"}} · {{.Record.cook_minutes}} {{t "Minuten"}}</li>{{end}}</ul>
    <div class="actions recipe-primary-action"><a class="button primary" href="/m/recipes/cook/{{.Record.id}}">{{t "Mit diesem Rezept kochen"}}</a>{{if .User.CanWrite}}<a class="button" href="#recipe-basics-heading">{{t "Rezept bearbeiten"}}</a>{{end}}</div>{{end}}

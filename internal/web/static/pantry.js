@@ -13,7 +13,7 @@ const _householdText_pantry_js = (source, ...args) => { const i18n = globalThis.
   let query='',day='',cursor='',nextCursor='',history=[],loading=false,sequence=0;
   const initial=new URLSearchParams(location.search);form.elements.q.value=initial.get('q')||'';form.elements.at.value=initial.get('at')||'';
   async function get(url){const response=await fetch(url,{headers:{Accept:'application/json'}});const data=await response.json();if(!response.ok)throw Error(data.error||_householdText_pantry_js("Bestand konnte nicht geladen werden."));return data;}
-  function link(label,url){const a=node('a',label);a.href=url;return a;}
+  function link(label,url){const a=node('a',label);a.href=url;a.className='text-action';return a;}
   function provenanceFor(product){
     const details=node('details'),title=node('summary',_householdText_pantry_js("Herkunft von Produktinformationen")),content=node('div'),notice=node('p'),retry=node('button',_householdText_pantry_js("Herkunft erneut laden"));
     notice.setAttribute('role','status');retry.type='button';retry.hidden=true;details.append(title,content,notice,retry);

@@ -1,5 +1,15 @@
 const _householdText_app_js = (source, ...args) => { const i18n = globalThis.HouseholdI18n; if (i18n) return i18n.t(source, ...args); let index = 0; return args.length ? source.replace(/%%|%[sdv]/g, token => token === '%%' ? '%' : String(args[index++] ?? '')) : source; };
 /* Household uses only bundled assets. Private pages are never service-worker cached. */
+// Script-built rows use the same bundled outline icons as the templates. The
+// sprite address is content-hashed, so the page names it once in a meta tag.
+window.HouseholdIcon = name => {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use');
+  const sprite = document.querySelector('meta[name="household-icons"]')?.content;
+  svg.setAttribute('aria-hidden', 'true');
+  if (sprite && /^[a-z0-9-]+$/.test(name)) use.setAttribute('href', sprite + '#' + name);
+  svg.append(use);
+  return svg;
+};
 // Report script errors of signed-in pages without personal data: the error
 // class (never its message, which can quote user input), script file and
 // position only, at most five per page load.

@@ -1,7 +1,7 @@
 {{define "shopping-checkout"}}
 <script nonce="{{.Nonce}}" src="{{index .Asset "shopping-checkout.js"}}" defer></script>
 <div id="checkout" data-list="{{.Record.id}}" data-generation="{{with index .States "shopping"}}{{.Generation}}{{end}}" data-pantry-generation="{{with index .States "pantry"}}{{.Generation}}{{end}}" data-pantry-enabled="{{enabled .States "pantry"}}" data-can-write="{{.User.CanWrite}}">
-<div class="page-heading"><div><p class="eyebrow">{{t "GEPRÜFTER EINKAUF"}}</p><h1>{{.Record.name}}</h1></div><a class="button" href="/m/shopping/lists/{{.Record.id}}">{{t "Zur Liste"}}</a></div>
+<div class="page-heading"><div><h1>{{.Record.name}}</h1></div><a class="button" href="/m/shopping/lists/{{.Record.id}}">{{t "Zur Liste"}}</a></div>
 <p>{{t "Prüfe tatsächliche Mengen, Lagerziele und Preise. Erst die abschließende Bestätigung speichert den Einkauf und archiviert die Liste."}}</p>
 <p id="checkout-message" class="notice" role="status" tabindex="-1">{{t "Vergleich wird geladen …"}}</p>
 <button type="button" id="checkout-refresh">{{t "Aktuellen Vergleich laden · Entwurf behalten"}}</button>

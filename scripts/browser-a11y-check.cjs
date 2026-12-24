@@ -71,7 +71,7 @@ module.exports = async function checkAccessibilityHardening(page, report = {chec
     }, selector, {timeout: 5000});
     const settled = await inspect();
     must(Number(settled.opacity) === 1 && settled.animations.every(animation => animation.state === 'finished'), 'Dialog visual state settled before axe: ' + name);
-    const result = await new AxeBuilder({page}).include(selector).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+    const result = await new AxeBuilder({page}).include(selector).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
     const after = await inspect();
     report.accessibility.push({name, before, settled, after, violations: result.violations});
     if (result.violations.length) {
@@ -88,7 +88,7 @@ module.exports = async function checkAccessibilityHardening(page, report = {chec
   await scanDialog('Settings', '#more-dialog');
   await page.keyboard.press('Escape');
   await page.goto(base + '/m/shopping/lists');
-  await page.getByRole('button', {name: '＋ Hinzufügen', exact: true}).click();
+  await page.getByRole('button', {name: 'Hinzufügen', exact: true}).click();
   const createDialog = page.getByRole('dialog', {name: 'Listen', exact: true});
   must(await createDialog.isVisible(), 'Create dialog has its visible heading as accessible name');
   await scanDialog('Create', '#create-dialog');

@@ -56,7 +56,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         const group = row.group_name || _householdText_shopping_js("Ohne Gruppe");
         if (group !== current) {current = group; section=node('section',undefined,'shopping-group'); section.append(node('h3',group)); target.append(section);}
         const article=node('article',undefined,'record-row');article.dataset.shoppingItem=row.id;
-        const check=node('button',row.checked_at?'✓':'', 'check-button'+(row.checked_at?' checked':''));
+        const check=node('button','', 'check-button'+(row.checked_at?' checked':''));if(globalThis.HouseholdIcon)check.append(globalThis.HouseholdIcon('check'));
         check.type='button';check.dataset.shoppingCheck=row.id;check.setAttribute('aria-label',(row.checked_at?_householdText_shopping_js("Wieder öffnen: "):_householdText_shopping_js("Erledigen: "))+row.name);check.setAttribute('aria-pressed',String(Boolean(row.checked_at)));
         check.disabled=!canWrite||Boolean(page.list.archived_at)||Boolean(page.list.is_template)||row.availability==='unavailable'&&!row.checked_at;
         check.addEventListener('click',()=>void toggle(row,!row.checked_at));

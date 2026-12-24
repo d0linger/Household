@@ -5,6 +5,7 @@ const _householdText_today_js=(source,...args)=>{
 };
 (function(){
   const tr=_householdText_today_js;
+  function tileLabel(link,text){link.textContent=text;if(globalThis.HouseholdIcon)link.append(globalThis.HouseholdIcon('chevron-right'));}
   function safeURL(value){
     if(typeof value!=='string'||!value.startsWith('/')||value.startsWith('//')||/[\\\u0000-\u001f\u007f]/.test(value))return '/notifications';
     try{const url=new URL(value,'https://household.invalid');return url.origin==='https://household.invalid'?url.pathname+url.search+url.hash:'/notifications';}catch{return '/notifications';}
@@ -44,7 +45,7 @@ const _householdText_today_js=(source,...args)=>{
     status.classList.remove('sr-only');root.querySelector('.today-meal-cover')?.remove();
     $('today-meter').hidden=true;$('today-percent').textContent='';$('today-fraction').textContent='';
     $('today-completed').replaceChildren();$('today-completed').hidden=true;
-    const shop=$('today-shop-link');if(shop){shop.href='/m/shopping/lists';shop.textContent=tr('Einkaufslisten')+' →';}
+    const shop=$('today-shop-link');if(shop){shop.href='/m/shopping/lists';tileLabel(shop,tr('Einkaufslisten'));}
     for(const name of Object.keys(descriptions)){const target=$('today-'+name);target.replaceChildren(paragraph(message,'today-empty'));target.setAttribute('aria-busy','false');}}
   function renderSection(name,value){
     const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name);target.replaceChildren();target.setAttribute('aria-busy','false');
@@ -60,7 +61,7 @@ const _householdText_today_js=(source,...args)=>{
       }
       if(item.minor!==null)item.meta=HouseholdFinanceValues.money(item.minor,'EUR',2);
       if(item.meta){const meta=document.createElement('span');meta.className='today-item-meta';meta.textContent=item.meta;text.append(meta);}
-      const arrow=document.createElement('span');arrow.textContent='→';arrow.setAttribute('aria-hidden','true');a.append(text,arrow);li.append(a);list.append(li);}
+      a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);list.append(li);}
     target.append(list);if(model.more&&name!=='shopping')target.append(paragraph(tr('Weitere Einträge findest du im jeweiligen Bereich.'),'today-more'));return true;
   }
   function renderProgress(data){
@@ -77,7 +78,7 @@ const _householdText_today_js=(source,...args)=>{
       complete.replaceChildren(list);complete.hidden=false;
     }
     const shop=$('today-shop-link');
-    if(shop&&data.shopping?.state==='ready'&&data.shopping.title&&data.shopping.url){shop.href=safeURL(data.shopping.url);shop.textContent=data.shopping.title+' →';}
+    if(shop&&data.shopping?.state==='ready'&&data.shopping.title&&data.shopping.url){shop.href=safeURL(data.shopping.url);tileLabel(shop,data.shopping.title);}
     return done.state!=='error';
   }
   async function load(){

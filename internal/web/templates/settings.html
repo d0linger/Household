@@ -22,7 +22,7 @@
       <input type="hidden" name="version" value="{{$state.Version}}"><input type="hidden" name="enabled" value="{{if eq $state.State "enabled"}}false{{else}}true{{end}}">
       <button type="submit">{{if eq $state.State "enabled"}}{{t "Pausieren"}}{{else}}{{t "Aktivieren"}}{{end}}</button>
     </form>{{end}}
-    {{if eq $state.State "enabled"}}<a href="{{moduleURL .}}">{{t "Öffnen →"}}</a>{{end}}
+    {{if eq $state.State "enabled"}}<a class="text-action" href="{{moduleURL .}}">{{t "Öffnen"}}<svg aria-hidden="true"><use href="{{icon $.Asset "chevron-right"}}"/></svg></a>{{end}}
   </div>{{end}}
 </article>
 {{end}}

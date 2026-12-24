@@ -1,0 +1,82 @@
+'use strict';
+// Static guards for the Werkbank refinement of Warm Midnight (DESIGN.md). They
+// read the shipped templates, styles and scripts; the browser check measures
+// the rendered result.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const list = (folder, extension) => fs.readdirSync(path.join(root, folder)).filter(name => name.endsWith(extension)).sort().map(name => folder + '/' + name);
+const templates = list('internal/web/templates', '.html');
+const scripts = list('internal/web/static', '.js').filter(file => !file.endsWith('/i18n-catalog.js'));
+
+test('page headers carry no eyebrows or kickers', () => {
+  const found = [];
+  for (const file of templates) {
+    for (const match of read(file).matchAll(/class="[^"]*\b(eyebrow|editorial-kicker|shell-kicker)\b[^"]*"/g)) found.push(file + ': ' + match[1]);
+  }
+  assert.deepEqual(found, []);
+});
+
+test('templates use outline icons instead of text glyphs', () => {
+  const found = [];
+  for (const file of templates) {
+    const source = read(file);
+    for (const match of source.matchAll(/[\u2190\u2197\u21bb\uff0b\u2713]|\u2192|\u00d7/g)) {
+      const around = source.slice(Math.max(0, match.index - 2), match.index + 3);
+      // Copy that describes a path or a change ("Vorrat → Abfall") or a
+      // multiplication ("2 × 500 g") is text, not an icon substitute.
+      if (/\S \u2192 \S/.test(around) || /\d \u00d7 \d/.test(around)) continue;
+      found.push(file + ': ' + JSON.stringify(source.slice(Math.max(0, match.index - 40), match.index + 10)));
+    }
+  }
+  assert.deepEqual(found, []);
+});
+
+test('scripts never render a lone glyph as an icon', () => {
+  const found = [];
+  for (const file of scripts) {
+    const source = read(file);
+    for (const match of source.matchAll(/(['"`])[\u2190\u2192\u2197\u21bb\uff0b\u2713\u00d7]\1/g)) found.push(file + ': ' + match[0]);
+    // A trailing "→"/"↗" or leading "←" decorates a link label; " → " between
+    // two values stays copy.
+    for (const match of source.matchAll(/(['"`])(?:(?!\1)[^\\\n]|\\.)*[\u2192\u2197]\1|(['"`])\u2190(?:(?!\2)[^\\\n]|\\.)*\2/g)) found.push(file + ': ' + match[0].slice(-40));
+  }
+  assert.deepEqual(found, []);
+});
+
+test('the sprite provides every icon the refinement uses', () => {
+  const sprite = read('internal/web/static/icons.svg');
+  for (const name of ['chevron-right', 'arrow-left', 'refresh', 'plus', 'x', 'check', 'undo', 'external-link']) {
+    assert.match(sprite, new RegExp('<symbol id="' + name + '" viewBox="0 0 24 24">'), name);
+  }
+  assert.match(read('internal/web/templates/page.html'), /<meta name="household-icons" content="\{\{index \.Asset "icons\.svg"\}\}">/);
+});
+
+test('consumer page titles use the fixed Werkbank sizes', () => {
+  const css = read('internal/web/static/app.css');
+  assert.match(css, /--text-page:2\.5rem; --text-page-phone:2rem;/);
+  assert.match(css, /body:not\(\[data-admin=true\]\) main:not\(\.public\) h1\{font-family:var\(--font-display\);font-size:var\(--text-page\);[^}]*line-height:1\.1;/);
+  assert.match(css, /@media\(max-width:760px\)\{body:not\(\[data-admin=true\]\) main:not\(\.public\) h1\{font-size:var\(--text-page-phone\)\}\}/);
+  assert.doesNotMatch(css, /clamp\(36px,4\.8vw,75px\)|clamp\(42px,4\.5vw,78px\)/);
+  assert.match(read('internal/web/static/today.css'), /\.today-welcome h1\{font-size:var\(--text-page-phone\);line-height:1\.1\}/);
+});
+
+test('the sidebar sprig only fills the space between navigation and account box', () => {
+  const css = read('internal/web/static/app.css');
+  const rule = css.match(/\.sidebar-sprig\{[^}]*\}/)?.[0] || '';
+  assert.doesNotMatch(rule, /position:absolute/);
+  assert.match(rule, /flex:1 1 0/);
+  assert.match(rule, /min-height:0/);
+  assert.match(css, /\.sidebar>nav\{order:1\}/);
+  assert.match(css, /\.sidebar-bottom\{order:3\}/);
+});
+
+test('fuel and meters render their capture task as the primary action', () => {
+  const css = read('internal/web/static/workspace-navigation.css');
+  assert.match(css, /\.workspace-actions a:is\(\[data-pane="capture"\],\[data-energy-pane="capture"\]\) \{ background:var\(--accent\); border-color:var\(--accent\); color:var\(--on-accent\); \}/);
+  assert.match(read('internal/web/static/fuel-module.css'), /a\[aria-current=page\]:not\(\[data-pane=capture\]\)/);
+});
