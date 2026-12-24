@@ -377,8 +377,11 @@ func financeReadEntries(ctx context.Context, tx pgx.Tx, id auth.Identity, scope 
 	return Record{"rows": rows, "totals": Record{"posted_minor": posted, "draft_known_minor": draft, "unknown_draft_count": unknown, "income_known_minor": incomePosted, "income_draft_known_minor": incomeDraft, "income_unknown_draft_count": incomeUnknown, "currency": "EUR", "person_scope_label": "Buchungen mit Beteiligung"}, "detail": nil, "next_cursor": next, "warnings": []string{}}, nil
 }
 
+// financePlaceholder matches a positional SQL parameter such as $12.
+var financePlaceholder = regexp.MustCompile(`\$([0-9]+)`)
+
 func financeShiftPlaceholders(sql string, shift int) string {
-	return regexp.MustCompile(`\$([0-9]+)`).ReplaceAllStringFunc(sql, func(raw string) string {
+	return financePlaceholder.ReplaceAllStringFunc(sql, func(raw string) string {
 		n, _ := strconv.Atoi(raw[1:])
 		if n == 1 {
 			return raw
