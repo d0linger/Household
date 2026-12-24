@@ -542,14 +542,13 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 	// Escrow is private and covered by backup encryption. Its keys verified the
 	// same repeatable-read snapshot imported by pg_dump, including retained keys.
 	keyring, err := encodeSecurityBundle(cfg, ring)
+	if err == nil {
+		err = writePrivate(filepath.Join(dir, "security-keys.json"), keyring)
+	}
+	// The plaintext key material leaves memory on every path.
+	clear(keyring)
 	if err != nil {
 		return "", nil, err
-	}
-	if err = writePrivate(filepath.Join(dir, "security-keys.json"), keyring); err != nil {
-		return "", nil, err
-	}
-	for i := range keyring {
-		keyring[i] = 0
 	}
 	var summary backupSummary
 	if portable {
