@@ -2624,3 +2624,50 @@ The scheduled govulncheck on `main` failed on 15 and 21 December: the published 
 - [x] The Docker backup-operations rehearsal (archive format) passes on the Alpine 3.24 candidate with 0 failures, and its containers, volumes and test image were removed.
 - [x] An earlier run built the image and passed the rehearsal against Alpine 3.25 (restic 0.20.0). That run used fresh repositories, so it is not evidence that restic 0.20 reads repositories written by 0.18.1.
 - [ ] Not executed locally: the full integration suite, the browser suites and the restic-format rehearsal (restic is unchanged). CI runs the suites.
+
+## Domain correctness (2026-12-24)
+
+The domain share of the audit of 23 December (`fix/domain-correctness`, 32 commits on 6dda4a0), plus three fixes from an independent review of the branch. Each item names the test that failed on the previous code; items that only remove dead code or repeated reads say so.
+
+Finance:
+
+- [x] The legacy "Ausgleichsbuchung erstellen" action and the native reversal behaved differently: the legacy one left the payment movement and split behind, could reverse an entry twice (raw 23505) and reversed entries with active refunds. Both now use one guarded reversal that appends the full native reversal and refuses a second reversal and active refunds. `TestFinanceLegacyReverseNegatesPaymentSplitAndRelation`, `TestFinanceReverseRefusesActiveRefundsAndRepeats` and `TestFinanceReverseCountsRefundsAcrossCorrections` failed before. Stored legacy reversals keep their old balances; repairing them needs a data migration.
+- [x] Refunds could exceed the open amount once the expense had been corrected, and the refund sources were read before the lock. Capacity now follows corrections, and related entries are read after the lock (`TestFinanceRefundCapacityAndSourcesFollowCorrections`, all three subtests failed before).
+- [x] Review fix: a correction could still leave refunds larger than their expense. An expense with refunds could be corrected below the refunded amount, into a refund or into another currency, and a refund could be corrected beyond its expense or into an expense. A correction of a refunded expense now has to stay an expense in the refunds' currency and at least the refunded amount, and a corrected refund has to fit the open amount of the current replacement of its expense. `TestFinanceCorrectionsKeepRefundsCovered` failed before in all three subtests: the old code accepted the expense correction below the refunds and both refund corrections beyond their expense.
+- [x] A same-key retry of an accepted filter delete answered "nicht gefunden", and reports, overview and export counted historical reversals differently from the ledger. Both now share one entry-state rule (`filter_delete_replay` and `state_filters_agree_on_historical_reversals` failed before).
+- [x] The reconciliation item page refused the cursor its own read returned (HTTP 422 for page 2; `reconciliation_item_page` failed before).
+- [x] Bank decision ordering overflowed for extreme values, day counts of repeat rules stopped at the 292-year limit of a Go duration, and a repeat interval of 366 was refused (unit tests failed before with the old comparator and counts).
+- [x] The export read the payment of every entry with its own query and authority check, and a reconciliation posting inserted its items one by one. Both are now one query per page (`finance_export_batch_integration_test.go`: 24 payment reads and 12 authority checks before, 1 and 1 after; 6 item inserts before, 1 after).
+- [x] The reopen review named the original fingerprint as bytea text; it now names it as hex (failed before). A reopen reviewed before the upgrade and confirmed after it conflicts once, because the review hash covers this field.
+- [x] Artifact sources are canonicalized first, and audit and import-row references count as sensitive without a lookup (both subtests of `finance_artifact_authority_integration_test.go` failed before, one with SQLSTATE 22P02).
+- [x] Searches matched `%`, `_` and `\` as LIKE wildcards. Generic, financial and document searches now match them literally (all three subtests of `store_search_integration_test.go` failed before).
+- [x] Without a test that could fail before: a duplicate civil-date helper and repeated reads were removed, a placeholder regexp is compiled once (6594 ns/op and 29 allocations before, 2876 ns/op and 10 after), and the expense editor rechecks with the held edit policy; the existing editor and bundle tests pass.
+
+Energy and meters:
+
+- [x] A legacy reading early on the local installation day was refused, because the reading window used UTC dates instead of the register's device period, and sub-second times were cut. `TestEnergyLegacyReadingFollowsTheRegisterLocalDevicePeriod` and the module unit test "time keeps fractional seconds" failed before.
+- [x] Review fix: once a device had a reading exactly at the end of its period (local midnight after the removal day, which the trigger accepts), every later edit of the device was refused, even a rename. The device edit check now compares instants with the same bounds as the trigger. The extended legacy reading test failed before with "Geräteänderung widerspricht vorhandenen Ablesungen".
+- [x] The CSV preview accepted decreasing rows, values above a stored follower, rollover values and overlapping intervals that apply then refused; it now flags them (four subtests failed before). An unreadable interval start became a zero instant (unit test failed before). An energy bill above the Finance limit was accepted (unit test failed before).
+- [x] The legacy meter summary is retired (`TestMeterLegacySummaryRetired` failed before, the summary still derived consumption). Review fix: the report view still asked for it and the database docs still described it; the view and its labels are removed and the docs point to the Energy workspace.
+
+Fuel:
+
+- [x] Reviewed saves failed with 409 while background work ran: the plan locked its facts `FOR UPDATE NOWAIT`, which conflicts with the key-share locks of the projection worker, the notification scan and receipt capture. Facts now take `FOR NO KEY UPDATE NOWAIT` and vehicles `FOR SHARE NOWAIT`. `TestFuelModuleSavesIgnoreBackgroundLocks` pauses the real projection build and notification scan; three subtests failed before, and stale stamps still conflict.
+- [x] Fuel pages were about 25 times slower than needed, because every scope evaluated the module readiness function (pane reads 530 to 1045 ms before, 7 to 20 ms after; `TestFuelModuleRequestsDoNotReevaluateReadiness` failed before). Readiness still checks the contract at start and in the probe.
+- [x] OCR read German thousands separators as decimals ("123.456 km"; four subtests failed before), and an OCR result with too many lines failed the capture job instead of finishing it as `ocr_output_limit` after one attempt (`too_many_lines` failed before).
+- [x] Review and save of a completed maintenance task now apply the same next-target rule (unit test failed before).
+
+Recipes, planning, chores and shopping:
+
+- [x] Tandoor and Mealie imports lost step ingredients, sections, servings and cook times, and a single unusual value failed the whole import. The importers now follow the upstream shapes and report losses instead of failing. Seven `internal/recipeimport` tests failed before.
+- [x] A recipe meal saved without components kept its recipe links, a shopping merge recorded no deletion event for the merged-away item, a suggestion page over the ingredient budget answered 422 instead of ending the page, a chore preview accepted an ineligible assignee, and a legacy chore successor in a DST fold was due an hour late. Each has a test that failed before.
+- [x] Unreachable fuel-to-expense code and an unused bucket aggregation, history filter and conversion record were removed; build, vet and the unit tests pass.
+
+Validation:
+
+- [x] Every commit's tree passed gofmt, `go build ./...`, `go vet ./...` and the integration vet of `internal/store` and `internal/web`. On the exported branch head before the review fixes, `go test ./...` passed in all 33 packages with tests, `npm test` passed (536 tests) and golangci-lint 2.15.0 reported 0 issues in both tag sets.
+- [x] Against isolated PostgreSQL 18, the tests named above passed on the commit that added them or on the branch head; a few runs ended with the fixture's 20-second cleanup timeout after their assertions had passed and were rerun cleanly.
+- [x] The review fixes: the extended legacy reading test, `TestFinanceCorrectionsKeepRefundsCovered` (3/3) and the refund and reversal tests next to it pass on the final code, `TestFinanceRefundCapacityAndSourcesFollowCorrections` with 3/3. One earlier run of that test timed out in a 20-second preview while the host also ran a Docker lint; the rerun passed. The quick validation of the final tree passed: localization (8902 translations), `npm test`, the workflow checks, gofmt, the unit tests, golangci-lint 2.15.0 in both tag sets and vet and unit tests on Linux.
+- [ ] The complete `internal/store` (114 tests, each migrating the whole database) and `internal/web` integration suites were not run locally; CI runs them on the pull request.
+
+Not changed here: G074 (lock formats; a lock-order change without a functional gain), G128.11, G128.14 (changes stored conversions), G128.5 and the P3 parts of G082; G027, G112, G101 and G029 need a migration or a product decision. The global search of financial surfaces still matches LIKE wildcards and is left for a follow-up.
