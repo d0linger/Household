@@ -75,3 +75,15 @@ test('English planning mounts every controller because global controller names a
  context.HouseholdPlanningExtensions.create(root,{lock(){},refresh:async()=>{},ask:async()=>false});
  assert.deepEqual(created,['Leftovers','Budget','Calendar','Autoplan']);
 });
+test('cancelling a reservation review after a conflict moves focus to the enabled refresh, never to a disabled button',()=>{
+ const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),start=source.indexOf("$('#reservation-cancel').addEventListener('click',"),end=source.indexOf("$('#reservation-confirm').addEventListener(",start);
+ assert.ok(start>=0&&end>start,'Reservation cancel handler exists');
+ for(const [reviewAction,needsRefresh,want] of [['create',true,'#reservation-refresh'],['create',false,'#reservation-review'],['release',false,'#reservation-release']]){
+  const elements=new Map(),context={busy:false,uncertain:false,reviewing:true,reviewAction,needsRefresh,activeElement:null};
+  // Focusing a disabled button does nothing in a browser, so focus would fall back to the page.
+  context.$=selector=>{if(!elements.has(selector))elements.set(selector,{selector,hidden:false,disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;},focus(){if(!this.disabled)context.activeElement=this;}});return elements.get(selector);};
+  context.freeze=()=>{context.$('#reservation-review').disabled=context.needsRefresh;context.$('#reservation-release').disabled=context.busy||context.uncertain||context.reviewing;context.$('#reservation-refresh').disabled=context.busy||context.uncertain||context.reviewing;};
+  vm.createContext(context);vm.runInContext(source.slice(start,end),context);context.$('#reservation-cancel').events.click();
+  assert.equal(context.activeElement?.selector,want,reviewAction+' with refresh needed: '+needsRefresh);
+ }
+});
