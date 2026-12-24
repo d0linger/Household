@@ -131,7 +131,7 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 	var ledgerAppended bool
 	switch m.ID + "/" + e.ID + "/" + action {
 	case "shopping/items/merge":
-		raw, err = s.mergeShoppingItems(ctx, tx, id, record, data)
+		raw, err = s.mergeShoppingItems(ctx, tx, id, record, data, in.Generation)
 	case "shopping/lists/clone":
 		raw, err = s.copyShoppingList(ctx, tx, id, record, data, in.Generation)
 	case "shopping/lists/activity":
