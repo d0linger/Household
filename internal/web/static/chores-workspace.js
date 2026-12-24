@@ -13,7 +13,7 @@ function choresWorkspaceHref(pane,area=''){
   csrf:'',identity:null,busy:false,denied:false,pending:null,epoch:0,next:'',query:{},view:null};
  let sequence=0;
  const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
- const button=(title,action,primary=false)=>{const e=node('button',title,primary?'primary':'');e.type='button';e.addEventListener('click',()=>run(action));return e;};
+ const button=(title,action,primary=false)=>{const e=node('button',title,primary?'primary':'');e.type='button';e.addEventListener('click',()=>run(action,e));return e;};
  const link=(title,href,cls='button')=>{const e=node('a',title,cls);e.href=href;return e;};
  const status=text=>{$('status').textContent=text;};
  const labels={once:_householdText_chores_workspace_js("Einmalig"),days:_householdText_chores_workspace_js("Tagesabstand"),weekly:_householdText_chores_workspace_js("Ausgewählte Wochentage"),monthly:_householdText_chores_workspace_js("Monatsabstand"),scheduled:_householdText_chores_workspace_js("Fester Kalenderplan"),completion:_householdText_chores_workspace_js("Nach tatsächlicher Erledigung"),
@@ -47,11 +47,14 @@ function choresWorkspaceHref(pane,area=''){
    box.append(link(_householdText_chores_workspace_js("Mit aktuellem Stand neu beginnen"),location.pathname));
   }
  }
- async function run(action){if(S.busy||S.denied)return;clearError();S.busy=true;root.setAttribute('aria-busy','true');
-  try{await action();}catch(err){error(err);}finally{S.busy=false;root.setAttribute('aria-busy','false');}}
+ // The control that started an action shows the pending state of its write (F-N04).
+ async function run(action,trigger=null){if(S.busy||S.denied)return;clearError();S.busy=true;S.trigger=trigger;root.setAttribute('aria-busy','true');
+  try{await action();}catch(err){error(err);}finally{S.busy=false;globalThis.HouseholdPending?.busy(S.trigger,false);S.trigger=null;root.setAttribute('aria-busy','false');}}
  async function request(url,{body,key}={}){
   if(S.denied)throw Error(_householdText_chores_workspace_js("Berechtigung zuerst neu prüfen."));if(body!==undefined&&!navigator.onLine)throw Error(_householdText_chores_workspace_js("Offline. Eingaben bleiben erhalten; nach Wiederherstellen der Verbindung erneut prüfen."));
   const epoch=S.epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+  // A keyed request is a write: say so at once, on the module status and its control.
+  if(key&&globalThis.HouseholdPending){status(HouseholdPending.label('saving'));HouseholdPending.busy(S.trigger,true);}
   try{const headers={Accept:'application/json'};if(body!==undefined){headers['Content-Type']='application/json';headers['X-CSRF-Token']=S.csrf;}if(key)headers['Idempotency-Key']=key;
    const response=await fetch(url,{method:body===undefined?'GET':'POST',headers,credentials:'same-origin',cache:'no-store',signal:controller.signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
    if([401,403].includes(response.status)){deny();if(response.body)await response.body.cancel();const err=Error(_householdText_chores_workspace_js("Aktuelle Berechtigung fehlt. Mit aktueller Anmeldung neu öffnen."));err.status=response.status;throw err;}
@@ -68,12 +71,32 @@ function choresWorkspaceHref(pane,area=''){
  }
  async function mutate(path,payload,after){
   if(S.pending)throw Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));await current();
-  const operation={url:api+path,body:structuredClone(payload),key:crypto.randomUUID(),after};S.pending=operation;
-  try{const result=await request(operation.url,operation);S.pending=null;await after(result);status(_householdText_chores_workspace_js("Änderung übernommen."));}
-  catch(err){if(err.status!==0)S.pending=null;else err.message=_householdText_chores_workspace_js("Ergebnis unklar. Nicht als neuen Vorgang senden; denselben Vorgang unverändert erneut prüfen. ")+err.message;throw err;}
+  const operation={url:api+path,body:structuredClone(payload),key:crypto.randomUUID(),after,unclear:false};S.pending=operation;
+  let result;
+  try{result=await request(operation.url,operation);}
+  catch(err){
+   // Only a sent request has a status (0 = no answer); checks before sending end the operation.
+   const outcome=typeof err.status==='number'?globalThis.HouseholdPending?.outcome(err)||null:null;
+   // Unclear (no answer) and server errors keep the operation, to be sent again with the same key.
+   if(!outcome){S.pending=null;if(globalThis.HouseholdPending)status(HouseholdPending.label('failed'));}
+   else{operation.unclear=outcome==='unclear';err.message=(operation.unclear?_householdText_chores_workspace_js("Ergebnis unklar. Nicht als neuen Vorgang senden; denselben Vorgang unverändert erneut prüfen. "):_householdText_chores_workspace_js("Nicht gespeichert. Denselben Vorgang unverändert erneut senden. "))+err.message;status(HouseholdPending.label(outcome));$('retry').textContent=HouseholdPending.retryLabel(outcome);}
+   throw err;}
+  // Saved: a failing refresh afterwards does not make the change unsaved.
+  S.pending=null;try{await after(result);}finally{status(_householdText_chores_workspace_js("Änderung übernommen."));}
  }
- $('retry').addEventListener('click',()=>run(async()=>{const pending=S.pending;if(!pending)return;await current();const result=await request(pending.url,pending);S.pending=null;$('retry').hidden=true;await pending.after(result);status(_householdText_chores_workspace_js("Vorgang bestätigt."));}));
- function formSubmit(form,action){form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;run(action);});}
+ // The retry sends the kept operation unchanged. An operation that was ever unclear stays kept
+ // through a refused retry; one the server rolled back ends with a definite refusal.
+ $('retry').addEventListener('click',()=>run(async()=>{const pending=S.pending;if(!pending)return;await current();
+  let result;
+  try{result=await request(pending.url,pending);}
+  catch(err){
+   const sent=typeof err.status==='number',outcome=sent?globalThis.HouseholdPending?.outcome(err)||null:null;
+   if(outcome==='unclear')pending.unclear=true;
+   if(sent&&!outcome&&!pending.unclear){S.pending=null;if(globalThis.HouseholdPending)status(HouseholdPending.label('failed'));throw err;}
+   if(globalThis.HouseholdPending){const shown=pending.unclear?'unclear':'failed';status(HouseholdPending.label(shown));$('retry').textContent=HouseholdPending.retryLabel(shown);}
+   throw err;}
+  S.pending=null;$('retry').hidden=true;try{await pending.after(result);}finally{status(_householdText_chores_workspace_js("Vorgang bestätigt."));}},$('retry')));
+ function formSubmit(form,action){form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;run(action,event.submitter||form.querySelector('button:not([type=button])'));});}
  function submit(parent,title){const e=node('button',title,'primary');e.type='submit';parent.append(e);return e;}
  function base(version=0){return {generation:S.generation,version};}
  function updateView(view){S.view=view;S.generation=view.generation??S.generation;if(typeof view.can_write==='boolean')S.canWrite=view.can_write;}

@@ -77,6 +77,25 @@ window.HouseholdConfirm = (() => {
     return turn;
   };
 })();
+// Pending-state pattern (DESIGN.md): a write shows its state where it started.
+// "Wird gespeichert …" appears at once; a failed write says whether it is
+// certainly not saved (5xx: the server rolled back) or unconfirmed (no answer)
+// and is sent again unchanged, with its idempotency key, never as a new change.
+window.HouseholdPending = {
+  label: state => state === 'saving' ? _householdText_app_js('Wird gespeichert …') : state === 'unclear' ? _householdText_app_js('Nicht bestätigt. Vielleicht schon gespeichert.') : _householdText_app_js('Nicht gespeichert.'),
+  retryLabel: state => state === 'unclear' ? _householdText_app_js('Erneut senden') : _householdText_app_js('Erneut versuchen'),
+  // A request without an HTTP status (network failure, timeout) or a gateway
+  // error is unclear; another server error rolled back and is retryable;
+  // refusals and conflicts keep their own handling.
+  outcome: error => { const status = Number(error?.status) || 0; return status === 0 || status === 502 || status === 504 ? 'unclear' : status >= 500 ? 'failed' : null; },
+  // Marks the control that started a write without disabling it, so keyboard
+  // focus stays on it; callers ignore repeated presses in code.
+  busy(control, on) {
+    if (!(control instanceof HTMLElement)) return;
+    if (on) { control.setAttribute('aria-busy', 'true'); control.setAttribute('aria-disabled', 'true'); }
+    else { control.removeAttribute('aria-busy'); control.removeAttribute('aria-disabled'); }
+  },
+};
 // A focused destination in the scrolling phone bar stays fully in view when the
 // viewport changes (rotation), so its whole 44px target remains reachable (F-N19).
 addEventListener('resize', () => {

@@ -249,6 +249,130 @@ async function checkConfirmations(page, fixture) {
   must(native.length === 0, 'No native browser dialog appeared: ' + JSON.stringify(native));
 }
 
+// Item 3: one pending-state pattern (F-N04). A write shows "Wird gespeichert …"
+// on its own row at once, other items stay usable, and an unresolved write goes
+// out again with the same key: after a lost answer the server replays the
+// committed change, after a server error it saves it once.
+async function checkPendingStates(page) {
+  const suffix = Date.now();
+  await page.goto(base + '/m/shopping/lists');
+  const fixture = await page.evaluate(async suffix => {
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json());
+    const create = async (entity, data) => {
+      const response = await fetch('/api/v1/m/shopping/' + entity, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data, generation: boot.states.shopping.generation})});
+      if (!response.ok) throw Error('Unable to create synthetic shopping ' + entity + ': ' + response.status);
+      return response.json();
+    };
+    const list = await create('lists', {name: 'Werkbank Einkauf ' + suffix});
+    const items = {}, versions = {};
+    for (const name of ['Haferflocken', 'Zitronen', 'Linsen', 'Kaffee']) {
+      const item = await create('items', {list_id: list.id, name: name + ' ' + suffix, quantity: '1', unit_code: 'piece'});
+      items[name] = item.id; versions[name] = Number(item.version);
+    }
+    return {list: list.id, items, versions};
+  }, suffix);
+  const seen = {}, plans = {};
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pattern = '**/api/v1/m/shopping/items/*/actions/check';
+  await page.route(pattern, async route => {
+    const request = route.request(), id = new URL(request.url()).pathname.split('/')[6];
+    const attempt = {key: request.headers()['idempotency-key'], body: request.postData()};
+    (seen[id] ||= []).push(attempt);
+    const plan = plans[id]?.shift();
+    if (plan === 'hold') { await held; return route.continue(); }
+    if (plan === 'lose') { attempt.committed = (await route.fetch()).status(); return route.abort('failed'); }
+    if (plan === 'fail') return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})});
+    return route.continue();
+  });
+  const name = item => item + ' ' + suffix;
+  const check = item => page.locator('[data-shopping-check="' + fixture.items[item] + '"]');
+  const row = item => page.locator('[data-shopping-item="' + fixture.items[item] + '"]');
+  const checked = item => page.waitForFunction(id => document.querySelector('[data-shopping-check="' + id + '"]')?.getAttribute('aria-pressed') === 'true', fixture.items[item]);
+  await page.goto(base + '/m/shopping/lists/' + fixture.list);
+  await page.getByRole('button', {name: 'Erledigen: ' + name('Haferflocken'), exact: true}).waitFor();
+
+  plans[fixture.items.Haferflocken] = ['hold'];
+  await check('Haferflocken').focus();
+  await page.keyboard.press('Enter');
+  await row('Haferflocken').locator('.row-status', {hasText: 'Wird gespeichert …'}).waitFor();
+  const holding = await check('Haferflocken').evaluate(el => ({busy: el.getAttribute('aria-busy'), disabled: el.disabled, focused: document.activeElement === el}));
+  must(holding.busy === 'true' && !holding.disabled && holding.focused, 'A pending write says "Wird gespeichert …" on its row, marks its control busy and keeps focus there');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  must(seen[fixture.items.Haferflocken].length === 1, 'Pressing a pending control again sends nothing new');
+  await page.getByRole('button', {name: 'Erledigen: ' + name('Zitronen'), exact: true}).click();
+  await checked('Zitronen');
+  must(seen[fixture.items.Zitronen].length === 1 && await row('Haferflocken').locator('.row-status').count() === 1, 'Another item saves while the first write is still pending');
+  await shot(page, 'pending-shopping-saving');
+  await axe(page, 'shopping write pending');
+  release();
+  await checked('Haferflocken');
+  must(await page.locator('.row-status').count() === 0, 'A confirmed write clears its pending state');
+  await page.waitForFunction(() => !document.querySelector('#shopping-refresh')?.disabled);
+  must((await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.') && await page.locator('#shopping-message').getByRole('button', {name: 'Rückgängig', exact: true}).isVisible(), 'The settling reload keeps the result and its undo');
+
+  plans[fixture.items.Linsen] = ['lose'];
+  await page.getByRole('button', {name: 'Erledigen: ' + name('Linsen'), exact: true}).click();
+  await row('Linsen').locator('.row-status.error', {hasText: 'Nicht bestätigt. Vielleicht schon gespeichert.'}).waitFor();
+  const resend = page.getByRole('button', {name: 'Erneut senden: ' + name('Linsen'), exact: true});
+  must(await resend.isVisible() && (await resend.boundingBox()).height >= 43.5, 'An unanswered write offers "Erneut senden" with a 44px target');
+  await shot(page, 'pending-shopping-unclear');
+  await axe(page, 'shopping write unconfirmed');
+  await resend.focus();
+  await page.keyboard.press('Enter');
+  await checked('Linsen');
+  const linsen = seen[fixture.items.Linsen];
+  must(linsen.length === 2 && linsen[0].committed >= 200 && linsen[0].committed < 300 && linsen[0].key === linsen[1].key && linsen[0].body === linsen[1].body, 'The resend repeats the committed but unanswered write with the identical key and body');
+  must(await check('Linsen').evaluate(el => document.activeElement === el), 'Focus returns to the item after the resend');
+
+  plans[fixture.items.Kaffee] = ['fail'];
+  await page.getByRole('button', {name: 'Erledigen: ' + name('Kaffee'), exact: true}).click();
+  await row('Kaffee').locator('.row-status.error', {hasText: 'Nicht gespeichert.'}).waitFor();
+  await page.getByRole('button', {name: 'Erneut versuchen: ' + name('Kaffee'), exact: true}).click();
+  await checked('Kaffee');
+  const kaffee = seen[fixture.items.Kaffee];
+  must(kaffee.length === 2 && kaffee[0].key === kaffee[1].key && kaffee[0].body === kaffee[1].body, 'A retry after a server error sends the identical key and body');
+  await page.unroute(pattern);
+  const state = await page.evaluate(async list => (await fetch('/api/v1/shopping/lists/' + list + '/items').then(r => r.json())).records.map(r => [r.id, {version: Number(r.version), checked: Boolean(r.checked_at)}]), fixture.list);
+  const now = Object.fromEntries(state);
+  for (const item of ['Haferflocken', 'Zitronen', 'Linsen', 'Kaffee']) {
+    must(now[fixture.items[item]]?.checked && now[fixture.items[item]].version === fixture.versions[item] + 1, item + ' was checked off exactly once');
+  }
+  must(await page.locator('#shopping-conflict').isHidden(), 'No conflict was raised by a resend');
+
+  // Chores keeps a write the server rolled back and resends it with the same key.
+  await page.goto(base + '/m/chores/workspace/areas');
+  const choresReady = () => page.waitForFunction(() => document.querySelector('#chores-workspace')?.getAttribute('aria-busy') === 'false');
+  await choresReady();
+  await page.getByRole('button', {name: 'Bereich anlegen', exact: true}).click();
+  await page.locator('[name=name]').fill('Werkbank Bereich ' + suffix);
+  const attempts = [], areaPlans = ['hold-fail'];
+  let releaseArea;
+  const areaHeld = new Promise(resolve => { releaseArea = resolve; });
+  await page.route('**/api/v1/chores/areas', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts.push({key: route.request().headers()['idempotency-key'], body: route.request().postData()});
+    if (areaPlans.shift() === 'hold-fail') { await areaHeld; return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})}); }
+    return route.continue();
+  });
+  const save = page.getByRole('button', {name: 'Bereich speichern', exact: true});
+  await save.click();
+  await page.waitForFunction(() => document.querySelector('#chores-status')?.textContent === 'Wird gespeichert …');
+  must(await save.getAttribute('aria-busy') === 'true', 'A pending chores write says "Wird gespeichert …" and marks its submit button busy');
+  releaseArea();
+  await page.locator('#chores-retry:not([hidden])').waitFor();
+  must(await page.locator('#chores-status').textContent() === 'Nicht gespeichert.' && (await page.locator('#chores-retry').textContent()).trim() === 'Erneut versuchen', 'A server error in chores says "Nicht gespeichert." and offers "Erneut versuchen"');
+  must(await save.getAttribute('aria-busy') === null, 'The failed write releases its control');
+  await axe(page, 'chores write not saved');
+  await page.locator('#chores-retry').click();
+  await choresReady();
+  must(attempts.length === 2 && attempts[0].key === attempts[1].key && attempts[0].body === attempts[1].body, 'The chores retry sends the identical key and body');
+  must(await page.locator('#chores-status').textContent() === 'Vorgang bestätigt.' && await page.locator('#chores-error').isHidden(), 'The confirmed chores retry says so');
+  await page.unroute('**/api/v1/chores/areas');
+}
+
 (async () => {
   await fsp.mkdir(output, {recursive: true});
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
@@ -281,6 +405,7 @@ async function checkConfirmations(page, fixture) {
     await setLocale(page, 'de');
     await checkConfirmations(page, fixture);
     await checkDialogLinks(page);
+    await checkPendingStates(page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;

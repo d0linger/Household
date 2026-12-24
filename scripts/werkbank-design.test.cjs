@@ -141,3 +141,63 @@ test('links, buttons and summaries keep 44px minimum targets in CSS', () => {
   assert.deepEqual(small, []);
   assert.doesNotMatch(read('internal/web/static/today.css'), /\.today-list a\{min-height:39px\}/);
 });
+
+// Item 3: one pending-state pattern (F-N04).
+function pendingHelper() {
+  const source = read('internal/web/static/app.js');
+  const start = source.indexOf('window.HouseholdPending = {');
+  assert.ok(start >= 0, 'app.js defines the shared pending helper');
+  const end = source.indexOf('\n};', start);
+  class HTMLElement {
+    constructor() { this.attributes = new Map(); }
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    removeAttribute(name) { this.attributes.delete(name); }
+  }
+  const context = {window: {}, HTMLElement, _householdText_app_js: text => text};
+  require('node:vm').createContext(context);
+  require('node:vm').runInContext(source.slice(start, end + 3), context);
+  return {pending: context.window.HouseholdPending, HTMLElement};
+}
+
+test('one pending helper names every write state and classifies failures', () => {
+  const {pending, HTMLElement} = pendingHelper();
+  assert.equal(pending.label('saving'), 'Wird gespeichert …');
+  assert.equal(pending.label('unclear'), 'Nicht bestätigt. Vielleicht schon gespeichert.');
+  assert.equal(pending.label('failed'), 'Nicht gespeichert.');
+  assert.equal(pending.retryLabel('unclear'), 'Erneut senden');
+  assert.equal(pending.retryLabel('failed'), 'Erneut versuchen');
+  for (const [status, outcome] of [[0, 'unclear'], [undefined, 'unclear'], [502, 'unclear'], [504, 'unclear'], [500, 'failed'], [503, 'failed'], [400, null], [403, null], [409, null], [422, null], [429, null]]) {
+    assert.equal(pending.outcome({status}), outcome, 'HTTP status ' + status);
+  }
+  const control = new HTMLElement();
+  pending.busy(control, true);
+  assert.deepEqual([...control.attributes], [['aria-busy', 'true'], ['aria-disabled', 'true']]);
+  pending.busy(control, false);
+  assert.equal(control.attributes.size, 0);
+  assert.doesNotThrow(() => pending.busy(null, true));
+});
+
+test('shopping saves each item on its own and resends an unresolved write unchanged', () => {
+  const source = read('internal/web/static/shopping.js');
+  const toggle = source.slice(source.indexOf('async function toggle('), source.indexOf('  if(form){'));
+  assert.match(source, /const writes = new Map\(\)/, 'writes are held per item');
+  assert.doesNotMatch(toggle, /querySelectorAll\('\[data-shopping-check\]'\)/, 'a write never locks every item');
+  assert.doesNotMatch(toggle, /\bbusy=true|setAttribute\('aria-busy'/, 'a write takes no list-wide lock');
+  assert.match(toggle, /mutate\(actionURL\(row\),\{checked:write\.checked\},write\.version,write\.key\)/, 'the held key, intent and version are sent');
+  assert.match(toggle, /held&&\(retry\|\|held\.checked===checked\)\?held:/, 'a retry reuses the held write');
+  assert.match(source, /signal:abort\.signal/, 'a write without an answer times out');
+  assert.match(source, /HouseholdPending\?\.busy\(check,true\)/, 'the pending check stays focusable and is marked busy');
+});
+
+test('pending controls are visibly busy and every keyed workspace write says so', () => {
+  const css = read('internal/web/static/app.css');
+  assert.match(css, /:is\(button,\.button\)\[aria-busy=true\] \{border-style:dashed;cursor:progress\}/);
+  assert.match(css, /\.row-status \{[^}]*color:var\(--accent\)\}/);
+  assert.match(css, /\.row-status\.error \{color:var\(--danger\)\}/);
+  for (const file of ['chores-workspace.js', 'expense-editor.js']) assert.match(read('internal/web/static/' + file), /HouseholdPending\.label\('saving'\)/, file);
+  for (const file of ['fuel-module.js', 'finance-workspace.js']) {
+    const source = read('internal/web/static/' + file);
+    assert.match(source, /async function pendingStep\(label,trigger,fn\)/, file);
+    assert.match(source, /pendingStep\(globalThis\.HouseholdPending\?HouseholdPending\.label\('saving'\)/, file + ' marks its execution');
+  }
+});

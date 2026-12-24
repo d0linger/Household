@@ -176,9 +176,11 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
       $('expense-status').tabIndex=-1;$('expense-status').focus();
     }catch(error){pendingNotice(_householdText_expense_editor_js("Speichern ist bestätigt. Die aktuelle Buchung konnte noch nicht geladen werden. Deine Eingaben bleiben gesperrt, bis der aktuelle Stand geprüft ist. ")+error.message);}
   }
-  async function sendPending() {
+  async function sendPending(trigger=null) {
     if(!state.pending||state.busy)return;
     state.busy=true;availability();
+    // The write says so at once (F-N04); its control stays focusable but marked busy.
+    if(globalThis.HouseholdPending){status(HouseholdPending.label('saving'));HouseholdPending.busy(trigger,true);}
     try {
       if(state.pending.receipt){await resolveAccepted();return;}
       const csrf=await actor(true);
@@ -188,17 +190,20 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     }catch(error){
       if(!error.status||error.status>=500||state.pending?.uncertain){
         if(state.pending)state.pending.uncertain=true;
+        // The editor keeps any server error as possibly saved; the status says the same.
+        if(globalThis.HouseholdPending)status(HouseholdPending.label('unclear'));
         pendingNotice(_householdText_expense_editor_js("Der Vorgang könnte bereits gespeichert sein. Eingaben bleiben unverändert gesperrt. Prüfe denselben Vorgang erneut, sobald Verbindung und Anmeldung funktionieren; schließe diesen Tab bis dahin nicht. ")+error.message);
       }else{
         state.pending=null;state.review=null;$('expense-post-review').hidden=true;$('expense-pending').hidden=true;
+        if(globalThis.HouseholdPending)status(HouseholdPending.label('failed'));
         showError(error.message,error.fields);if(error.status===409)await showConflict();
       }
-    }finally{state.busy=false;availability();}
+    }finally{state.busy=false;globalThis.HouseholdPending?.busy(trigger,false);availability();}
   }
-  function begin(body) {state.pending={key:crypto.randomUUID(),body:JSON.stringify(body),receipt:null,uncertain:false};clearError();void sendPending();}
+  function begin(body,trigger) {state.pending={key:crypto.randomUUID(),body:JSON.stringify(body),receipt:null,uncertain:false};clearError();void sendPending(trigger);}
   form.addEventListener('submit',event=>{
     event.preventDefault();if(!canEdit()||!form.reportValidity())return;
-    try {begin(input('save'));}catch(error){showError(error.message);}
+    try {begin(input('save'),event.submitter||$('expense-save'));}catch(error){showError(error.message);}
   });
   for(const control of Object.values(controls))control.addEventListener('input',dirty);
   $('expense-add-line').addEventListener('click',()=>chooseCategory(null,$('expense-add-line')));
@@ -222,8 +227,8 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     }catch(error){showError(error.message);}
   });
   $('expense-post-cancel').addEventListener('click',()=>{if(state.busy||state.pending)return;state.review=null;$('expense-post-review').hidden=true;availability();$('expense-review').focus();});
-  $('expense-post-confirm').addEventListener('click',()=>{if(state.review&&!state.pending&&!state.busy)begin(state.review);});
-  $('expense-retry').addEventListener('click',()=>void sendPending());
+  $('expense-post-confirm').addEventListener('click',()=>{if(state.review&&!state.pending&&!state.busy)begin(state.review,$('expense-post-confirm'));});
+  $('expense-retry').addEventListener('click',()=>void sendPending($('expense-retry')));
   $('expense-reload-current').addEventListener('click',()=>{
     if(!state.fresh||state.pending||state.busy)return;const fresh=state.fresh;applyBundle(fresh);clearError();status(_householdText_expense_editor_js("Aktuellen Stand übernommen. Eigene ungespeicherte Eingaben wurden ausdrücklich verworfen."));
   });

@@ -281,9 +281,13 @@ const _householdText_finance_workspace_js = (source, ...args) => { const i18n = 
   return {...impact,reason:typeof impact.reason==='string'?_householdText_finance_workspace_js(impact.reason):impact.reason,
    matches:Array.isArray(impact.matches)?impact.matches.map(match):impact.matches,winner:match(impact.winner)};
  }
+ // A slow check or save says so at once (F-N04). Finance keeps unresolved operations with
+ // their key itself; this only surfaces the wait on the status line and the apply control.
+ async function pendingStep(label,trigger,fn){const line=$('status'),before=line.textContent;line.textContent=label;globalThis.HouseholdPending?.busy(trigger,true);
+  try{return await fn();}finally{globalThis.HouseholdPending?.busy(trigger,false);if(line.textContent===label)line.textContent=before;}}
  async function preview(value){
   if(S.pending?.unknown)fail(_householdText_finance_workspace_js("Ungeklärten Vorgang zuerst lösen."));await current();
-  const key=S.pending?.key||crypto.randomUUID(),epoch=S.epoch,result=await request(api+'/preview',{method:'POST',body:value,key,privateObject:true});if(epoch!==S.epoch||S.denied)return;
+  const key=S.pending?.key||crypto.randomUUID(),epoch=S.epoch,result=await pendingStep(_householdText_finance_workspace_js("Wird geprüft …"),null,()=>request(api+'/preview',{method:'POST',body:value,key,privateObject:true}));if(epoch!==S.epoch||S.denied)return;
   if(!result.command||result.command.id!==value.id||result.command.resource!==value.resource||typeof result.review_token!=='string'||!Number.isSafeInteger(result.expires_at))fail(_householdText_finance_workspace_js("Prüfbestätigung gehört nicht zu dieser Eingabe."));
   S.pending={key,command:result.command,impact:result.impact,review_token:result.review_token,expires_at:result.expires_at,read_only:result.read_only===true,unknown:false};$('review-heading').textContent=result.read_only?_householdText_finance_workspace_js("Regeltreffer · reine Erklärung"):_householdText_finance_workspace_js("Auswirkungen prüfen und bestätigen");$('review-command').replaceChildren();facts(result.command.payload,$('review-command'));$('review-impact').replaceChildren();facts(rulePreviewImpact(result.impact),$('review-impact'));
   if(result.command.initial_access){$('review-command').append(node('h3',_householdText_finance_workspace_js("Sichtbarkeit bereits bei der ersten Speicherung")));facts(result.command.initial_access,$('review-command'));}
@@ -299,7 +303,7 @@ const _householdText_finance_workspace_js = (source, ...args) => { const i18n = 
   const wasUnknown=pending.unknown;
   if(Date.now()>=pending.expires_at*1000&&!wasUnknown){S.pending=null;$('review').hidden=true;fail(_householdText_finance_workspace_js("Die Prüfung ist abgelaufen. Eingaben erneut prüfen; es wurde keine neue Übernahme gesendet."));}
   await current();const epoch=S.epoch,body=JSON.stringify({...pending.command,review_token:pending.review_token});
-  try{const receipt=await request(api+'/apply',{method:'POST',body,key:pending.key,privateObject:true});if(epoch!==S.epoch||S.denied){uncertain(_householdText_finance_workspace_js("Zugriff hat sich während der Übernahme geändert. Nur den aktuellen berechtigten Vorgangsstatus prüfen."));return;}showAccepted(receipt);}catch(error){
+  try{const receipt=await pendingStep(globalThis.HouseholdPending?HouseholdPending.label('saving'):'',$('apply'),()=>request(api+'/apply',{method:'POST',body,key:pending.key,privateObject:true}));if(epoch!==S.epoch||S.denied){uncertain(_householdText_finance_workspace_js("Zugriff hat sich während der Übernahme geändert. Nur den aktuellen berechtigten Vorgangsstatus prüfen."));return;}showAccepted(receipt);}catch(error){
    if(S.denied||error.status===0||error.status>=500||wasUnknown||[401,403].includes(error.status)){uncertain(_householdText_finance_workspace_js("Dieser Vorgang könnte bereits angenommen sein. Den gleichen Schlüssel beibehalten und seinen aktuellen Status prüfen."));}
    else{S.pending=null;$('review').hidden=true;if(error.status===409){$('conflict-values').replaceChildren();$('conflict').hidden=false;$('conflict').focus();}}
    throw error;

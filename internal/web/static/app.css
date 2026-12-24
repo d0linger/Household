@@ -247,6 +247,14 @@ summary:focus-visible {border-radius:4px}
 button:disabled:hover {background:var(--surface);border-color:var(--line)}
 button.primary:disabled:hover {background:var(--accent);border-color:var(--accent)}
 button[aria-busy=true] {cursor:progress}
+/* Pending-state pattern: a write in progress keeps its control focusable but dashed; the row or
+   module status says "Wird gespeichert …", then "Nicht gespeichert." with a retry. */
+:is(button,.button)[aria-busy=true] {border-style:dashed;cursor:progress}
+:is(button,.button)[aria-busy=true]:active {filter:none}
+.record-row.is-pending .check-button {border-style:dashed;border-color:var(--muted)}
+.row-status {margin:2px 0 0;font-size:14px;font-weight:600;line-height:1.4;color:var(--accent)}
+.row-status.error {color:var(--danger)}
+.record-row .row-retry {flex:none;min-height:44px}
 button:enabled:active,.button:active {filter:brightness(.94)}
 dialog {overflow:auto;overscroll-behavior:contain;scroll-padding-block:20px}
 .dialog-heading {align-items:center}

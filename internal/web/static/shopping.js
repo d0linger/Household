@@ -11,6 +11,12 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   const more = $('#shopping-more'), refresh = $('#shopping-refresh');
   const previous = document.createElement('button'); previous.type = 'button'; previous.textContent = _householdText_shopping_js("Vorherige Artikel"); previous.hidden = true; more.before(previous);
   let records = [], page = null, cursor = '', nextCursor = '', history = [], busy = false, loading = false;
+  // One write per item (F-N04): item id -> {key, checked, version, name, state}. A write stays here
+  // until the server confirmed it or refused it; an unresolved one is resent with the same key.
+  const writes = new Map();
+  const saving = () => [...writes.values()].some(write => write.state === 'saving');
+  // A list load in flight is dropped before a write starts or lands, so it cannot repaint older state.
+  const stopLoad = () => {controller?.abort();++revision;loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;};
   if(window.matchMedia('(max-width:760px)').matches)$('#shopping-filter-panel').open=false;
   let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', undo, completedOpen = true, resetRequested = false;
   const node = (tag, text, className) => {const el = document.createElement(tag); if(text !== undefined) el.textContent = text; if(className) el.className = className; return el;};
@@ -25,22 +31,30 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     const active=document.activeElement;
     if(active?.dataset.shoppingCheck)return {id:active.dataset.shoppingCheck,kind:'check'};
     if(active?.dataset.shoppingLink)return {id:active.dataset.shoppingLink,kind:'link'};
+    if(active?.dataset.shoppingRetry)return {id:active.dataset.shoppingRetry,kind:'retry'};
     if(active?.hasAttribute('data-shopping-summary'))return {kind:'summary'};
     return null;
   }
   function restorePosition(position) {
     if(!position)return;
-    const selector=position.kind==='link'?'[data-shopping-link]':'[data-shopping-check]';
-    const element=position.kind==='summary'?container.querySelector('[data-shopping-summary]'):[...container.querySelectorAll(selector)].find(el=>(el.dataset.shoppingLink||el.dataset.shoppingCheck)===position.id);
+    const selector=position.kind==='link'?'[data-shopping-link]':position.kind==='retry'?'[data-shopping-retry]':'[data-shopping-check]';
+    const element=position.kind==='summary'?container.querySelector('[data-shopping-summary]'):[...container.querySelectorAll(selector)].find(el=>(el.dataset.shoppingLink||el.dataset.shoppingRetry||el.dataset.shoppingCheck)===position.id)
+      // A settled retry gives focus back to the item's own check button.
+      ||(position.kind==='retry'?container.querySelector('[data-shopping-check="'+CSS.escape(position.id)+'"]'):null);
     if(element&&!element.closest('details:not([open])')&&!element.disabled){element.focus();return;}
     const successor=[...container.querySelectorAll('[data-shopping-check]')].find(el=>!el.disabled&&!el.closest('details:not([open])'));
     (successor||container.querySelector('[data-shopping-summary]')||refresh).focus();
   }
   async function mutate(url, data, version, key) {
-    const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':key},body:JSON.stringify({data,version,generation})});
-    const result = await response.json().catch(() => ({error:_householdText_shopping_js("Serverantwort konnte nicht gelesen werden.")}));
-    if(!response.ok){const error = new Error(result.error || _householdText_shopping_js("Änderung konnte nicht gespeichert werden."));error.status=response.status;throw error;}
-    return result;
+    // A write without an answer within 20 s is unclear (status 0), like a lost connection.
+    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 20000);
+    try {
+      const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':key},body:JSON.stringify({data,version,generation}),signal:abort.signal});
+      const result = await response.json().catch(() => null);
+      if(!response.ok){const error = new Error(result?.error || _householdText_shopping_js("Änderung konnte nicht gespeichert werden."));error.status=response.status;throw error;}
+      if(!result||typeof result!=='object'){const error = new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));error.status=0;throw error;}
+      return result;
+    } finally {clearTimeout(timer);}
   }
   function render() {
     if (!page) return;
@@ -60,6 +74,8 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         check.type='button';check.dataset.shoppingCheck=row.id;check.setAttribute('aria-label',(row.checked_at?_householdText_shopping_js("Wieder öffnen: "):_householdText_shopping_js("Erledigen: "))+row.name);check.setAttribute('aria-pressed',String(Boolean(row.checked_at)));
         check.disabled=!canWrite||Boolean(page.list.archived_at)||Boolean(page.list.is_template)||row.availability==='unavailable'&&!row.checked_at;
         check.addEventListener('click',()=>void toggle(row,!row.checked_at));
+        const write=writes.get(row.id);
+        if(write?.state==='saving'){article.classList.add('is-pending');globalThis.HouseholdPending?.busy(check,true);}
         const text=node('div',undefined,'record-main'+(row.checked_at?' completed':''));
         const link=node('a',row.name);link.href='/m/shopping/items/'+row.id;link.dataset.shoppingLink=row.id;text.append(link);
         if(row.quantity)text.append(node('small',quantity(row.quantity)+' '+unit(row.unit_code)));
@@ -70,7 +86,12 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         if(row.assignee_name)text.append(node('small',_householdText_shopping_js("Zuständig: ")+row.assignee_name+(row.assignee_inactive?_householdText_shopping_js(" (nicht mehr aktiv)"):'')));
         article.append(check);
         if(row.image_id){const picture=node('img');picture.src='/attachments/'+encodeURIComponent(row.image_id)+'/preview';picture.alt=_householdText_shopping_js("Produktbild: ")+(row.replacement?.name||row.product?.name||row.name);picture.width=48;picture.height=48;picture.loading='lazy';picture.addEventListener('error',()=>picture.remove(),{once:true});article.append(picture);}
-        article.append(text);section.append(article);
+        article.append(text);
+        if(write&&globalThis.HouseholdPending){
+          text.append(node('p',HouseholdPending.label(write.state),'row-status'+(write.state==='saving'?'':' error')));
+          if(write.state!=='saving'){const retry=node('button',HouseholdPending.retryLabel(write.state),'row-retry');retry.type='button';if(globalThis.HouseholdIcon)retry.prepend(globalThis.HouseholdIcon('refresh'));retry.dataset.shoppingRetry=row.id;retry.setAttribute('aria-label',HouseholdPending.retryLabel(write.state)+': '+row.name);retry.addEventListener('click',()=>void toggle(row,write.checked,{retry:true}));article.append(retry);}
+        }
+        section.append(article);
       }
     }
     groups(open,container);
@@ -120,7 +141,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         const cancel=node('button',_householdText_shopping_js("Auswahl ändern"));cancel.type='button';cancel.addEventListener('click',()=>{++selectionRevision;comparison.hidden=true;keep.focus();});comparison.append(cancel);
         if(result.compatible){const confirm=node('button',_householdText_shopping_js("Geprüft zusammenführen"),'primary');confirm.type='button';comparison.append(confirm);const key=crypto.randomUUID();
           confirm.addEventListener('click',async()=>{
-            if(busy)return;busy=true;confirm.disabled=true;review.disabled=true;keep.disabled=true;remove.disabled=true;cancel.disabled=true;
+            if(busy)return;if(saving()){status.textContent=_householdText_shopping_js("Zuerst laufende Änderungen abwarten.");return;}busy=true;confirm.disabled=true;review.disabled=true;keep.disabled=true;remove.disabled=true;cancel.disabled=true;
             controller?.abort();++revision;loading=false;
             try{await mutate('/api/v1/m/shopping/items/'+a.id+'/actions/merge',{other_id:b.id,other_version:b.version},a.version,key);comparison.hidden=true;busy=false;await load(true);status.textContent=_householdText_shopping_js("Artikel zusammengeführt.");}
             catch(error){status.textContent=error.message+_householdText_shopping_js(" Ergebnis prüfen: Liste aktualisieren und Positionen erneut vergleichen.");comparison.hidden=true;}
@@ -131,8 +152,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       }catch(error){status.textContent=error.message;}finally{review.disabled=false;}
     });
   }
-  function schedule() {clearTimeout(poll);poll=setTimeout(async()=>{if(!document.hidden&&navigator.onLine&&!busy&&!loading)await load(false,true);schedule();},delay);}
-  async function load(reset=false,quiet=false) {
+  function schedule() {clearTimeout(poll);poll=setTimeout(async()=>{if(!document.hidden&&navigator.onLine&&!busy&&!loading&&!saving())await load(false,true);schedule();},delay);}
+  // settle: the quiet reload after an own write; it repaints without announcing over its result.
+  async function load(reset=false,quiet=false,settle=false) {
     if(reset){cursor='';history=[];resetRequested=true;}
     if(busy)return;
     resetRequested=false;
@@ -146,9 +168,11 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(result.generation!==generation)throw new Error(_householdText_shopping_js("Der Modulstand hat sich geändert. Seite neu öffnen."));
       if(current!==revision)return;
       page=result;records=result.records;nextCursor=result.next_cursor;
+      // An unresolved write whose intended state is now current (newer version) needs no resend.
+      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked)writes.delete(id);}
       // Cursor signatures contain an expiry; compare business data only.
       const stable=JSON.stringify([records,result.total,result.completed,result.list,result.context]);
-      if(stable!==previousSignature){previousSignature=stable;render();if(quiet)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
+      if(stable!==previousSignature){previousSignature=stable;render();if(quiet&&!settle)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
       else {more.hidden=!nextCursor;previous.hidden=!history.length;}
       if(!quiet)announce(_householdText_shopping_js("Liste ist aktuell."));
       delay=15000;
@@ -170,22 +194,39 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     }catch(error){conflict.append(node('p',error.message),keep);}
     conflict.focus();
   }
-  async function toggle(row,checked) {
-    if(busy)return;
-    const startedFocus=document.activeElement;
-    const intendedFocus=focusPosition()||((conflict.contains(startedFocus)||message.contains(startedFocus))?{id:row.id,kind:'check'}:null);
-    busy=true;controller?.abort();++revision;loading=false;board.setAttribute('aria-busy','true');
-    container.querySelectorAll('[data-shopping-check]').forEach(button=>button.setAttribute('aria-disabled','true'));
+  // Each item saves on its own (F-N04): other items stay usable while one write is pending.
+  async function toggle(row,checked,{retry=false}={}) {
+    const held=writes.get(row.id);
+    if(held?.state==='saving'||busy)return;
+    if(!navigator.onLine){announce(_householdText_shopping_js("Offline nicht möglich. Abhaken braucht eine Verbindung."));return;}
+    // An unresolved write goes out again unchanged, with the same key, never as a second change.
+    const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name};
+    write.state='saving';writes.set(row.id,write);
+    const startedFocus=document.activeElement,fromPanel=conflict.contains(startedFocus)||message.contains(startedFocus);
+    stopLoad();
+    render();
     try{
-      const result=await mutate(actionURL(row),{checked},row.version,crypto.randomUUID());
-      undo={row:result,checked:!checked,expires:Date.now()+10000};
-      const retainFocus=document.activeElement===startedFocus;
-      conflict.hidden=true;busy=false;await load();if(retainFocus)restorePosition(intendedFocus);
-      announce(checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
+      const result=await mutate(actionURL(row),{checked:write.checked},write.version,write.key);
+      writes.delete(row.id);stopLoad();
+      const index=records.findIndex(item=>item.id===row.id),before=index>=0?records[index]:row;
+      const updated={...before,checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version};
+      if(index>=0)records[index]=updated;
+      if(page&&Boolean(before.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
+      undo={row:updated,checked:!write.checked,expires:Date.now()+10000};
+      conflict.hidden=true;render();
+      // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
+      if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
+      announce(write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
       const reverse=node('button',_householdText_shopping_js("Rückgängig"));reverse.type='button';const saved=undo;
       reverse.addEventListener('click',()=>{if(undo===saved&&Date.now()<saved.expires){undo=null;void toggle(saved.row,saved.checked);}});message.append(reverse);setTimeout(()=>reverse.remove(),10000);
-    }catch(error){busy=false;if(error.status===409)await showConflict(row,checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));render();}
-    finally{busy=false;board.removeAttribute('aria-busy');container.querySelectorAll('[data-shopping-check]').forEach(button=>button.removeAttribute('aria-disabled'));refresh.disabled=false;more.disabled=false;previous.disabled=false;if(resetRequested)void load();schedule();}
+      // One quiet reconciliation once the last write has settled (progress, estimate, order).
+      if(!saving())void load(false,true,true);
+    }catch(error){
+      const outcome=globalThis.HouseholdPending?.outcome(error);
+      if(outcome){write.state=outcome;render();announce(write.name+': '+HouseholdPending.label(outcome));}
+      else{writes.delete(row.id);render();if(error.status===409)await showConflict(row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
+    }
+    finally{if(resetRequested&&!saving())void load();schedule();}
   }
   if(form){
     const input=form.elements.name,preview=$('#shopping-parse');let suggestion=null,pending=null;
@@ -226,12 +267,12 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     });
   }
   mode.addEventListener('change',()=>{completedOpen=!mode.checked;if(mode.checked){if($('#shopping-entry'))$('#shopping-entry').open=false;$('#shopping-filter-panel').open=false;}render();});
-  async function activity(active){if(busy||!page)return;busy=true;controller?.abort();++revision;loading=false;try{await mutate('/api/v1/m/shopping/lists/'+listID+'/actions/activity',{active},page.list.version,crypto.randomUUID());busy=false;await load();$('#shopping-claim').focus();}catch(error){announce(error.message+_householdText_shopping_js(" Liste aktualisieren und den Status erneut prüfen."));}finally{busy=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;if(resetRequested)void load();schedule();}}
+  async function activity(active){if(busy||!page)return;if(saving()){announce(_householdText_shopping_js("Zuerst laufende Änderungen abwarten."));return;}busy=true;controller?.abort();++revision;loading=false;try{await mutate('/api/v1/m/shopping/lists/'+listID+'/actions/activity',{active},page.list.version,crypto.randomUUID());busy=false;await load();$('#shopping-claim').focus();}catch(error){announce(error.message+_householdText_shopping_js(" Liste aktualisieren und den Status erneut prüfen."));}finally{busy=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;if(resetRequested)void load();schedule();}}
   $('#shopping-claim')?.addEventListener('click',()=>void activity(true));$('#shopping-release')?.addEventListener('click',()=>void activity(false));
   filter.addEventListener('input',()=>{clearTimeout(queryTimer);queryTimer=setTimeout(()=>void load(true),300);});
   refresh.addEventListener('click',()=>void load(true));
-  more.addEventListener('click',()=>{if(!nextCursor||loading||busy)return;history.push(cursor);cursor=nextCursor;void load();});
-  previous.addEventListener('click',()=>{if(loading||busy)return;cursor=history.pop()||'';void load();});
+  more.addEventListener('click',()=>{if(!nextCursor||loading||busy||saving())return;history.push(cursor);cursor=nextCursor;void load();});
+  previous.addEventListener('click',()=>{if(loading||busy||saving())return;cursor=history.pop()||'';void load();});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){void load(false,true);schedule();}});
   addEventListener('online',()=>{void load(false,true);schedule();});
   addEventListener('pagehide',()=>{clearTimeout(poll);controller?.abort();});
