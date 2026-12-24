@@ -11,10 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"household/internal/audit"
 	"household/internal/config"
@@ -383,19 +383,36 @@ func networkPrefix(ip string) string {
 	return prefix.String()
 }
 
+// sessionNetwork is the client network stored with a session: the IPv4 /24 or
+// IPv6 /56 that also scopes the sign-in limits, or "" for an unparsable address.
+func sessionNetwork(ip string) string {
+	if _, err := netip.ParseAddr(ip); err != nil {
+		return ""
+	}
+	return networkPrefix(ip)
+}
+
+// sessionUserAgent makes a user agent storable as text: invalid UTF-8 and NUL
+// bytes are dropped and the rest is cut to 512 bytes on a character boundary.
+func sessionUserAgent(ua string) string {
+	ua = strings.ReplaceAll(strings.ToValidUTF8(ua, ""), "\x00", "")
+	if len(ua) <= 512 {
+		return ua
+	}
+	cut := 512
+	for !utf8.RuneStart(ua[cut]) {
+		cut--
+	}
+	return ua[:cut]
+}
+
 // createSession starts a session; secondFactor records whether the sign-in
 // verified a second factor or a passkey.
 func (s *Service) createSession(ctx context.Context, tx pgx.Tx, uid, ip, ua string, secondFactor bool) (string, error) {
-	if len(ua) > 512 {
-		ua = ua[:512]
-	}
+	ua = sessionUserAgent(ua)
 	raw := RandomToken()
 	var id string
-	_, network, _ := net.ParseCIDR(ip + "/24")
-	prefix := ""
-	if network != nil {
-		prefix = network.String()
-	}
+	prefix := sessionNetwork(ip)
 	err := tx.QueryRow(ctx, `INSERT INTO core.sessions(user_id,token_hash,auth_version,idle_expires_at,absolute_expires_at,user_agent,ip_prefix,second_factor)
 	 SELECT id,$2,auth_version,now()+make_interval(secs=>$3),now()+make_interval(secs=>$4),$5,nullif($6,'')::inet,$7 FROM core.users WHERE id=$1 AND disabled_at IS NULL RETURNING id`, uid, HashToken(raw), s.cfg.SessionIdle.Seconds(), s.cfg.SessionAbsolute.Seconds(), ua, prefix, secondFactor).Scan(&id)
 	if err != nil {
