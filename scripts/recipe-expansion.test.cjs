@@ -34,14 +34,16 @@ test('Discover submits only bounded title, all selected references, duration and
 });
 
 test('Discover treats a single stored zero duration as unknown and ignores superseded searches',async()=>{
- const nodes=new Map();const element=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',hidden:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});return nodes.get(id);};
+ const nodes=new Map();const element=id=>{if(!nodes.has(id)){const node={textContent:'',hidden:false,children:[],classes:new Set(),replaceChildren(){this.children=[];},append(child){this.children.push(child);}};node.classList={add:name=>node.classes.add(name),remove:name=>node.classes.delete(name),contains:name=>node.classes.has(name)};nodes.set(id,node);}return nodes.get(id);};
  const item=(tag,value)=>({tag,textContent:value??'',children:[],append(child){this.children.push(child);}});
  const sandbox={$:element,item,text:value=>value==null?'':String(value),serial:0,context:null,active:null,page:0,next:'',clearError(){},cancelPendingSave(){},parameters:()=>'',validContext:()=>true,same:()=>true,renderChips(){},json:null};
  const functions=actualFunctions('recipe-find.js',' function renderResults(', '\n function renderViews(',sandbox,['renderResults','search']);
  functions.renderResults({items:[{id:uuid(1),title:'Zeit offen',prep_minutes:0,cook_minutes:15}],next:''});
  const duration=element('rf-results').children[0].children.find(child=>child.textContent==='Dauer nicht eindeutig erfasst');assert.ok(duration,'A single zero duration stays visibly unknown');
+ assert.ok(element('rf-status').textContent==='Seite 1 geladen.'&&element('rf-status').classList.contains('sr-only'),'The page load confirmation is for screen readers only');
  const pending=[];sandbox.json=()=>new Promise(resolve=>pending.push(resolve));const criteria={q:'Suppe'};
  const old=functions.search(criteria),newer=functions.search(criteria);assert.equal(pending.length,2);
+ assert.ok(!element('rf-status').classList.contains('sr-only'),'A running search is shown again');
  pending[1]({context:{},items:[],next:''});assert.equal(await newer,true);
  pending[0]({context:{},items:[],next:''});assert.equal(await old,false,'Superseded result cannot authorize saving a view');
 });

@@ -3,7 +3,7 @@ const _householdText_pantry_leftovers_js = (source, ...args) => { const i18n = g
  'use strict';const D=typeof module==='object'&&module.exports?require('./pantry-device.js'):root.HouseholdPantryDevice;
  function total(lines,cap=''){if(!lines.length||lines.length>20)throw Error(_householdText_pantry_leftovers_js("Ein bis 20 Behälter ausdrücklich angeben."));let sum=0n;const seen=new Set();for(const line of lines){if(seen.has(line.id))throw Error(_householdText_pantry_leftovers_js("Behälterkennung ist doppelt."));seen.add(line.id);sum+=BigInt(D.decimal(line.quantity).replace('.',''));}if(sum>=10n**18n)throw Error(_householdText_pantry_leftovers_js("Gemeinsame Restmenge überschreitet den unterstützten Bereich."));if(cap&&sum>BigInt(D.decimal(cap).replace('.','')))throw Error(_householdText_pantry_leftovers_js("Restmenge übersteigt die bekannte tatsächlich zubereitete Portionsmenge."));return (sum/1000000n)+'.'+(sum%1000000n).toString().padStart(6,'0');}
  if(typeof module==='object'&&module.exports){module.exports={total};return;}if(!root.document)return;const panel=document.querySelector('#pantry-leftovers');if(!panel)return;const U=root.HouseholdPantryUI,{node,link}=U,$=s=>panel.querySelector(s),base='/api/v1/pantry/leftovers';let busy=false,context=null,sourceView=null,product=null,containers=[],historyCursor='',historyItems=new Map(),sourceID='';
- const status=text=>$('#pl-status').textContent=text,error=text=>{const n=$('#pl-error');n.textContent=text;n.hidden=false;n.focus();};
+ const status=(text,quiet=false)=>{$('#pl-status').textContent=text;$('#pl-status').classList.toggle('sr-only',quiet);},error=text=>{const n=$('#pl-error');n.textContent=text;n.hidden=false;n.focus();};
  const client=U.client(panel,{status,onLock:()=>{
   $('#pl-form').reset();
   for(const id of ['containers','review-content','receipt-content','detail-content'])$('#pl-'+id).replaceChildren();
@@ -69,7 +69,7 @@ const _householdText_pantry_leftovers_js = (source, ...args) => { const i18n = g
    else if(prepared.source_kind!=='manual')box.append(node('p',_householdText_pantry_leftovers_js("Optionaler Rezept- oder Kochbezug ist aktuell nicht verfügbar. Eigene Zubereitungsangaben bleiben erhalten.")));
    box.append(link(_householdText_pantry_leftovers_js("Vollständige Charge und Journal öffnen"),'/m/pantry/lots/'+id));
    if(context.can_write)box.append(document.createTextNode(' · '),link(_householdText_pantry_leftovers_js("Verbrauch und weitere Bestandsaktionen prüfen"),'/m/pantry/consume/'+id));
-   status(_householdText_pantry_leftovers_js("Eigene Zubereitungsdaten und aktuellen Journalbestand geladen."));
+   status(_householdText_pantry_leftovers_js("Eigene Zubereitungsdaten und aktuellen Journalbestand geladen."),true);
   }catch(error){
    if(error.status!==404)throw error;
    box.append(node('p',_householdText_pantry_leftovers_js("Für diese Charge sind keine aktuell verfügbaren Zubereitungsangaben gespeichert.")),link(_householdText_pantry_leftovers_js("Normale Chargendetails öffnen"),'/m/pantry/lots/'+id));

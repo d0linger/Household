@@ -652,7 +652,7 @@ addEventListener('resize', () => {
     async function loadReport(){
       if(loading)return;
       const restoreFocus=content.contains(document.activeElement);
-      loading=true;report.setAttribute('aria-busy','true');status.textContent=(_householdText_app_js('Auswertung wird geladen …'));
+      loading=true;report.setAttribute('aria-busy','true');status.textContent=(_householdText_app_js('Auswertung wird geladen …'));status.classList.remove('sr-only');
       observer?.disconnect();regions=[];content.replaceChildren();
       const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
       try{
@@ -673,11 +673,11 @@ addEventListener('resize', () => {
           for(const row of rows){const tr=document.createElement('tr');for(const key of section.columns){const td=document.createElement('td');let value=row[key];if(value!==null&&value!==undefined){if(key.endsWith('_minor'))value=window.HouseholdReportValues.euroMinor(value);else if(['from','to','from_date','to_date','date'].includes(key))value=localDate(value,meterReport&&['from','to'].includes(key));else if(typeof value==='boolean')value=value?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));else if(['stock','minimum','distance','quantity','per_100km','consumption','odometer'].includes(key))value=String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',(globalThis.HouseholdI18n?.language()==='en'?'.':','));else value=choiceText(value);}td.textContent=value??'–';tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);content.append(title,hint,wrap);regions.push({wrap,hint});
         }
 
-        status.textContent=regions.length?(_householdText_app_js('Auswertung geladen.')):(_householdText_app_js('Noch keine auswertbaren Daten.'));
+        status.textContent=regions.length?(_householdText_app_js('Auswertung geladen.')):(_householdText_app_js('Noch keine auswertbaren Daten.'));status.classList.toggle('sr-only',regions.length>0);
         watchReports();
         if(restoreFocus){report.tabIndex=-1;report.focus({preventScroll:true});}
       }catch(error){
-        status.textContent=(_householdText_app_js('Auswertung nicht verfügbar.'));
+        status.textContent=(_householdText_app_js('Auswertung nicht verfügbar.'));status.classList.remove('sr-only');
         content.replaceChildren();regions=[];
         const message=document.createElement('p'),retry=document.createElement('button');
         message.className='error-text';message.setAttribute('role','alert');

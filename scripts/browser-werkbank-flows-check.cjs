@@ -691,6 +691,40 @@ async function checkTodayLayout(page) {
   }
 }
 
+// Item 6 rest: a pure load confirmation stays in the page's live region for screen readers but is not shown;
+// any other message (loading, failures, save results) is shown again by the same writers.
+async function checkQuietLoads(page) {
+  await enableModules(page);
+  const pages = [
+    ['/m/chores/workspace/today', '#chores-status', 'Aktueller Stand geladen.', 'Current state loaded.'],
+    ['/m/documents/workspace/deadlines', '#doc-status', 'Aktueller Stand geladen.', 'Current state loaded.'],
+    ['/m/meters/workspace/overview', '#energy-status', 'Aktueller Stand geladen.', 'Current state loaded.'],
+    ['/m/recipes/find', '#rf-status', 'Seite 1 geladen.', 'Page 1 loaded.'],
+    ['/m/expenses/editor', '#expense-status', 'Buchung geladen. Entwurf und Aufteilung werden gemeinsam gespeichert.', 'Posting loaded. The draft and split are saved together.'],
+  ];
+  try {
+    for (const [locale, viewport, label] of [['de', desktop, 'desktop de'], ['en', phone, 'phone en']]) {
+      await setLocale(page, locale);
+      await page.setViewportSize(viewport);
+      for (const [url, selector, german, english] of pages) {
+        await page.goto(base + url);
+        const status = page.locator(selector);
+        await page.waitForFunction(([selector, text]) => (document.querySelector(selector)?.textContent || '').trim() === text, [selector, locale === 'de' ? german : english], {timeout: 15000}).catch(() => {});
+        const state = await status.evaluate(element => {
+          const style = getComputedStyle(element), live = element.getAttribute('role') === 'status' || ['polite', 'assertive'].includes(element.getAttribute('aria-live'));
+          return {text: element.textContent.trim(), quiet: element.classList.contains('sr-only'), clipped: style.position === 'absolute' && /^rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)$/.test(style.clip), live};
+        });
+        const expected = locale === 'de' ? german : english;
+        must(state.text === expected && state.quiet && state.clipped && state.live, 'The load confirmation is announced but not shown (' + url + ', ' + label + '): ' + JSON.stringify(state));
+      }
+    }
+    await axe(page, 'quiet load confirmations, expense editor phone en');
+  } finally {
+    await setLocale(page, 'de');
+    await page.setViewportSize(desktop);
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -703,6 +737,7 @@ const sections = {
   'chores-series': checkChoresSeries,
   'expense-single': checkExpenseSingle,
   'today-layout': checkTodayLayout,
+  'quiet-loads': checkQuietLoads,
 };
 
 (async () => {

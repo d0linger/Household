@@ -16,7 +16,7 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
   const money = minor => minor === null || minor === undefined ? _householdText_expense_editor_js("Noch offen") : globalThis.HouseholdI18n?.language()==='en'&&/^-?\d{1,80}$/.test(String(minor)) ? HouseholdI18n.moneyExact(String(minor)) : (values.minorText(String(minor)) ?? _householdText_expense_editor_js("Nicht darstellbar")) + ' €';
   const canEdit = () => state.editable && !state.busy && !state.pending && !state.review;
   function button(label, action) {const result=node('button',label);result.type='button';result.addEventListener('click',action);return result;}
-  function status(text) {$('expense-status').textContent=text;$('expense-status').hidden=false;}
+  function status(text,quiet=false) {$('expense-status').textContent=text;$('expense-status').hidden=false;$('expense-status').classList.toggle('sr-only',quiet);}
   function clearError() {$('expense-error').hidden=true;$('expense-error-fields').replaceChildren();root.querySelectorAll('[aria-invalid="true"]').forEach(input=>input.removeAttribute('aria-invalid'));}
   function errorTarget(path) {
     const header={'header.description':'description','header.occurred_on':'occurred_on','header.kind':'kind','header.amount':'amount_eur','header.payee':'payee','header.paid_by':'paid_by_membership_id'};
@@ -242,7 +242,7 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
   addEventListener('beforeunload',event=>{if(state.dirty||state.pending){event.preventDefault();event.returnValue='';}});
   async function load() {
     state.busy=true;availability();
-    try {const bundle=await readBundle(root.dataset.entry);applyBundle(bundle);status(bundle.editable?_householdText_expense_editor_js("Buchung geladen. Entwurf und Aufteilung werden gemeinsam gespeichert."):_householdText_expense_editor_js("Gespeicherte Buchung geladen."));}
+    try {const bundle=await readBundle(root.dataset.entry);applyBundle(bundle);status(bundle.editable?_householdText_expense_editor_js("Buchung geladen. Entwurf und Aufteilung werden gemeinsam gespeichert."):_householdText_expense_editor_js("Gespeicherte Buchung geladen."),true);}
     catch(error){showError(error.message);status(_householdText_expense_editor_js("Buchung konnte nicht vollständig geladen werden. Eingaben bleiben gesperrt."));}
     finally{state.busy=false;availability();}
   }

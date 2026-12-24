@@ -15,7 +15,7 @@ function choresWorkspaceHref(pane,area=''){
  const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
  const button=(title,action,primary=false)=>{const e=node('button',title,primary?'primary':'');e.type='button';e.addEventListener('click',()=>run(action,e));return e;};
  const link=(title,href,cls='button')=>{const e=node('a',title,cls);e.href=href;return e;};
- const status=text=>{$('status').textContent=text;};
+ const status=(text,quiet=false)=>{$('status').textContent=text;$('status').classList.toggle('sr-only',quiet);};
  const labels={once:_householdText_chores_workspace_js("Einmalig"),days:_householdText_chores_workspace_js("Tagesabstand"),weekly:_householdText_chores_workspace_js("Ausgewählte Wochentage"),monthly:_householdText_chores_workspace_js("Monatsabstand"),scheduled:_householdText_chores_workspace_js("Fester Kalenderplan"),completion:_householdText_chores_workspace_js("Nach tatsächlicher Erledigung"),
   open:_householdText_chores_workspace_js("Offen"),completed:_householdText_chores_workspace_js("Erledigt"),skipped:_householdText_chores_workspace_js("Ausgelassen"),fixed:_householdText_chores_workspace_js("Feste Person"),rotation:_householdText_chores_workspace_js("Rotation"),unassigned:_householdText_chores_workspace_js("Ohne Zuweisung")};
  const known=value=>value===null||value===undefined||value===''?_householdText_chores_workspace_js("Nicht bekannt"):String(value);
@@ -207,7 +207,7 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
   navigationArea();
   switch(S.pane){case'today':await todayFilters();await today();break;case'areas':listTools('areas');await areas();break;case'series':listTools('series');await series();break;
    case'series-edit':await seriesEditor();break;case'work':await work();break;case'plan':await plan();break;case'history':await historyPage();break;case'settings':await settings();break;default:throw Error(_householdText_chores_workspace_js("Aufgabenbereich fehlt."));}
-  status(S.canWrite?_householdText_chores_workspace_js("Aktueller Stand geladen."):_householdText_chores_workspace_js("Lesezugriff. Persönliche Einstellungen und Kalenderfreigaben bleiben verfügbar."));
+  status(S.canWrite?_householdText_chores_workspace_js("Aktueller Stand geladen."):_householdText_chores_workspace_js("Lesezugriff. Persönliche Einstellungen und Kalenderfreigaben bleiben verfügbar."),S.canWrite);
  }
  function listTools(kind){const form=node('form'),grid=node('div',undefined,'chores-filter-grid');form.append(grid);field(grid,_householdText_chores_workspace_js("Suchen"),'search',S.query.search||'','search',{maxLength:100});check(grid,_householdText_chores_workspace_js("Archivierte Einträge einbeziehen"),'archived',S.query.include_archived==='true');submit(form,_householdText_chores_workspace_js("Anzeigen"));
   if(kind==='areas'&&S.canWrite)form.append(button(_householdText_chores_workspace_js("Bereich anlegen"),async()=>areaEditor()));filters.replaceChildren(form);formSubmit(form,async()=>{S.query={search:form.elements.search.value,include_archived:String(form.elements.archived.checked)};await(kind==='areas'?areas():series());});}
