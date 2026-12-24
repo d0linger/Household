@@ -43,3 +43,27 @@ test('Today names the household zone only when it differs from the device zone (
  assert.equal(dateLine('Donnerstag, 24. Dezember','',''),'Donnerstag, 24. Dezember');
  assert.equal(dateLine('','Europe/Vienna','UTC'),'');
 });
+
+test('Today offers a direct completion only for writers on simple, unblocked tasks (decision 1)',()=>{
+ const {taskAction}=require('../internal/web/static/today.js');
+ const id='0b6f1d1e-1111-4222-8333-444455556666',url='/m/chores/workspace/work/'+id;
+ const model=sectionModel({state:'ready',generation:5,items:[
+  {id,title:'Simple',url,version:2,required_open:0,prerequisites_met:true},
+  {id,title:'Steps',url,version:2,required_open:1,prerequisites_met:true},
+  {id,title:'Blocked',url,version:2,required_open:0,prerequisites_met:false},
+  {id,title:'Withheld',url},
+  {id:'../x',title:'Bad id',url,version:2,required_open:0,prerequisites_met:true},
+  {id,title:'Strings',url,version:'2',required_open:'0',prerequisites_met:'true'}]},6);
+ assert.equal(model.generation,5);
+ const [simple,steps,blocked,withheld,bad,strings]=model.items;
+ assert.equal(simple.requiredOpen,0);assert.equal(simple.prerequisitesMet,true);
+ assert.equal(taskAction(simple,5,true),'complete');
+ assert.equal(taskAction(simple,5,false),'view','readers only view');
+ assert.equal(taskAction(simple,null,true),'view','no generation, no direct write');
+ assert.equal(taskAction(steps,5,true),'work');
+ assert.equal(taskAction(blocked,5,true),'view');
+ assert.equal(taskAction(withheld,5,true),'view','missing facts are not completable');
+ assert.equal(bad.id,'');assert.equal(taskAction(bad,5,true),'view');
+ assert.equal(strings.version,null);assert.equal(strings.requiredOpen,null);assert.equal(strings.prerequisitesMet,null);assert.equal(taskAction(strings,5,true),'view');
+ for(const generation of [-1,0,1.5,'5',undefined])assert.equal(sectionModel({state:'ready',generation,items:[]},6).generation,null);
+});

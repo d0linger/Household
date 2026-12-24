@@ -14,8 +14,10 @@ const _householdText_today_js=(source,...args)=>{
     if(!value||!['ready','disabled','error'].includes(value.state))return {state:'error',items:[],more:false};
     if(value.state!=='ready')return {state:value.state,items:[],more:false};
     if(!Array.isArray(value.items))return {state:'error',items:[],more:false};
-    const items=value.items.slice(0,limit).filter(item=>item&&typeof item.title==='string'&&typeof item.url==='string').map(item=>({title:item.title.slice(0,1000),url:safeURL(item.url),meta:typeof item.meta==='string'?item.meta.slice(0,300):'',read:item.read===true,image:typeof item.image==='string'&&/^\/attachments\/[a-f0-9-]{36}\/preview$/.test(item.image)?item.image:'',minor:typeof item.minor==='string'&&/^-?(?:0|[1-9]\d{0,59})$/.test(item.minor)?item.minor:null}));
-    return {state:'ready',items,more:value.more===true||value.items.length>limit};
+    const items=value.items.slice(0,limit).filter(item=>item&&typeof item.title==='string'&&typeof item.url==='string').map(item=>({title:item.title.slice(0,1000),url:safeURL(item.url),meta:typeof item.meta==='string'?item.meta.slice(0,300):'',read:item.read===true,image:typeof item.image==='string'&&/^\/attachments\/[a-f0-9-]{36}\/preview$/.test(item.image)?item.image:'',minor:typeof item.minor==='string'&&/^-?(?:0|[1-9]\d{0,59})$/.test(item.minor)?item.minor:null,
+      id:typeof item.id==='string'&&/^[a-f0-9-]{36}$/.test(item.id)?item.id:'',version:Number.isSafeInteger(item.version)&&item.version>=0?item.version:null,
+      requiredOpen:Number.isSafeInteger(item.required_open)&&item.required_open>=0?item.required_open:null,prerequisitesMet:typeof item.prerequisites_met==='boolean'?item.prerequisites_met:null}));
+    return {state:'ready',items,more:value.more===true||value.items.length>limit,generation:Number.isSafeInteger(value.generation)&&value.generation>0?value.generation:null};
   }
   function dayLabel(day,locale){
     if(typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';
@@ -28,9 +30,16 @@ const _householdText_today_js=(source,...args)=>{
     const total=open.items.length+done.items.length;
     return total?{done:done.items.length,total,percent:Math.round(done.items.length*100/total)}:null;
   }
+  // Direct completion on Today (decision 1): only writers, only when the work view
+  // would accept it at once (known version, no open required steps, prerequisites
+  // met). Open required steps lead to the work view; anything else is only shown.
+  function taskAction(item,generation,canWrite){
+    if(!canWrite||!item||!item.id||generation===null||item.version===null||item.prerequisitesMet!==true||item.requiredOpen===null)return 'view';
+    return item.requiredOpen===0?'complete':'work';
+  }
   // The household zone is named only when it differs from this device's zone (F-N12).
   function dateLine(label,zone,device){return label?(zone&&zone!==device?label+' · '+zone:label):'';}
-  if(typeof module!=='undefined'&&module.exports){module.exports={safeURL,sectionModel,dayLabel,taskProgress,dateLine};return;}
+  if(typeof module!=='undefined'&&module.exports){module.exports={safeURL,sectionModel,dayLabel,taskProgress,dateLine,taskAction};return;}
   const root=document.querySelector('#today');if(!root)return;
   const $=id=>document.getElementById(id),status=$('today-status'),refresh=$('today-refresh'),error=$('today-error');
   const descriptions={
@@ -42,16 +51,101 @@ const _householdText_today_js=(source,...args)=>{
     meals:{limit:6,empty:()=>tr('Für heute ist noch keine Mahlzeit geplant.'),disabled:()=>tr('Die Essensplanung ist in diesem Haushalt nicht aktiviert.')}
   };
   let active=null,sequence=0;
+  // Held completions (decision 1). There is no audited reopen, so nothing is sent
+  // while "Rückgängig" is offered: the write is frozen at the click (key, generation,
+  // version) and sent once when the window ends, the page is hidden or left. An
+  // unclear or rolled-back send keeps its key and body for "Erneut senden".
+  const canWrite=root.dataset.canWrite==='true',taskStatus=$('today-task-status'),held=new Map(),rows=new WeakMap(),holdFor=10000,resubmitted=new WeakSet();
+  function announce(text,visible,kind){taskStatus.textContent=text;taskStatus.classList.toggle('sr-only',!visible);taskStatus.dataset.kind=visible?kind||'':'';}
+  function taskRow(id){return id?$('today-tasks').querySelector('li[data-task="'+id+'"]'):null;}
+  function control(text,label,handler){const button=document.createElement('button');button.type='button';button.className='today-task-action';button.textContent=text;button.setAttribute('aria-label',label);button.addEventListener('click',handler);return button;}
+  function note(text,failed){const span=document.createElement('span');span.className='today-task-note'+(failed?' today-task-failed':'');span.textContent=text;return span;}
+  function paintTask(li,item,generation){
+    const write=held.get(item.id),old=li.querySelector('.today-task-control'),box=document.createElement('span'),focused=Boolean(old&&old.contains(document.activeElement));
+    // Struck through only while the completion is pending; an unsaved one reads as open again.
+    box.className='today-task-control';li.classList.toggle('today-task-held',Boolean(write)&&(write.state==='waiting'||write.state==='sending'));
+    if(!write)box.append(control(tr('Erledigt'),tr('%s als erledigt markieren',item.title),()=>hold(item,generation)));
+    else if(write.state==='waiting')box.append(control(tr('Rückgängig'),tr('%s: Erledigung rückgängig machen',item.title),()=>undo(write)));
+    else if(write.state==='sending')box.append(note(tr('Wird gespeichert …')));
+    else{const retry=write.state==='unclear'?tr('Erneut senden'):tr('Erneut versuchen');box.append(note(write.state==='unclear'?tr('Nicht bestätigt. Vielleicht schon gespeichert.'):tr('Nicht gespeichert.'),true),control(retry,retry+': '+item.title,()=>send(write)));}
+    if(old)old.replaceWith(box);else li.append(box);
+    if(focused)(box.querySelector('button')||li.querySelector('a')).focus();
+    return box;
+  }
+  function repaint(write){const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation);}
+  function hold(item,generation){
+    if(held.has(item.id)||!canWrite)return;
+    let resolve;const write={id:item.id,title:item.title,key:crypto.randomUUID(),body:JSON.stringify({generation,version:item.version,action:'complete',actual_minutes:null}),state:'waiting',started:performance.now(),settled:new Promise(done=>{resolve=done;})};
+    write.resolve=resolve;write.timer=setTimeout(()=>send(write),holdFor);held.set(item.id,write);
+    const li=taskRow(item.id);if(li)paintTask(li,item,generation).querySelector('button')?.focus();
+    announce(tr('%s wird in 10 Sekunden als erledigt gespeichert. Bis dahin kannst du es rückgängig machen.',item.title),false);
+  }
+  function undo(write){
+    // The second click of a double click lands on "Rückgängig"; it must not undo.
+    if(write.state!=='waiting'||performance.now()-write.started<400)return;
+    clearTimeout(write.timer);held.delete(write.id);write.resolve();
+    const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation).querySelector('button')?.focus();
+    announce(tr('Rückgängig gemacht. %s bleibt offen.',write.title),false);
+  }
+  function send(write){
+    if(write.state==='sending'||held.get(write.id)!==write)return;
+    clearTimeout(write.timer);write.state='sending';write.settled=new Promise(done=>{write.resolve=done;});repaint(write);
+    // The request starts synchronously, so a pagehide flush is on its way before the page goes.
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+    fetch('/api/v1/chores/occurrences/'+write.id,{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,signal:controller.signal,headers:{'Content-Type':'application/json',Accept:'application/json','Idempotency-Key':write.key,'X-CSRF-Token':document.querySelector('meta[name="csrf-token"]')?.content||''},body:write.body})
+      .then(async response=>{let data=null;try{data=await response.json();}catch{}settle(write,response.redirected?401:response.status,data);},()=>settle(write,0,null)).finally(()=>clearTimeout(timer));
+  }
+  function settle(write,status,data){
+    write.resolve();if(held.get(write.id)!==write)return;
+    const visible=document.visibilityState==='visible';
+    if(status>=200&&status<300){held.delete(write.id);const li=taskRow(write.id);announce(tr('%s ist erledigt.',write.title),false);if(visible)load({quiet:true,focus:Boolean(li&&li.contains(document.activeElement))});return;}
+    const outcome=globalThis.HouseholdPending?.outcome({status})??(status===0||status===502||status===504?'unclear':status>=500?'failed':null);
+    if(outcome){write.state=outcome;if(taskRow(write.id)){repaint(write);announce(tr('%s: nicht gespeichert.',write.title),false);}
+      else announce(tr('Eine Erledigung wurde nicht gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'),true,'unsent');return;}
+    // Refusals are final: the write is dropped and the visible message names no task, so nothing private stays if Today clears.
+    held.delete(write.id);if(status===401)$('today-login').hidden=false;
+    announce(status===409?tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'):status===401?tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'):tr('Nicht gespeichert.')+(typeof data?.error==='string'&&data.error?' '+data.error.slice(0,300):''),true,'refused');
+    if(visible&&status!==401)load({quiet:true});
+  }
+  function flush(){for(const write of held.values())if(write.state==='waiting')send(write);}
+  document.addEventListener('click',event=>{const link=event.target instanceof Element?event.target.closest('a[href]'):null;
+    if(link&&!link.getAttribute('href').startsWith('#')&&!link.target&&!link.hasAttribute('download')&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey)flush();},true);
+  // Logout revokes the session before pagehide fires, so a submit waits briefly for held writes first.
+  document.addEventListener('submit',event=>{
+    const form=event.target,open=[...held.values()].filter(write=>write.state==='waiting'||write.state==='sending');
+    if(!open.length||!(form instanceof HTMLFormElement)||resubmitted.has(form))return;
+    // The form's own handlers (logout clears device data, then submits) run on the re-dispatched submit only.
+    event.preventDefault();event.stopImmediatePropagation();const submitter=event.submitter;flush();
+    // After the flush every open write is sending; wait for those sends, at most four seconds.
+    Promise.race([Promise.all(open.map(write=>write.settled)),new Promise(done=>setTimeout(done,4000))]).then(()=>{resubmitted.add(form);try{form.requestSubmit(submitter&&submitter.form===form?submitter:undefined);}finally{resubmitted.delete(form);}});
+  },true);
   function paragraph(text,className){const p=document.createElement('p');p.textContent=text;p.className=className;return p;}
-  function clearSections(message){
-    status.classList.remove('sr-only');root.querySelector('.today-meal-cover')?.remove();
+  function resetChrome(){
+    root.querySelector('.today-meal-cover')?.remove();
     $('today-meter').hidden=true;$('today-percent').textContent='';$('today-fraction').textContent='';
     $('today-completed').replaceChildren();$('today-completed').hidden=true;
     const shop=$('today-shop-link');if(shop){shop.href='/m/shopping/lists';tileLabel(shop,tr('Einkaufslisten'));}
+  }
+  function clearSections(message){
+    status.classList.remove('sr-only');resetChrome();
+    // Announcements name tasks and go with the sections; a visible refusal or unsent notice names none and stays.
+    if(taskStatus.classList.contains('sr-only'))taskStatus.textContent='';
     for(const name of Object.keys(descriptions)){const target=$('today-'+name);target.replaceChildren(paragraph(message,'today-empty'));target.setAttribute('aria-busy','false');}}
+  function dropSettled(model){
+    const open=new Set(model.items.map(item=>item.id));
+    for(const [id,write] of held)if((write.state==='failed'||write.state==='unclear')&&!open.has(id))held.delete(id);
+    if(taskStatus.dataset.kind==='unsent'&&[...held.values()].every(write=>write.state!=='failed'&&write.state!=='unclear'||open.has(write.id)))announce('',false);
+  }
+  function taskItem(li,a,text,item,generation){
+    const action=taskAction(item,generation,canWrite);
+    if(action!=='complete'&&!held.has(item.id)){const verb=document.createElement('span');verb.className='today-task-verb';verb.textContent=action==='work'?tr('Abarbeiten'):tr('Ansehen');a.append(text,verb);li.append(a);return;}
+    li.dataset.task=item.id;li.classList.add('today-task-direct');rows.set(li,{item,generation});
+    a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);paintTask(li,item,generation);
+  }
   function renderSection(name,value){
     const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name);target.replaceChildren();target.setAttribute('aria-busy','false');
     if(model.state==='error'){const message=paragraph(tr('Dieser Bereich konnte nicht geladen werden. Aktualisiere die Übersicht, um es erneut zu versuchen.'),'today-empty');message.classList.add('today-partial');target.append(message);return false;}
+    if(name==='tasks')dropSettled(model);
     if(model.state==='disabled'){target.append(paragraph(settings.disabled(),'today-empty'));return true;}
     if(!model.items.length){target.append(paragraph(name==='shopping'&&!value.title?tr('Noch keine Einkaufsliste angelegt.'):settings.empty(),'today-empty'));return true;}
     const list=document.createElement('ul');list.className='today-list';
@@ -63,6 +157,7 @@ const _householdText_today_js=(source,...args)=>{
       }
       if(item.minor!==null)item.meta=HouseholdFinanceValues.money(item.minor,'EUR',2);
       if(item.meta){const meta=document.createElement('span');meta.className='today-item-meta';meta.textContent=item.meta;text.append(meta);}
+      if(name==='tasks'){taskItem(li,a,text,item,model.generation);list.append(li);continue;}
       a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);list.append(li);}
     target.append(list);if(model.more&&name!=='shopping')target.append(paragraph(tr('Weitere Einträge findest du im jeweiligen Bereich.'),'today-more'));return true;
   }
@@ -83,10 +178,14 @@ const _householdText_today_js=(source,...args)=>{
     if(shop&&data.shopping?.state==='ready'&&data.shopping.title&&data.shopping.url){shop.href=safeURL(data.shopping.url);tileLabel(shop,data.shopping.title);}
     return done.state!=='error';
   }
-  async function load(){
+  // A quiet load settles a saved completion: sections stay until fresh data replaces
+  // them, and the general status keeps quiet unless a part is missing.
+  async function load(options){
+    const quiet=options?.quiet===true;
     if(active)active.abort();const controller=new AbortController();active=controller;const request=++sequence;
-    refresh.disabled=true;error.hidden=true;$('today-login').hidden=true;clearSections(tr('Wird geladen …'));for(const name of Object.keys(descriptions))$('today-'+name).setAttribute('aria-busy','true');status.textContent=tr('Deine Übersicht wird geladen …');
-    $('today-date').textContent=tr('Der Haushaltstag wird geladen …');
+    refresh.disabled=true;error.hidden=true;$('today-login').hidden=true;
+    if(!quiet){clearSections(tr('Wird geladen …'));for(const name of Object.keys(descriptions))$('today-'+name).setAttribute('aria-busy','true');status.textContent=tr('Deine Übersicht wird geladen …');
+      $('today-date').textContent=tr('Der Haushaltstag wird geladen …');}
     const timer=setTimeout(()=>controller.abort(),12000);
     try{const response=await fetch('/api/v1/core/today',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'},signal:controller.signal});
       if(request!==sequence)return;
@@ -94,14 +193,16 @@ const _householdText_today_js=(source,...args)=>{
       const data=await response.json();if(request!==sequence)return;
       const label=dayLabel(data.day,document.documentElement.lang||'de');const device=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}})();
       $('today-date').textContent=dateLine(label,String(data.timezone||''),device)||tr('Der Haushaltstag ist gerade nicht verfügbar.');
+      if(quiet)resetChrome();
       let complete=Boolean(label);for(const name of Object.keys(descriptions))if(!renderSection(name,data[name]))complete=false;
       if(!renderProgress(data))complete=false;
       status.classList.toggle('sr-only',complete);
-      status.textContent=complete?tr('Aktueller Stand geladen.'):tr('Ein Teil der Übersicht ist nicht verfügbar. Die übrigen Bereiche sind aktuell.');
+      if(!quiet||!complete)status.textContent=complete?tr('Aktueller Stand geladen.'):tr('Ein Teil der Übersicht ist nicht verfügbar. Die übrigen Bereiche sind aktuell.');
+      if(options?.focus)($('today-tasks').querySelector('.today-task-control button')||$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();
     }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'));$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
     finally{clearTimeout(timer);if(request===sequence){refresh.disabled=false;active=null;}}
   }
-  function pause(){sequence++;if(active)active.abort();active=null;refresh.disabled=false;clearSections(tr('Die Übersicht wird beim Zurückkehren neu geladen.'));status.textContent='';$('today-date').textContent='';error.hidden=true;}
+  function pause(){flush();sequence++;if(active)active.abort();active=null;refresh.disabled=false;clearSections(tr('Die Übersicht wird beim Zurückkehren neu geladen.'));status.textContent='';$('today-date').textContent='';error.hidden=true;}
   refresh.addEventListener('click',load);
   window.addEventListener('pagehide',pause);
   window.addEventListener('pageshow',event=>{if(event.persisted)load();});

@@ -24,6 +24,13 @@
 .today-section .tile-link svg{width:18px;height:18px}.today-section .tile-link{display:inline-flex;gap:4px;align-self:start;align-items:center;margin-top:auto;padding-top:8px;min-height:44px;color:var(--accent);font-weight:650;text-underline-offset:4px;overflow-wrap:anywhere}
 .today-shopping .shopping-art{position:absolute;z-index:-1;bottom:15px;right:12px;width:min(34%,195px);height:auto;pointer-events:none}
 .today-shopping:has(.shopping-art)>div,.today-shopping:has(.shopping-art) .tile-link{max-width:68%}
+/* Direct completion (decision 1): link and action are siblings; a held row stays struck through until it is saved or undone. */
+.today-tasks li.today-task-direct{display:flex;align-items:center;gap:8px}.today-tasks li.today-task-direct>a{flex:1;min-width:0}
+.today-task-control{display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 8px;max-width:58%}
+.today-task-action{padding:0 14px;font-weight:600}.today-task-held .today-item-title{text-decoration:line-through;color:var(--muted)}
+.today-task-note{font-size:13px;color:var(--muted)}.today-task-note.today-task-failed{color:var(--danger)}
+.today-task-verb{flex:none;font-size:13px;font-weight:650;color:var(--accent)}
+.today-task-status:not(.sr-only){margin:8px 0 0;color:var(--danger);font-size:14px}
 /* The card reserves the art's height, so the bottom-anchored art never reaches the link row, even before the first list exists (F-N07). */
 .today-shopping:has(.shopping-art){min-height:clamp(240px,57vw,330px)}
 .today-shopping .today-item-text{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}

@@ -588,6 +588,190 @@ async function checkPublicPages(browser) {
   }
 }
 
+// Item 7, decision 1: direct completion of simple chores on Today. Its own
+// context has no catch-all route, so sends during unload and logout are judged
+// by server state, not by request interception.
+async function checkTodayCompletion(browser) {
+  const context = await browser.newContext({viewport: viewports.desktop, colorScheme: 'light', serviceWorkers: 'block'});
+  const page = await context.newPage();
+  page.on('pageerror', error => report.errors.push(String(error)));
+  page.on('request', request => { const url = new URL(request.url()); if (/^https?:$/.test(url.protocol) && url.origin !== target.origin) report.externalRequests.push(url.href); });
+  const sends = [];
+  page.on('request', request => { const url = new URL(request.url()); if (request.method() === 'POST' && url.pathname.startsWith('/api/v1/chores/occurrences/')) sends.push({id: url.pathname.split('/').pop(), key: request.headers()['idempotency-key'], body: request.postData()}); });
+  const signIn = async () => {
+    await page.goto(base + '/login');
+    await page.locator('[name=username]').fill('bootstrap');
+    await page.locator('[name=password]').fill(process.env.HOUSEHOLD_BROWSER_PASSWORD || 'Browser review only 1234');
+    await Promise.all([page.waitForURL(url => url.pathname !== '/login'), page.getByRole('button', {name: /^Anmelden/}).click()]);
+  };
+  const facts = async () => { const today = await api(page, 'GET', '/api/v1/core/today'); must(today.status === 200, 'Today API answers'); return today.json; };
+  const completedOnServer = async id => {
+    for (let i = 0; i < 20; i++) {
+      const work = await api(page, 'GET', '/api/v1/chores/occurrences/' + id);
+      if ((work.json?.occurrence || work.json?.item?.occurrence || work.json || {}).state === 'completed') return true;
+      await page.waitForTimeout(250);
+    }
+    return false;
+  };
+  const ready = () => page.waitForFunction(() => document.querySelector('#today-tasks')?.getAttribute('aria-busy') === 'false');
+  const row = title => page.locator('#today-tasks li').filter({hasText: title});
+  const completeButton = title => row(title).getByRole('button', {name: `${title} als erledigt markieren`, exact: true});
+  const undoButton = title => row(title).getByRole('button', {name: `${title}: Erledigung rückgängig machen`, exact: true});
+  // The completed list shows at most six chores, so a saved one is judged by leaving the open rows and by server state.
+  const saved = async (title, id) => {
+    await page.waitForFunction(value => document.querySelector('#today-tasks')?.getAttribute('aria-busy') === 'false' && ![...document.querySelectorAll('#today-tasks li')].some(li => li.textContent.includes(value)), title, {timeout: 20000});
+    must(await completedOnServer(id), 'The chore is completed on the server: ' + title);
+  };
+  const visibility = state => page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => value});
+    Object.defineProperty(document, 'hidden', {configurable: true, get: () => value === 'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  // The status region is visually hidden (sr-only) unless it carries a visible notice.
+  const notice = () => page.locator('#today-task-status').evaluate(status => status.classList.contains('sr-only') ? '' : status.textContent);
+  const hold = async title => { await completeButton(title).click(); await undoButton(title).waitFor(); await page.waitForTimeout(450); };
+  try {
+    await signIn();
+    await setLocale(page, 'de');
+    const run = Date.now().toString(36);
+    const boot = await api(page, 'GET', '/api/v1/core/bootstrap');
+    let today = await facts();
+    // Leftovers of interrupted runs would push the new chores past Today's six rows.
+    const skip = item => api(page, 'POST', '/api/v1/chores/occurrences/' + item.id, {generation: today.tasks.generation, version: item.version, action: 'skip'});
+    for (const item of today.tasks?.items || []) if (item.title.startsWith('Werkbank Aufgabe ') && Number.isInteger(item.version)) await skip(item);
+    const create = async (title, checklist = []) => {
+      // The series decoder wants every field, as the chores workspace sends them. The areas view also names the
+      // generation, so the setup works on builds whose Today API does not carry it yet.
+      const generation = today.tasks?.generation ?? (await api(page, 'GET', '/api/v1/chores/areas')).json?.generation;
+      const command = {generation, version: 0, base_version: 0, title, description: '', materials: [], area_id: '', estimated_minutes: null, difficulty: null, priority: 2,
+        schedule: {kind: 'once', interval: 1, anchor: 'scheduled', starts_on: today.day, local_time: '', timezone: today.timezone || 'Europe/Vienna', weekdays: [], months: [], month_day: 0, ends_on: '', dst_policy: 'civil-v1/forward-gap/early-fold'},
+        assignment_kind: 'fixed', assignee_id: boot.json?.user?.membership_id, members: [], checklist, prerequisite_ids: [], effective_on: '', catch_up_from: '', acknowledge_past: false};
+      const preview = await api(page, 'POST', '/api/v1/chores/series/preview', command);
+      must(preview.status === 200 && preview.json?.normalized, 'Setup previews a once-only chore: ' + preview.status + ' ' + (preview.text || JSON.stringify(preview.json)).slice(0, 200));
+      const saved = await api(page, 'POST', '/api/v1/chores/series', {generation: command.generation, version: 0, ...preview.json.normalized});
+      must(saved.status >= 200 && saved.status < 300, 'Setup saves the chore: ' + saved.status + ' ' + (saved.text || JSON.stringify(saved.json)).slice(0, 200));
+    };
+    const [undoTitle, expiryTitle, retryTitle, logoutTitle, linkTitle, leaveTitle] = ['Rückgängig', 'Ablauf', 'Erneut', 'Abmelden', 'Link', 'Verlassen'].map(name => `Werkbank Aufgabe ${name} ${run}`);
+    const stepsTitle = `Werkbank Aufgabe Pflicht ${run}`;
+    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle]) await create(title);
+    await create(stepsTitle, [{key: '', title: 'Pflichtschritt', required: true}]);
+    today = await facts();
+    const byTitle = Object.fromEntries((today.tasks?.items || []).map(item => [item.title, item]));
+    await page.goto(base + '/');
+    await ready();
+    sends.length = 0; // setup writes (leftover skips) are not Today's
+    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle]) must(await row(title).count() === 1, 'Today lists the new chore ' + title + ' (at most six open tasks)');
+    must(await row(undoTitle).evaluate(li => li.matches('.today-task-direct') && li.children[0].tagName === 'A' && li.children[1].matches('.today-task-control') && !li.children[0].querySelector('button')), 'A simple chore row keeps its link and its action side by side');
+    must(await completeButton(undoTitle).count() === 1 && (await completeButton(undoTitle).textContent()).trim() === 'Erledigt', 'A simple chore offers "Erledigt" on Today');
+    must(await row(stepsTitle).locator('button').count() === 0 && (await row(stepsTitle).locator('.today-task-verb').textContent()) === 'Abarbeiten', 'A chore with an open required step offers no direct completion, only "Abarbeiten"');
+    const fraction = await page.locator('#today-fraction').textContent();
+
+    // Undo: nothing is sent, the row and focus come back.
+    await completeButton(undoTitle).click();
+    await undoButton(undoTitle).waitFor();
+    must(await row(undoTitle).evaluate(li => li.classList.contains('today-task-held')) && await undoButton(undoTitle).evaluate(button => button === document.activeElement), '"Erledigt" holds the row, offers "Rückgängig" and moves focus to it');
+    must((await page.locator('#today-task-status').textContent()).includes('in 10 Sekunden') && await page.locator('#today-fraction').textContent() === fraction, 'The held completion is announced as pending and the progress does not move before a save');
+    await page.waitForTimeout(450);
+    await undoButton(undoTitle).click();
+    await completeButton(undoTitle).waitFor();
+    must(await completeButton(undoTitle).evaluate(button => button === document.activeElement) && (await page.locator('#today-task-status').textContent()).startsWith('Rückgängig gemacht.'), '"Rückgängig" restores "Erledigt", keeps focus and says the task stays open');
+
+    // Double click, refresh during the window, expiry: exactly one send with the click-time facts.
+    await completeButton(expiryTitle).dblclick();
+    await undoButton(expiryTitle).waitFor();
+    must(await row(expiryTitle).evaluate(li => li.classList.contains('today-task-held')), 'A double click on "Erledigt" holds the chore instead of undoing it');
+    await page.locator('#today-refresh').click();
+    await ready();
+    must(await undoButton(expiryTitle).count() === 1, 'A refresh during the window keeps the held row and its "Rückgängig"');
+    await shot(page, 'today-held-completion');
+    await axe(page, 'today held completion');
+    must(sends.length === 0, 'Nothing is sent while "Rückgängig" is offered');
+    await saved(expiryTitle, byTitle[expiryTitle].id);
+    must(sends.length === 1 && sends[0].id === byTitle[expiryTitle].id && sends[0].body === JSON.stringify({generation: today.tasks.generation, version: byTitle[expiryTitle].version, action: 'complete', actual_minutes: null}) && /^[0-9a-f-]{36}$/.test(sends[0].key || ''), 'The window end sends one completion with the click-time generation and version; the undone chore sent nothing: ' + JSON.stringify(sends));
+    // The meter only shows while every open and done task fits on Today; when it shows, it moves after the save.
+    must((await page.locator('#today-task-status').textContent()) === `${expiryTitle} ist erledigt.` && (fraction === '' || await page.locator('#today-fraction').textContent() !== fraction), 'After the save Today announces it and moves the progress');
+
+    // Hidden page: flush at once; a rolled-back send is offered again with the same key and body.
+    let fail = true;
+    await page.route('**/api/v1/chores/occurrences/*', route => { if (fail) { fail = false; return route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"synthetic outage"}'}); } return route.fallback(); });
+    await hold(retryTitle);
+    const outage = page.waitForResponse(response => response.url().endsWith('/' + byTitle[retryTitle].id) && response.status() === 503);
+    await visibility('hidden');
+    await outage;
+    await page.locator('#today-task-status:not(.sr-only)').waitFor();
+    must(await page.locator('#today-tasks li').count() === 0 && !(await page.locator('#today-task-status').textContent()).includes(retryTitle), 'Hidden Today keeps no rows, and the unsent notice names no task');
+    await visibility('visible');
+    await ready();
+    const retry = row(retryTitle).getByRole('button', {name: `Erneut versuchen: ${retryTitle}`, exact: true});
+    await retry.waitFor();
+    must((await row(retryTitle).locator('.today-task-note').textContent()) === 'Nicht gespeichert.' && await notice() === '' && !(await row(retryTitle).evaluate(li => li.classList.contains('today-task-held'))), 'Back on Today the row says "Nicht gespeichert." with "Erneut versuchen", is no longer struck through, and the generic notice is gone');
+    await shot(page, 'today-completion-not-saved');
+    await axe(page, 'today completion not saved');
+    await retry.click();
+    await saved(retryTitle, byTitle[retryTitle].id);
+    const retried = sends.filter(send => send.id === byTitle[retryTitle].id);
+    must(retried.length === 2 && retried[0].key === retried[1].key && retried[0].body === retried[1].body, 'The retry resends the identical key and body');
+    await page.unroute('**/api/v1/chores/occurrences/*');
+
+    // A newer version never replaces the click-time one: the server answers 409.
+    await hold(undoTitle);
+    const claimed = await api(page, 'POST', '/api/v1/chores/occurrences/' + byTitle[undoTitle].id, {generation: today.tasks.generation, version: byTitle[undoTitle].version, action: 'claim'});
+    must(claimed.status === 200, 'Setup: another write changes the held chore: ' + claimed.status);
+    const conflict = page.waitForResponse(response => response.url().endsWith('/' + byTitle[undoTitle].id) && response.request().method() === 'POST' && response.status() === 409);
+    await visibility('hidden');
+    await conflict;
+    await visibility('visible');
+    await ready();
+    must(JSON.parse(sends.filter(send => send.id === byTitle[undoTitle].id).pop().body).version === byTitle[undoTitle].version, 'The held completion kept its click-time version');
+    must((await notice()).startsWith('Eine Aufgabe wurde inzwischen geändert') && await completeButton(undoTitle).count() === 1, 'A conflict is refused visibly and the chore stays open on Today');
+
+    // Logout during the window still saves before the session ends.
+    await hold(logoutTitle);
+    await page.locator('.navigation-trigger').click();
+    await Promise.all([page.waitForURL(url => url.pathname === '/login'), page.locator('#more-dialog form[action="/logout"] button').click()]);
+    await signIn();
+    must(await completedOnServer(byTitle[logoutTitle].id), 'A completion held while signing out is saved before the session ends');
+
+    // Leaving Today by a link or any other navigation sends the held completion.
+    for (const title of [linkTitle, leaveTitle]) await create(title);
+    today = await facts();
+    for (const item of today.tasks?.items || []) byTitle[item.title] = item;
+    must(byTitle[linkTitle] && byTitle[leaveTitle], 'Today lists the chores for the navigation checks');
+    await page.goto(base + '/');
+    await ready();
+    await hold(linkTitle);
+    await Promise.all([page.waitForURL(url => url.pathname.startsWith('/m/shopping')), page.locator('#today-shop-link').click()]);
+    must(await completedOnServer(byTitle[linkTitle].id), 'Following a link during the window saves the held completion');
+    await page.goto(base + '/');
+    await ready();
+    await hold(leaveTitle);
+    await page.goto(base + '/m/shopping/lists');
+    must(await completedOnServer(byTitle[leaveTitle].id), 'Leaving Today otherwise (pagehide) saves the held completion');
+
+    // English labels and the phone layout ("Erledigt" is "Completed" throughout the English interface).
+    await setLocale(page, 'en');
+    await page.setViewportSize(viewports.phone);
+    await page.goto(base + '/');
+    await ready();
+    const done = row(undoTitle).getByRole('button', {name: `Mark ${undoTitle} as completed`, exact: true});
+    must(await done.count() === 1 && (await done.textContent()).trim() === 'Completed', 'English Today offers "Completed" with a name that contains it');
+    await done.click();
+    const undo = row(undoTitle).getByRole('button', {name: `${undoTitle}: undo completion`, exact: true});
+    await undo.waitFor();
+    must((await undo.textContent()).trim() === 'Undo' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'English Today offers "Undo" and the held row fits the phone width');
+    await shot(page, 'today-held-completion-phone-en');
+    await axe(page, 'today held completion phone en');
+    await page.waitForTimeout(450);
+    await undo.click();
+    await row(undoTitle).getByRole('button', {name: `Mark ${undoTitle} as completed`, exact: true}).waitFor();
+    today = await facts();
+    for (const item of today.tasks.items) if ([undoTitle, stepsTitle].includes(item.title)) await skip(item);
+    await setLocale(page, 'de');
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   await fsp.mkdir(output, {recursive: true});
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
@@ -625,6 +809,7 @@ async function checkPublicPages(browser) {
     await checkPublicPages(browser);
     await checkSearch(page);
     await checkEmptyStates(page);
+    await checkTodayCompletion(browser);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;
