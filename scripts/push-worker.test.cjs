@@ -43,7 +43,10 @@ test('service worker installs only the offline inventory and caches immutable as
   assert.equal(await env.request(env.asset),env.response);assert.deepEqual(env.writes,[env.asset]);
   assert.equal(await env.request(env.asset),env.response);assert.equal(env.fetches.length,1);
   await env.dispatch('activate');assert.deepEqual(env.deleted,['household-old']);assert.equal(env.claims,1);
-  await env.dispatch('message',{data:{type:'ACTIVATE'}});assert.equal(env.activations,1);
+  // Worker messages count only from a page of this origin.
+  for(const source of [undefined,{url:'https://outside.invalid/'},{url:'not a url'}])await env.dispatch('message',{data:{type:'ACTIVATE'},source});
+  assert.equal(env.activations,0);
+  await env.dispatch('message',{data:{type:'ACTIVATE'},source:{url:'https://household.example.invalid/settings'}});assert.equal(env.activations,1);
 });
 
 test('service worker never caches failed, partial, opaque, cross-origin or redirected responses',async()=>{
@@ -121,7 +124,7 @@ function environment(options={}){
     push:raw=>dispatch('push',{data:{text:()=>JSON.stringify(raw),json:()=>raw}}),
     pushText:raw=>dispatch('push',{data:{text:()=>raw,json:()=>JSON.parse(raw)}}),
     click:raw=>dispatch('notificationclick',{notification:{data:raw,close(){closed.push('notification');}}}),
-    reset:()=>dispatch('message',{data:{type:'PUSH_DEVICE_RESET'}})};
+    reset:(source={url:'https://household.example.invalid/settings'})=>dispatch('message',{data:{type:'PUSH_DEVICE_RESET'},source})};
 }
 
 test('push displays only a fixed generic same-origin notice for the registered audience',async()=>{
@@ -282,7 +285,7 @@ test('schema 2 clicks use only the fixed authorized delivery route',async()=>{
 
 test('reset closes legacy and current Household notices but preserves unrelated ones',async()=>{
   const closed=[];const env=environment({notices:['household-shopping-1','household-notice-2','other-app'].map(tag=>({tag,close(){closed.push(tag);}}))});
-  await env.reset();assert.deepEqual(closed,['household-shopping-1','household-notice-2']);
+  await env.reset({url:'https://outside.invalid/'});await env.reset(null);assert.deepEqual(closed,[],'A reset from another origin or without a page closes nothing');await env.reset();assert.deepEqual(closed,['household-shopping-1','household-notice-2']);
 });
 
 test('display acknowledgment is bounded, same-origin, audience-checked and CSRF-protected',async()=>{
@@ -489,4 +492,31 @@ test('a blocked legacy store cannot hold logout cleanup indefinitely or claim su
 
 test('missing cleanup code is an honest failure after the remaining namespaces are attempted',async()=>{
   const env=cleanupHarness({missing:true});await assert.rejects(env.reset(true),/nicht vollständig gelöscht/);assert.deepEqual(env.calls,['queue','pantry','push']);
+});
+test('a shared file whose name is cut inside an emoji is still parked under a readable name',async()=>{
+  const stored=new Map(),handlers={},self={location:{origin:'https://household.example.invalid'},addEventListener(name,fn){(handlers[name]??=[]).push(fn);}};
+  class StubResponse{constructor(body,init={}){this.body=body;this.headers=new Map(Object.entries(init.headers||{}));}static redirect(location,status){return {location,status};}}
+  vm.runInNewContext(cacheRuntime,{self,caches:{async open(){return {async put(key,value){stored.set(key,value);}};}},URL,Set,File,Response:StubResponse,crypto:{randomUUID:()=>'share-1'},CACHE:'household-current',ASSETS:[],PRECACHE:[],fetch:async()=>{throw Error('offline');}});
+  // The 200-unit cap falls between the two halves of the emoji.
+  const file=new File([new Uint8Array([37,80,68,70])],'a'.repeat(199)+'\u{1F600}.pdf',{type:'application/pdf'});
+  let pending;for(const handler of handlers.fetch)handler({request:{url:'https://household.example.invalid/share',method:'POST',formData:async()=>({getAll:()=>[file]})},respondWith(value){pending=value;}});
+  assert.deepEqual(await pending,{location:'/share',status:303});
+  assert.equal(decodeURIComponent(stored.get('/share/parked/share-1-0')?.headers.get('X-Share-Name')),'a'.repeat(199));
+});
+test('a shared image preview releases its object URL once the image has loaded',async()=>{
+ const revoked=[];
+ const element=(extra={})=>({hidden:true,disabled:false,textContent:'',value:'',events:{},addEventListener(name,fn){(this.events[name]||=[]).push(fn);},querySelector:()=>null,querySelectorAll:()=>[],append(){},remove(){},...extra});
+ const preview=element({src:'',alt:''}),errorBox=element(),nodes={'[data-share-preview]':preview};
+ const item=element({querySelector:selector=>nodes[selector]||(nodes[selector]=element())}),list=element({children:[],append(node){this.children.push(node);}});
+ const page={'meta[name="csrf-token"]':{content:'private-csrf-fixture'},'[data-share-list]':list,'[data-share-empty]':element(),'[data-share-error]':errorBox,'[data-share-item]':{content:{firstElementChild:{cloneNode:()=>item}}}};
+ const parked=new Response(new Blob(['synthetic image'],{type:'image/png'}),{headers:{'X-Share-Name':encodeURIComponent('photo.png'),'X-Share-Owner':'synthetic-user'}});
+ const cache={keys:async()=>[{url:'https://household.test/share/1'}],match:async()=>parked.clone(),put:async()=>{},delete:async()=>true};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/share.js'),'utf8'),{
+  window:{caches:{}},caches:{open:async()=>cache},navigator:{locks:{request:(name,work)=>work()}},location:{search:''},
+  document:{querySelector:selector=>page[selector]||null,body:{dataset:{user:'synthetic-user'}},createElement:()=>element()},
+  URL:{createObjectURL:()=>'blob:synthetic-preview',revokeObjectURL:url=>revoked.push(url)},URLSearchParams,Headers,Response,Blob,crypto,FormData,File});
+ for(let turn=0;turn<100&&!list.children.length;turn++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(list.children.length,1);assert.equal(errorBox.hidden,true);assert.equal(preview.src,'blob:synthetic-preview');assert.deepEqual(revoked,[]);
+ for(const loaded of preview.events.load||[])loaded();
+ assert.deepEqual(revoked,['blob:synthetic-preview'],'The decoded preview stays visible without keeping the file alive');
 });

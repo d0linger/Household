@@ -12,11 +12,13 @@
     let index = 0;
     return translated.replace(/%%|%[sdv]/g, marker => marker === '%%' ? '%' : String(args[index++] ?? ''));
   }
-  function exactDecimal(value, {group = false} = {}) {
+  // trim drops stored trailing zeros ("1.000000" shows as "1"); the value is never rounded.
+  function exactDecimal(value, {group = false, trim = false} = {}) {
     const raw = String(value);
     if (!/^-?\d+(?:\.\d+)?$/.test(raw)) throw new RangeError('Invalid exact decimal');
     const negative = raw.startsWith('-'), unsigned = negative ? raw.slice(1) : raw;
     let [whole, fraction] = unsigned.split('.');
+    if (trim && fraction !== undefined) fraction = fraction.replace(/0+$/, '') || undefined;
     if (group) whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, language() === 'en' ? ',' : '.');
     return (negative ? '-' : '') + whole + (fraction === undefined ? '' : (language() === 'en' ? '.' : ',') + fraction);
   }
@@ -37,8 +39,19 @@
     if (!Number.isFinite(parsed.getTime())) return t('Nicht bekannt');
     return new Intl.DateTimeFormat(locale(), options).format(parsed);
   }
+  // A stored decimal for display, such as "2.000000" as "2"; any other value is shown unchanged.
+  const quantity = value => /^-?\d+(?:\.\d+)?$/.test(String(value)) ? exactDecimal(String(value), {trim: true}) : String(value ?? '');
   function number(value, options = {}) { return new Intl.NumberFormat(locale(), options).format(value); }
-  globalThis.HouseholdI18n = Object.freeze({t, locale, language, exactDecimal, moneyExact, date, number});
+  // A whole number of seconds in its two largest units, such as "23 Tage" or "1 hour 30 minutes"; smaller units are cut, never rounded up.
+  function duration(seconds) {
+    const total = Number(seconds);
+    if (!Number.isSafeInteger(total) || total < 0) throw new RangeError('Invalid duration');
+    const unit = (amount, name) => amount ? new Intl.NumberFormat(locale(), {style:'unit', unit:name, unitDisplay:'long'}).format(amount) : '';
+    const days = Math.floor(total / 86400), hours = Math.floor(total % 86400 / 3600), minutes = Math.floor(total % 3600 / 60), rest = total % 60;
+    const parts = days ? [unit(days, 'day'), unit(hours, 'hour')] : hours ? [unit(hours, 'hour'), unit(minutes, 'minute')] : minutes ? [unit(minutes, 'minute'), unit(rest, 'second')] : [new Intl.NumberFormat(locale(), {style:'unit', unit:'second', unitDisplay:'long'}).format(rest)];
+    return parts.filter(Boolean).join(' ');
+  }
+  globalThis.HouseholdI18n = Object.freeze({t, locale, language, exactDecimal, quantity, moneyExact, date, number, duration});
   // The worker stores only this public device preference, never account data.
   // A freshly installed worker receives the same language after claiming pages.
   const workers = typeof navigator === 'undefined' ? null : navigator.serviceWorker;

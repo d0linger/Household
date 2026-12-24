@@ -10,7 +10,7 @@ Codes retain leading zeros and case. Trimmed1–64 visible ASCII characters supp
 
 ## Camera and privacy
 
-Camera access is requested only after a click, in a secure context with a supported native BarcodeDetector. Manual input remains usable when access is denied or unsupported. A hit fills only the code draft. Closing, cancelling, leaving the page or reaching the one-minute lease stops the stream; late permission/playback/detection results cannot restart it.
+Camera access is requested only after a click, in a secure context with a supported native BarcodeDetector. Manual input remains usable when access is denied or unsupported. A hit fills only the code draft. When a frame holds several codes, the first supported product code is used; an unsupported code, such as a URL QR code, is reported once and the camera keeps looking. Closing, cancelling, leaving the page or reaching the one-minute lease stops the stream; late permission/playback/detection results cannot restart it.
 
 Only the dedicated authenticated barcode document permits camera access and local video streams. Other documents deny camera. Codes/images are not sent to an external service, and private API responses are uncached. The alias audit records actor and product/version while redacting the code.
 

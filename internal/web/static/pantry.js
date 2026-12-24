@@ -7,7 +7,8 @@ const _householdText_pantry_js = (source, ...args) => { const i18n = globalThis.
   const node=(tag,text)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;return el;};
   const qty=value=>String(value??'0').replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.', globalThis.HouseholdI18n?.language() === 'en' ? '.' : ',');
   const unit=code=>code==='piece'?_householdText_pantry_js("Stück"):code==='portion'?_householdText_pantry_js("Portionen"):code;
-  const date=value=>value?String(value).slice(0,10).split('-').reverse().join('.'):'';
+  // A civil date reads "24.12.2026" in German and "24 Dec 2026" in English.
+  const date=value=>value?(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(value).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value).slice(0,10).split('-').reverse().join('.')):'';
   const moment=(value,zone)=>new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(value))+' ('+zone+')';
   let query='',day='',cursor='',nextCursor='',history=[],loading=false,sequence=0;
   const initial=new URLSearchParams(location.search);form.elements.q.value=initial.get('q')||'';form.elements.at.value=initial.get('at')||'';

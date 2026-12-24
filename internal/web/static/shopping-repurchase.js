@@ -7,7 +7,7 @@ const _householdText_shopping_repurchase_js = (source, ...args) => { const i18n 
   function formatQuantity(value) {
     const [whole, fraction = ''] = String(value).split('.');
     const significant = fraction.replace(/0+$/, '');
-    return significant ? `${whole},${significant}` : whole;
+    return significant ? `${whole}${globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','}${significant}` : whole;
   }
   if (typeof module === 'object' && module.exports) { module.exports = {explain, formatQuantity}; return; }
   const board = document.querySelector('[data-shopping-list]'), panel = document.querySelector('#shopping-repurchase');

@@ -22,7 +22,10 @@ const _householdText_planning_js = (source, ...args) => { const i18n = globalThi
  if(typeof module!=='undefined'&&module.exports){module.exports={amount,shifted,display,participantCount,portionImpact,comparison};return;}
  const root=document.querySelector('#planning');if(!root)return;
  const $=selector=>root.querySelector(selector),pid=root.dataset.id,writable=root.dataset.writable==='true',generation=Number(root.dataset.generation),form=$('#planning-meal-form');
- let suggestions=null,extensions=null,notifications=null,notificationLocked=false,extensionLocked=false; let copyDraft=false,week=null,start=root.dataset.week,draft=null,dirty=false,sourceDraft=null,previewDirty=false,replacing=null,busy=false,needsReview=false,pending=null,uncertain=false,operation=null,currentReview=null,dragged=null,resolveAsk=null;
+ let suggestions=null,extensions=null,notifications=null,notificationLocked=false,extensionLocked=false;
+ // Only the newest week request may render; an older answer that arrives later is dropped.
+ let weekTicket=0,weekLoads=0;
+ let copyDraft=false,week=null,start=root.dataset.week,draft=null,dirty=false,sourceDraft=null,previewDirty=false,replacing=null,busy=false,needsReview=false,pending=null,uncertain=false,operation=null,currentReview=null,dragged=null,resolveAsk=null;
  const csrf=()=>document.querySelector('meta[name="csrf-token"]').content;
  function element(tag,text,className){const node=document.createElement(tag);if(text!=null)node.textContent=text;if(className)node.className=className;return node;}
  function button(text,fn){const node=element('button',text);node.type='button';node.addEventListener('click',fn);return node;}
@@ -88,7 +91,7 @@ const _householdText_planning_js = (source, ...args) => { const i18n = globalThi
   }
   setBusy(busy);
  }
- async function loadWeek(date){if(notificationLocked)return;if(date!==start&&notifications?.hasWork()){if(!await notifications.canLeave())return;notifications.bind(draft?.id||'',draft?.version||0);}if(date!==start&&extensions&&!await extensions.canChangeWeek())return;const data=await api('/api/v1/planning/'+pid+'?week='+encodeURIComponent(date));week=data;start=data.days[0];renderWeek();extensions?.onWeek(week);const url=new URL(location.href);url.searchParams.set('week',start);history.replaceState(null,'',url);}
+ async function loadWeek(date){if(notificationLocked)return;if(date!==start&&notifications?.hasWork()){if(!await notifications.canLeave())return;notifications.bind(draft?.id||'',draft?.version||0);}if(date!==start&&extensions&&!await extensions.canChangeWeek())return;const ticket=++weekTicket;weekLoads++;let data;try{data=await api('/api/v1/planning/'+pid+'?week='+encodeURIComponent(date));}catch(e){if(ticket===weekTicket)throw e;return;}finally{weekLoads--;}if(ticket!==weekTicket)return;week=data;start=data.days[0];renderWeek();extensions?.onWeek(week);const url=new URL(location.href);url.searchParams.set('week',start);history.replaceState(null,'',url);}
  async function openMeal(meal,day,slot){
   if(busy||extensionLocked||!await canReplace())return;
   clearEditor();draft={id:meal?.id||'',version:meal?.version||0,planVersion:week.plan.version,participants:(meal?.participants||[]).map(p=>({...p})),savedComponents:(meal?.components||[]).map(c=>({...c})),components:(meal?.components||[]).map(c=>({...c,key:c.id,snapshot:null}))};
@@ -163,6 +166,6 @@ const _householdText_planning_js = (source, ...args) => { const i18n = globalThi
  extensions=window.HouseholdPlanningExtensions?.create(root,{ask,refresh:()=>loadWeek(start),lock(value){extensionLocked=value;paintLocks();}});
  notifications=window.HouseholdPlanningNotifications?.create(root,{writable,ask,sourceChanged(){$('#planning-refresh').hidden=false;},lock(value){notificationLocked=value;paintLocks();extensions?.setLocked(value||busy||needsReview);}});
  for(const button of root.querySelectorAll('[data-open-planning]'))button.addEventListener('click',()=>{const panel=$('#planning-'+button.dataset.openPlanning);if(!panel)return;panel.open=true;panel.querySelector('h2').focus();panel.scrollIntoView({block:'start'});});
- setInterval(()=>{if(!document.hidden&&!busy&&!hasWork()&&!needsReview&&!root.querySelector('dialog[open]'))loadWeek(start).catch(()=>status(_householdText_planning_js("Automatische Aktualisierung derzeit nicht möglich. Der angezeigte Plan bleibt erhalten.")));},30000);
- (async()=>{try{await loadWeek(start);status(_householdText_planning_js("Sieben Tage, gemeinsame Mahlzeiten und unabhängig bestätigte Rezeptstände."));if(root.dataset.meal){const meal=week.meals.find(m=>m.id===root.dataset.meal)||await api('/api/v1/planning/'+pid+'/meals/'+root.dataset.meal);await openMeal(meal);}}catch(e){error(e.message);}})();
+ setInterval(()=>{if(!document.hidden&&!busy&&!weekLoads&&!hasWork()&&!needsReview&&!root.querySelector('dialog[open]'))loadWeek(start).catch(()=>status(_householdText_planning_js("Automatische Aktualisierung derzeit nicht möglich. Der angezeigte Plan bleibt erhalten.")));},30000);
+ (async()=>{try{await loadWeek(start);status(_householdText_planning_js("Sieben Tage, gemeinsame Mahlzeiten und unabhängig bestätigte Rezeptstände."));if(root.dataset.meal){const meal=week?.meals.find(m=>m.id===root.dataset.meal)||await api('/api/v1/planning/'+pid+'/meals/'+root.dataset.meal);await openMeal(meal);}}catch(e){error(e.message);}})();
 })();

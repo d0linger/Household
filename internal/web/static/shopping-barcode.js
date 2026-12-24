@@ -10,7 +10,7 @@ const _householdText_shopping_barcode_js = (source, ...args) => { const i18n = g
   function formatQuantity(value) {
     const [whole,fraction=''] = String(value).split('.');
     const significant = fraction.replace(/0+$/,'');
-    return significant ? `${whole},${significant}` : whole;
+    return significant ? `${whole}${globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','}${significant}` : whole;
   }
   function camera({secure,media,Detector,video,onCode,onStatus,onActive,later=setTimeout,cancel=clearTimeout}) {
     let revision = 0, stream, timer, expiry;
@@ -37,15 +37,20 @@ const _householdText_shopping_barcode_js = (source, ...args) => { const i18n = g
         await video.play();
         if (current !== revision) return;
         onStatus(_householdText_shopping_barcode_js("Kamera aktiv. Ein Treffer füllt nur das Eingabefeld; danach lokal nachschlagen."));
+        // A code outside the local identity rules, such as a long URL QR code, is skipped and scanning goes on.
+        let skipped = false;
         async function detect() {
           if (current !== revision) return;
           try {
             const matches = await detector.detect(video);
             if (current !== revision) return;
-            if (matches.length) {
-              const code = normalize(matches[0].rawValue); stop(); onCode(code);
+            let code;
+            for (const match of matches) { try { code = normalize(match.rawValue); break; } catch (_) { /* not a supported code */ } }
+            if (code !== undefined) {
+              stop(); onCode(code);
               onStatus(_householdText_shopping_barcode_js("Code übernommen, Kamera gestoppt. Jetzt lokal nachschlagen und prüfen.")); return;
             }
+            if (matches.length && !skipped) { skipped = true; onStatus(_householdText_shopping_barcode_js("Code nicht unterstützt. Die Kamera sucht weiter nach einem Barcode.")); }
             timer = later(()=>void detect(),300);
           } catch (_) { if (current === revision) { stop(); onStatus(_householdText_shopping_barcode_js("Lokale Erkennung nicht möglich. Barcode manuell oder per Handscanner eingeben.")); } }
         }

@@ -144,8 +144,9 @@ func (s *Server) modulePage(w http.ResponseWriter, r *http.Request) {
 		page = 0
 	}
 	query := r.URL.Query().Get("q")
-	if len(query) > 100 {
-		query = query[:100]
+	if !value.ValidSearch(query) {
+		s.fail(w, r, errInvalidSearch)
+		return
 	}
 	rows, err := s.Store.List(r.Context(), identity(r), m, e, query, 50, page*50)
 	if err != nil {
@@ -173,6 +174,10 @@ func (s *Server) modulePage(w http.ResponseWriter, r *http.Request) {
 	if identity(r).CanWrite() {
 		p.References, err = s.references(r, e, p.Record)
 		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if p.Timezone, err = s.entityTimezone(r, e); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -204,6 +209,10 @@ func (s *Server) detailPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p.References, err = s.references(r, e, p.Record)
 	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if p.Timezone, err = s.entityTimezone(r, e); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -260,6 +269,10 @@ func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if !value.ValidSearch(r.URL.Query().Get("q")) {
+		s.fail(w, r, errInvalidSearch)
+		return
+	}
 	rows, err := s.Store.List(r.Context(), identity(r), m, e, r.URL.Query().Get("q"), 100, offset)
 	if err != nil {
 		s.fail(w, r, err)
@@ -443,6 +456,10 @@ func (s *Server) referencesAPI(w http.ResponseWriter, r *http.Request) {
 	m, e, err := s.resolve(r)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if !value.ValidSearch(r.URL.Query().Get("q")) {
+		s.fail(w, r, errInvalidSearch)
 		return
 	}
 	records, err := s.Store.List(r.Context(), identity(r), m, e, r.URL.Query().Get("q"), 100, 0)

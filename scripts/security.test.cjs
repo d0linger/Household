@@ -339,3 +339,25 @@ test('backup follows a newly submitted job when the previous detail body is stil
   assert.equal(f.feedback.textContent, 'Sicherungsauftrag abgeschlossen.');
   assert.equal(f.scheduled, false);
 });
+
+test('copying twice within the reset delay still restores the original copy label', async () => {
+  const events = new Map(), timers = new Map();
+  let sequence = 0;
+  const document = {
+    activeElement: null,
+    addEventListener(name, handler) { events.set(name, handler); },
+    querySelector: selector => selector === '[data-backup-feedback]' ? {dataset: {}} : null,
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/backup.js'), 'utf8'), {
+    document, window: {}, navigator: {clipboard: {writeText: async () => {}}}, AbortSignal,
+    setTimeout(callback, delay) { timers.set(++sequence, {callback, delay}); return sequence; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  const copy = {textContent: 'Kopieren', dataset: {copy: 'synthetic-recovery-value'}};
+  const click = () => events.get('click')({target: {closest: selector => selector === '[data-copy]' ? copy : null}});
+  await click();
+  await click();
+  assert.equal(copy.textContent, 'Kopiert');
+  for (const [id, timer] of [...timers]) if (timer.delay === 2500) { timers.delete(id); timer.callback(); }
+  assert.equal(copy.textContent, 'Kopieren');
+});

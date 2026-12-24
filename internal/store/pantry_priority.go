@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/value"
@@ -16,7 +14,7 @@ type PantryPriorityRow struct {
 }
 
 func (s *Store) PantryPriority(ctx context.Context, id auth.Identity, query, product, afterID, afterDate string, afterUnknown bool) ([]PantryPriorityRow, error) {
-	if len(query) > 300 || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') || product != "" && !value.ValidUUID(product) || afterID != "" && !value.ValidUUID(afterID) {
+	if !value.ValidSearch(query) || product != "" && !value.ValidUUID(product) || afterID != "" && !value.ValidUUID(afterID) {
 		return nil, Invalid{"Gültige Produkt- und Chargenauswahl erforderlich"}
 	}
 	if afterID != "" && !afterUnknown {

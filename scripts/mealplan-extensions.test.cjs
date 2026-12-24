@@ -65,3 +65,49 @@ test('week change requires explicit discard and never rebinds an uncertain write
 test('source review uses the real global source route and previews carry CSRF without writing a receipt',async()=>{
  const calls=[],h=harness(async(url,options)=>{calls.push({url,...options});return response({});});await h.api.read('/source/cccccccc-0000-4000-8000-000000000003');await h.api.review('/autoplan/preview',{slots:[]});assert.equal(calls[0].url,'/api/v1/planning/source/cccccccc-0000-4000-8000-000000000003');assert.equal(calls[1].url,'/api/v1/planning/aaaaaaaa-0000-4000-8000-000000000001/autoplan/preview');assert.equal(calls[1].headers['X-CSRF-Token'],'private-csrf-fixture');assert.equal(h.hub.isPending(),false);assert.equal(h.history.refreshes,0);
 });
+test('English planning mounts every controller because global controller names are never translated',()=>{
+ const created=[],nodes=new Map(),context=vm.createContext({document:{documentElement:{lang:'en'},querySelector(){return{content:'private-csrf-fixture'};}},Intl,Date,console,fetch:async()=>{throw Error('no network in this test');},AbortController,TextEncoder,setTimeout,clearTimeout,crypto:{randomUUID(){return'bbbbbbbb-0000-4000-8000-000000000001';}},URL});
+ context.window=context;
+ for(const name of ['Leftovers','Budget','Calendar','Autoplan'])context['HouseholdPlanning'+name]={create(){created.push(name);return{update(){},lock(){},dirty(){return false;},discard(){}};}};
+ for(const file of ['i18n-catalog.js','i18n.js','planning-extensions.js'])vm.runInContext(fs.readFileSync(require.resolve('../internal/web/static/'+file),'utf8'),context);
+ assert.equal(context.HouseholdI18n.language(),'en');assert.equal(context.HouseholdI18n.t('Reste'),'Leftovers');
+ const root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{hidden:true,disabled:false,textContent:'',addEventListener(){}});return nodes.get(selector);}};
+ context.HouseholdPlanningExtensions.create(root,{lock(){},refresh:async()=>{},ask:async()=>false});
+ assert.deepEqual(created,['Leftovers','Budget','Calendar','Autoplan']);
+});
+test('cancelling a reservation review after a conflict moves focus to the enabled refresh, never to a disabled button',()=>{
+ const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),start=source.indexOf("$('#reservation-cancel').addEventListener('click',"),end=source.indexOf("$('#reservation-confirm').addEventListener(",start);
+ assert.ok(start>=0&&end>start,'Reservation cancel handler exists');
+ for(const [reviewAction,needsRefresh,want] of [['create',true,'#reservation-refresh'],['create',false,'#reservation-review'],['release',false,'#reservation-release']]){
+  const elements=new Map(),context={busy:false,uncertain:false,reviewing:true,reviewAction,needsRefresh,activeElement:null};
+  // Focusing a disabled button does nothing in a browser, so focus would fall back to the page.
+  context.$=selector=>{if(!elements.has(selector))elements.set(selector,{selector,hidden:false,disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;},focus(){if(!this.disabled)context.activeElement=this;}});return elements.get(selector);};
+  context.freeze=()=>{context.$('#reservation-review').disabled=context.needsRefresh;context.$('#reservation-release').disabled=context.busy||context.uncertain||context.reviewing;context.$('#reservation-refresh').disabled=context.busy||context.uncertain||context.reviewing;};
+  vm.createContext(context);vm.runInContext(source.slice(start,end),context);context.$('#reservation-cancel').events.click();
+  assert.equal(context.activeElement?.selector,want,reviewAction+' with refresh needed: '+needsRefresh);
+ }
+});
+test('a refused same-key retry of an uncertain planning write keeps every write locked',async()=>{
+ const calls=[];const h=harness(async(url,options)=>{calls.push(options);if(calls.length===1)throw Error('response lost');return response({error:'Stand geändert'},409);});
+ await assert.rejects(h.api.mutate('/budget',{budget_minor:'0'}));assert.equal(h.hub.isPending(),true);
+ await h.nodes.get('#planning-extension-retry').events.click();
+ assert.equal(calls.length,2);assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
+ assert.equal(h.hub.isPending(),true);assert.equal(h.nodes.get('#planning-extension-retry').hidden,false);
+ assert.match(h.nodes.get('#planning-extension-notice').textContent,/Seite neu laden/);
+ await assert.rejects(h.api.mutate('/budget',{budget_minor:'1'}));assert.equal(calls.length,2);
+});
+test('a refused same-key retry of an uncertain reservation keeps the reservation locked',async()=>{
+ const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function perform(retry=false){'));
+ assert.ok(line,'Reservation perform exists');
+ const elements=new Map(),answers=[Object.assign(Error('response lost'),{}),Object.assign(Error('Stand geändert'),{status:409})],calls=[];
+ const context={busy:false,uncertain:false,reviewing:true,needsRefresh:false,reviewAction:'create',pending:null,draft:['line'],base:'/api/v1/pantry/fixture',current:{source:{timezone:'Europe/Vienna',generation:1,allowed:true},reservation:null},problems:[],
+  $:selector=>{if(!elements.has(selector))elements.set(selector,{hidden:true,textContent:''});return elements.get(selector);},
+  freeze(){},problem(message){context.problems.push(message);},makeBody:()=>({lines:['line']}),crypto:{randomUUID:()=>'cccccccc-0000-4000-8000-000000000001'},document:{querySelector:()=>({content:'private-csrf-fixture'})},
+  api:async(url,options)=>{calls.push(options);throw answers.shift();},_householdText_reservations_js:text=>text};
+ vm.createContext(context);vm.runInContext(line+'\nthis.perform=perform;',context);
+ await context.perform();assert.equal(context.uncertain,true);assert.equal(context.$('#reservation-retry').hidden,false);
+ await context.perform(true);
+ assert.equal(calls.length,2);assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
+ assert.equal(context.uncertain,true);assert.ok(context.pending,'The uncertain request stays pending');assert.equal(context.$('#reservation-retry').hidden,false);
+ assert.match(context.problems.at(-1),/Seite neu laden/);
+});

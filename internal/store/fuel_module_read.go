@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/value"
@@ -95,7 +94,7 @@ func normalizeFuelModuleQuery(query FuelModuleQuery, today string) (FuelModuleQu
 		return query, ErrNotFound
 	}
 	query.Search = strings.TrimSpace(query.Search)
-	if !utf8.ValidString(query.Search) || len(query.Search) > 300 || strings.ContainsRune(query.Search, '\x00') ||
+	if !value.ValidSearch(query.Search) ||
 		query.VehicleID != "" && !value.ValidUUID(query.VehicleID) || query.JobID != "" && !value.ValidUUID(query.JobID) || len(query.Cursor) > 4096 || len(query.Kind) > 40 {
 		return query, Invalid{"Fahrzeugauswahl erneut prüfen"}
 	}

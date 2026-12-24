@@ -10,7 +10,10 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
   const state = {bundle:null, lines:[], removed:[], editable:false, busy:false, dirty:false, pending:null, review:null, fresh:null, categoryKey:null, returnFocus:null};
   const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
   const node = (tag, text, className) => {const result=document.createElement(tag); if(text!==undefined)result.textContent=text; if(className)result.className=className; return result;};
-  const money = minor => minor === null || minor === undefined ? _householdText_expense_editor_js("Noch offen") : (values.minorText(String(minor)) ?? _householdText_expense_editor_js("Nicht darstellbar")) + ' €';
+  // English shows money as "€1,234.56" like every other English amount; German output is unchanged.
+  // A civil booking date such as "2026-12-22" reads "22.12.2026" or "22 Dec 2026".
+  const day = value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))&&globalThis.HouseholdI18n?HouseholdI18n.date(value+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value??'');
+  const money = minor => minor === null || minor === undefined ? _householdText_expense_editor_js("Noch offen") : globalThis.HouseholdI18n?.language()==='en'&&/^-?\d{1,80}$/.test(String(minor)) ? HouseholdI18n.moneyExact(String(minor)) : (values.minorText(String(minor)) ?? _householdText_expense_editor_js("Nicht darstellbar")) + ' €';
   const canEdit = () => state.editable && !state.busy && !state.pending && !state.review;
   function button(label, action) {const result=node('button',label);result.type='button';result.addEventListener('click',action);return result;}
   function status(text) {$('expense-status').textContent=text;$('expense-status').hidden=false;}
@@ -120,7 +123,7 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
   }
   function facts(bundle, container) {
     container.replaceChildren();const h=bundle.header, details=node('dl',undefined,'expense-facts');
-    const rows=[[_householdText_expense_editor_js("Beschreibung"),h.description||_householdText_expense_editor_js("Noch offen")],[_householdText_expense_editor_js("Datum"),h.occurred_on],[_householdText_expense_editor_js("Art"),h.kind==='refund'?_householdText_expense_editor_js("Erstattung"):h.kind==='reversal'?_householdText_expense_editor_js("Storno"):_householdText_expense_editor_js("Ausgabe")],[_householdText_expense_editor_js("Gesamtbetrag"),h.amount_minor?money(h.amount_minor):_householdText_expense_editor_js("Noch offen")],[_householdText_expense_editor_js("Empfänger / Geschäft"),h.payee||_householdText_expense_editor_js("Nicht angegeben")],[_householdText_expense_editor_js("Bezahlt von"),h.payer_label?(h.payer_label+(h.payer_active?'':_householdText_expense_editor_js(" · inaktiv"))):_householdText_expense_editor_js("Nicht bekannt / offen")]];
+    const rows=[[_householdText_expense_editor_js("Beschreibung"),h.description||_householdText_expense_editor_js("Noch offen")],[_householdText_expense_editor_js("Datum"),day(h.occurred_on)],[_householdText_expense_editor_js("Art"),h.kind==='refund'?_householdText_expense_editor_js("Erstattung"):h.kind==='reversal'?_householdText_expense_editor_js("Storno"):_householdText_expense_editor_js("Ausgabe")],[_householdText_expense_editor_js("Gesamtbetrag"),h.amount_minor?money(h.amount_minor):_householdText_expense_editor_js("Noch offen")],[_householdText_expense_editor_js("Empfänger / Geschäft"),h.payee||_householdText_expense_editor_js("Nicht angegeben")],[_householdText_expense_editor_js("Bezahlt von"),h.payer_label?(h.payer_label+(h.payer_active?'':_householdText_expense_editor_js(" · inaktiv"))):_householdText_expense_editor_js("Nicht bekannt / offen")]];
     for(const [label,text] of rows)details.append(node('dt',label),node('dd',text));container.append(details);
     const lines=node('ul',undefined,'expense-review-lines');
     for(const line of bundle.lines)lines.append(node('li',`${line.category_label}${line.category_archived?_householdText_expense_editor_js(" · archiviert"):''} · ${money(line.amount_minor)}${line.note?'\n'+line.note:''}`));
@@ -213,7 +216,7 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     if(!canEdit()||!totals().canPost||inactiveSelections()||!form.reportValidity())return;
     try {
       state.review=input('post');clearError();
-      const review=$('expense-post-content');review.replaceChildren(node('p',`${state.review.header.description} · ${state.review.header.occurred_on} · ${money(totals().total)}`));
+      const review=$('expense-post-content');review.replaceChildren(node('p',`${state.review.header.description} · ${day(state.review.header.occurred_on)} · ${money(totals().total)}`));
       const list=node('ul',undefined,'expense-review-lines');for(const line of state.lines)list.append(node('li',`${line.label} · ${money(values.euroMinor(line.amount_eur))}${line.note?'\n'+line.note:''}`));review.append(list);
       $('expense-post-review').hidden=false;availability();$('expense-post-review').focus();
     }catch(error){showError(error.message);}
