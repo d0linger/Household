@@ -706,8 +706,11 @@ func (s *Service) verifyFactor(ctx context.Context, tx pgx.Tx, user, code string
 // lockAccountRows takes the row locks of a security change that updates the
 // user's sessions and, with user, the user row, before LockSession validates
 // the session. LockSession only share-locks those rows; two changes that
-// share-lock a row and then both update it deadlock. The order matches
-// LockSession: household, sessions (by id), then the user.
+// share-lock a row and then both update it deadlock. Every change that
+// updates a session other than its own (logout and single revokes, password
+// and second-factor changes, signing out the other sessions, removing a
+// passkey) takes these locks first. The order matches LockSession:
+// household, sessions (by id), then the user.
 func lockAccountRows(ctx context.Context, tx pgx.Tx, id Identity, user bool) error {
 	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
 		return err

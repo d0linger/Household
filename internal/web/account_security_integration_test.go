@@ -102,6 +102,72 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("logout and signing out the other sessions of one account", func(t *testing.T) {
+		_, first := policyAccount(t, f, "logout-others", "editor", "first device")
+		second, _, err := f.app.Auth.Login(f.ctx, "logout-others", integrationPassword, "", "127.0.0.1", "second device")
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := func(token string) string {
+			var id string
+			if err := f.owner.QueryRow(f.ctx, "SELECT id::text FROM core.sessions WHERE token_hash=$1", auth.HashToken(token)).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		// Logout locks every session of the account in id order, so the
+		// device that logs out holds its own row when it reaches the other
+		// one. The other device signs out the remaining sessions; when it
+		// share-locked only its own row first, the two waited for each other.
+		leaving, staying := first, second
+		if session(first) > session(second) {
+			leaving, staying = second, first
+		}
+		holder, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(f.ctx) }()
+		if _, err = holder.Exec(f.ctx, "SELECT id FROM core.sessions WHERE id=$1 FOR SHARE", session(staying)); err != nil {
+			t.Fatal(err)
+		}
+		waiting := func(want int) {
+			t.Helper()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				var n int
+				if err := f.owner.QueryRow(f.ctx, "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted").Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n == want {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d requests waiting, want %d", n, want)
+				}
+			}
+		}
+		post := func(path, token string, status chan<- int) {
+			response, _, err := f.request(http.MethodPost, path, token, f.app.Auth.CSRF(token, "session"), "application/x-www-form-urlencoded", strings.NewReader(""), nil)
+			if err != nil {
+				status <- 0
+				return
+			}
+			status <- response.StatusCode
+		}
+		logout, others := make(chan int, 1), make(chan int, 1)
+		go post("/logout", leaving, logout)
+		waiting(1)
+		go post("/settings/security/sessions/revoke-others", staying, others)
+		waiting(2)
+		if err = holder.Rollback(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		// A deadlock between the two would answer 409 to one of them.
+		if got := []int{<-logout, <-others}; !slices.Equal(got, []int{http.StatusSeeOther, http.StatusSeeOther}) {
+			t.Fatalf("logout and signing out the other sessions answered %v, want 303 and 303", got)
+		}
+	})
+
 	t.Run("passkey sign-in trusts the account generation, not clocks", func(t *testing.T) {
 		user, token := policyAccount(t, f, "passkey-clock", "editor", "setup")
 		id, err := f.app.Auth.Resolve(f.ctx, token, false)

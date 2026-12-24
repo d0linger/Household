@@ -108,6 +108,13 @@ func (s *Service) ChangePasskey(ctx context.Context, id Identity, key, name stri
 		return err
 	}
 	defer rollback(ctx, tx)
+	if remove {
+		// Removing a passkey ends the other sessions: take every session
+		// lock of the account first, as logout does.
+		if err = lockAccountRows(ctx, tx, id, false); err != nil {
+			return err
+		}
+	}
 	if err = LockRecentSession(ctx, tx, id); err != nil {
 		return err
 	}
