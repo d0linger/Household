@@ -78,18 +78,20 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	cfg := Config{PaperlessURL: server.URL, PaperlessToken: "private-test-token", PaperlessTag: 17, RootCAs: roots}
-	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{})
+	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{}, nil)
 	if err != nil || len(rows) != 1 || rows[0].Key != "42" || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
 		t.Fatal(rows, cursor, err)
 	}
 	untrusted := cfg
 	untrusted.RootCAs = nil
-	if _, _, err = Paperless(context.Background(), untrusted, Cursor{}); err == nil {
+	if _, _, err = Paperless(context.Background(), untrusted, Cursor{}, nil); err == nil {
 		t.Fatal("untrusted TLS certificate accepted")
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) != 2 {
+	// The newest tagged documents, the one original, then the sweep page,
+	// which does not download the same original twice.
+	if len(requests) != 3 || !strings.Contains(requests[0], "ordering=-id") || !strings.Contains(requests[1], "/api/documents/42/download/") || !strings.Contains(requests[2], "ordering=id&page=1") {
 		t.Fatal(requests)
 	}
 }
@@ -131,8 +133,8 @@ func TestDocumentInputsActualIMAPTLSReadOnlyUIDIdentity(t *testing.T) {
 			case strings.HasPrefix(command, "LOGIN "):
 				_, _ = fmt.Fprintf(conn, "%s OK login\r\n", tag)
 			case strings.HasPrefix(command, "EXAMINE "):
-				_, _ = fmt.Fprintf(conn, "* OK [UIDVALIDITY 77] identity\r\n%s OK [READ-ONLY] selected\r\n", tag)
-			case strings.HasPrefix(command, "UID SEARCH "):
+				_, _ = fmt.Fprintf(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 77] identity\r\n* OK [UIDNEXT 6] predicted\r\n%s OK [READ-ONLY] selected\r\n", tag)
+			case command == "UID SEARCH UID 1:5":
 				_, _ = fmt.Fprintf(conn, "* SEARCH 5\r\n%s OK search\r\n", tag)
 			case command == "UID FETCH 5 (UID BODY.PEEK[])":
 				body := "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=mail.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nmail original\n"))

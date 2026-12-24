@@ -10,7 +10,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,7 +70,11 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	var candidates []documentinput.Candidate
 	next := cursor
 	if !w.Cfg.DocumentInputs.Available(adapter) {
-		return nil
+		// This worker's configuration no longer offers the adapter (it changed
+		// after the poll was scheduled). End the job now: returning without a
+		// result kept it running until its lease ran out and then retried it.
+		// The scheduler enqueues only adapters that are available again.
+		return w.retireDocumentJob(ctx, job, lease, "adapter_unavailable")
 	}
 	switch adapter {
 	case "watch":
@@ -79,7 +82,9 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	case "imap":
 		candidates, next, err = documentinput.IMAP(ctx, w.Cfg.DocumentInputs, cursor)
 	case "paperless":
-		candidates, next, err = documentinput.Paperless(ctx, w.Cfg.DocumentInputs, cursor)
+		candidates, next, err = documentinput.Paperless(ctx, w.Cfg.DocumentInputs, cursor, func(keys []string) (map[string]bool, error) {
+			return w.importedDocumentKeys(ctx, source, keys)
+		})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -120,9 +125,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		}
 		defer func() { _ = root.Close() }()
 		written := []string{}
-		committed := false
+		// The originals stay once the rows that refer to them may be committed.
+		keep := false
 		defer func() {
-			if !committed {
+			if !keep {
 				for _, key := range written {
 					_ = root.Remove(key)
 				}
@@ -142,14 +148,19 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			if reason == "" && (len(candidate.Key) == 0 || len(candidate.Key) > 300) {
 				reason = "document input identity exceeds limit"
 			}
-			// Checked before any receipt lookup or file write, so an invalid name
-			// is skipped instead of rolling back the whole batch.
-			if reason == "" && (!utf8.ValidString(candidate.Key) || !utf8.ValidString(candidate.Name)) {
-				reason = "document input name is not valid UTF-8"
+			// The identity is stored verbatim (import receipt, watch cursor), so text
+			// PostgreSQL rejects skips this item instead of rolling back the batch.
+			// Names are cleaned below and never reject an item.
+			if reason == "" && (!utf8.ValidString(candidate.Key) || strings.IndexByte(candidate.Key, 0) >= 0) {
+				reason = "document input identity is not valid text"
 			}
 			if reason != "" {
 				if w.Log != nil {
 					w.Log.Warn("document input item rejected", "source_id", source, "reason", reason)
+				}
+				if adapter == "paperless" {
+					// Its sweep would download it again on every pass.
+					next.RejectPaperless(candidate.Key)
 				}
 				continue
 			}
@@ -174,17 +185,7 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			}
 			written = append(written, key)
 			rid, aid := value.UUID(), value.UUID()
-			name := filepath.Base(strings.ReplaceAll(candidate.Name, "\\", "/"))
-			if !utf8.ValidString(name) {
-				return errors.New("invalid document input filename")
-			}
-			runes := []rune(name)
-			if len(runes) > 180 {
-				name = string(runes[:180])
-			}
-			if name == "" || name == "." {
-				name = "Neues Dokument"
-			}
+			name := documentinput.DisplayName(candidate.Name)
 			_, e = tx.Exec(ctx, `INSERT INTO documents.documents(id,household_id,title,created_by) VALUES($1,$2,$3,$4)`, rid, household, name, actor)
 			if e != nil {
 				return e
@@ -222,8 +223,8 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		if tag.RowsAffected() != 1 {
 			return nil
 		}
-		e = tx.Commit(ctx)
-		committed = e == nil
+		e = audit.CommitDetached(ctx, tx)
+		keep = e == nil || !audit.CommitFailed(e)
 		return e
 	}
 	if e != nil {
@@ -251,4 +252,22 @@ func documentInputMedia(raw []byte) (string, error) {
 		return "", errors.New("document input image is corrupt")
 	}
 	return "image/" + format, nil
+}
+
+// importedDocumentKeys reports which of keys the source has already imported,
+// so its Paperless sweep does not download them again.
+func (w *Worker) importedDocumentKeys(ctx context.Context, source string, keys []string) (map[string]bool, error) {
+	rows, err := w.Pool.Query(ctx, `SELECT DISTINCT remote_key FROM documents.import_receipts WHERE source_id=$1 AND remote_key=ANY($2)`, source, keys)
+	if err != nil {
+		return nil, err
+	}
+	imported, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(imported))
+	for _, key := range imported {
+		known[key] = true
+	}
+	return known, nil
 }

@@ -83,6 +83,7 @@ func (w *Worker) fuelOCR(ctx context.Context, source store.FuelCaptureSource) (s
 		raster.limit = 16 << 20
 		command.Stdout = &raster
 		command.Stderr = &fuelOCRBuffer{limit: 8192}
+		command.WaitDelay = time.Second
 		if err = command.Run(); err != nil {
 			return "", err
 		}
@@ -100,6 +101,7 @@ func (w *Worker) fuelOCR(ctx context.Context, source store.FuelCaptureSource) (s
 	output.limit = 65536
 	command.Stdout = &output
 	command.Stderr = &fuelOCRBuffer{limit: 8192}
+	command.WaitDelay = time.Second
 	if err = command.Run(); err != nil {
 		return "", err
 	}

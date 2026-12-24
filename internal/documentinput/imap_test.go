@@ -1,9 +1,17 @@
 package documentinput
 
 import (
+	"bufio"
 	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMessageAttachmentsDecodeAndRejectOversizedOrCorruptMIME(t *testing.T) {
@@ -19,6 +27,22 @@ func TestMessageAttachmentsDecodeAndRejectOversizedOrCorruptMIME(t *testing.T) {
 	giant := strings.Replace(message, base64.StdEncoding.EncodeToString(original), base64.StdEncoding.EncodeToString(make([]byte, (10<<20)+1)), 1)
 	if _, err = messageAttachments([]byte(giant)); err == nil {
 		t.Fatal("oversized attachment accepted")
+	}
+}
+
+func TestMessageAttachmentsKeepRawNamesForDisplayNameCleaning(t *testing.T) {
+	t.Parallel()
+	// RFC 2231 percent-encoding lets any sender put NUL into a filename, and
+	// mime.ParseMediaType passes it through. The adapter reports the raw name;
+	// the worker stores only DisplayName's cleaned form.
+	original := []byte("%PDF-1.4\nnamed original\n")
+	message := "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*=utf-8''evil%00name.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(original)
+	attachments, err := messageAttachments([]byte(message))
+	if err != nil || len(attachments) != 1 || attachments[0].Name != "evil\x00name.pdf" || string(attachments[0].Bytes) != string(original) {
+		t.Fatalf("attachments=%q err=%v", attachments, err)
+	}
+	if got := DisplayName(attachments[0].Name); got != "evilname.pdf" {
+		t.Fatalf("cleaned name %q", got)
 	}
 }
 
@@ -40,5 +64,280 @@ func TestInputConfigurationRequiresTLSAndExplicitScope(t *testing.T) {
 	}
 	if (Config{}).Validate() != nil {
 		t.Fatal("default integrations must remain disabled")
+	}
+}
+
+// pipeIMAP is a scripted read-only IMAP4rev1 server for one session over
+// net.Pipe. Like a real server, it answers a UID SEARCH with every matching
+// UID on one line, however long that line gets.
+type pipeIMAP struct {
+	validity uint32
+	nextUID  uint32 // 0 leaves UIDNEXT out of the EXAMINE response
+	exists   int    // negative leaves EXISTS out
+	uids     []uint32
+	// fetched replaces the untagged FETCH data of a UID; "" sends none.
+	fetched map[uint32]string
+	// cut names a UID whose FETCH sends half a literal, then hangs up.
+	cut      uint32
+	commands []string
+}
+
+func pipeMail(uid uint32) string {
+	n := strconv.FormatUint(uint64(uid), 10)
+	return "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=uid-" + n + ".pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nmessage "+n+"\n")) + "\r\n"
+}
+
+// poll runs imapPoll against the server and returns the commands it saw.
+func (s *pipeIMAP) poll(t *testing.T, cursor Cursor) ([]Candidate, Cursor, []string, error) {
+	t.Helper()
+	s.commands = nil
+	client, server := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.serve(server)
+	}()
+	if err := client.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{IMAPAddress: "imap.test:993", IMAPUser: "reader", IMAPPassword: "pipe-test-password", IMAPMailbox: "Household"}
+	rows, next, err := imapPoll(client, cfg, cursor)
+	_ = client.Close()
+	<-done
+	return rows, next, s.commands, err
+}
+
+func (s *pipeIMAP) serve(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "* OK scripted IMAP ready\r\n"); err != nil {
+		return
+	}
+	reader := bufio.NewReader(conn)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		tag, command, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		s.commands = append(s.commands, command)
+		reply := tag + " BAD read-only test server\r\n"
+		switch {
+		case strings.HasPrefix(command, "LOGIN "):
+			reply = tag + " OK logged in\r\n"
+		case strings.HasPrefix(command, "EXAMINE "):
+			reply = fmt.Sprintf("* OK [UIDVALIDITY %d] stable\r\n", s.validity)
+			if s.exists >= 0 {
+				reply = fmt.Sprintf("* %d EXISTS\r\n", s.exists) + reply
+			}
+			if s.nextUID > 0 {
+				reply += fmt.Sprintf("* OK [UIDNEXT %d] predicted\r\n", s.nextUID)
+			}
+			reply += tag + " OK [READ-ONLY] examined\r\n"
+		case strings.HasPrefix(command, "UID SEARCH UID "):
+			if found, ok := s.search(strings.TrimPrefix(command, "UID SEARCH UID ")); ok {
+				reply = "* SEARCH" + found + "\r\n" + tag + " OK searched\r\n"
+			}
+		case strings.HasPrefix(command, "UID FETCH ") && strings.HasSuffix(command, " (UID BODY.PEEK[])"):
+			uid, parseErr := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(command, "UID FETCH "), " (UID BODY.PEEK[])"), 10, 32)
+			if parseErr != nil {
+				break
+			}
+			if s.cut != 0 && uint32(uid) == s.cut {
+				_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID %d BODY[] {100}\r\n%%PDF", uid)
+				return
+			}
+			data, replaced := s.fetched[uint32(uid)]
+			if sequence := slices.Index(s.uids, uint32(uid)) + 1; !replaced && sequence > 0 {
+				body := pipeMail(uint32(uid))
+				data = fmt.Sprintf("* %d FETCH (UID %d BODY[] {%d}\r\n%s)\r\n", sequence, uid, len(body), body)
+			}
+			reply = data + tag + " OK fetched\r\n"
+		}
+		if _, err = io.WriteString(conn, reply); err != nil {
+			return
+		}
+	}
+}
+
+// search answers "a:b", "a" or "*" (the largest UID in use) like RFC 3501
+// 9: a range covers the same UIDs in either order.
+func (s *pipeIMAP) search(set string) (string, bool) {
+	largest := uint32(0)
+	if len(s.uids) > 0 {
+		largest = s.uids[len(s.uids)-1]
+	}
+	parse := func(part string) (uint32, bool) {
+		if part == "*" {
+			return largest, true
+		}
+		number, err := strconv.ParseUint(part, 10, 32)
+		return uint32(number), err == nil && number > 0
+	}
+	first, last, isRange := strings.Cut(set, ":")
+	low, ok := parse(first)
+	high := low
+	if isRange && ok {
+		high, ok = parse(last)
+	}
+	if !ok {
+		return "", false
+	}
+	if low > high {
+		low, high = high, low
+	}
+	var found strings.Builder
+	for _, uid := range s.uids {
+		if uid >= low && uid <= high {
+			found.WriteString(" " + strconv.FormatUint(uint64(uid), 10))
+		}
+	}
+	return found.String(), true
+}
+
+func pipeUIDs(first, last uint32) []uint32 {
+	uids := make([]uint32, 0, last-first+1)
+	for uid := first; uid <= last; uid++ {
+		uids = append(uids, uid)
+	}
+	return uids
+}
+
+func candidateKeys(rows []Candidate) []string {
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		key := row.Key
+		if row.Rejected != "" {
+			key += " rejected: " + row.Rejected
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func searches(commands []string) []string {
+	return slices.DeleteFunc(slices.Clone(commands), func(command string) bool { return !strings.HasPrefix(command, "UID SEARCH ") })
+}
+
+// One UID SEARCH over 3,000 messages answers on a ~14 KiB line, over the 8 KiB
+// response line limit, so intake on an existing mailbox never started
+// (A-N07.3, G033). Searches stay within bounded UID windows instead.
+func TestIMAPPollSearchesBoundedUIDWindows(t *testing.T) {
+	t.Parallel()
+	server := &pipeIMAP{validity: 9, nextUID: 3001, exists: 3000, uids: pipeUIDs(1, 3000)}
+	// A new UIDVALIDITY restarts the mailbox from the first UID.
+	rows, cursor, commands, err := server.poll(t, Cursor{UIDValidity: 8, LastUID: 2999})
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/1/1", "9/2/1", "9/3/1"}) || cursor.UIDValidity != 9 || cursor.LastUID != 3 {
+		t.Fatalf("first poll rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+	}
+	if string(rows[0].Bytes) != "%PDF-1.4\nmessage 1\n" || rows[0].Name != "uid-1.pdf" {
+		t.Fatalf("first attachment %q %q", rows[0].Name, rows[0].Bytes)
+	}
+	if got := searches(commands); !slices.Equal(got, []string{"UID SEARCH UID 1:500"}) {
+		t.Fatalf("searches %q", got)
+	}
+	rows, cursor, commands, err = server.poll(t, cursor)
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/4/1", "9/5/1", "9/6/1"}) || cursor.LastUID != 6 || !slices.Equal(searches(commands), []string{"UID SEARCH UID 4:503"}) {
+		t.Fatalf("next poll rows=%q cursor=%+v searches=%q err=%v", candidateKeys(rows), cursor, searches(commands), err)
+	}
+	rows, cursor, commands, err = server.poll(t, Cursor{UIDValidity: 9, LastUID: 2998})
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/2999/1", "9/3000/1"}) || cursor.LastUID != 3000 || !slices.Equal(searches(commands), []string{"UID SEARCH UID 2999:3000"}) {
+		t.Fatalf("last window rows=%q cursor=%+v searches=%q err=%v", candidateKeys(rows), cursor, searches(commands), err)
+	}
+	rows, cursor, commands, err = server.poll(t, cursor)
+	if err != nil || len(rows) != 0 || cursor.LastUID != 3000 || len(searches(commands)) != 0 {
+		t.Fatalf("caught-up poll rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+	}
+}
+
+func TestIMAPPollMovesPastEmptyUIDWindows(t *testing.T) {
+	t.Parallel()
+	sparse := &pipeIMAP{validity: 9, nextUID: 1701, exists: 2, uids: []uint32{2, 1700}}
+	rows, cursor, commands, err := sparse.poll(t, Cursor{UIDValidity: 9, LastUID: 2})
+	want := []string{"UID SEARCH UID 3:502", "UID SEARCH UID 503:1002", "UID SEARCH UID 1003:1502", "UID SEARCH UID 1503:1700"}
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/1700/1"}) || cursor.LastUID != 1700 || !slices.Equal(searches(commands), want) {
+		t.Fatalf("sparse rows=%q cursor=%+v searches=%q err=%v", candidateKeys(rows), cursor, searches(commands), err)
+	}
+	// UIDs below UIDNEXT that hold no message never will, so the cursor keeps
+	// what one poll skipped even without new messages, within a bounded number
+	// of searches.
+	gap := &pipeIMAP{validity: 9, nextUID: 50001, exists: 1, uids: []uint32{2}}
+	rows, cursor, commands, err = gap.poll(t, Cursor{UIDValidity: 9, LastUID: 2})
+	got := searches(commands)
+	if err != nil || len(rows) != 0 || cursor.LastUID != 20002 || len(got) != 40 || got[0] != "UID SEARCH UID 3:502" || got[39] != "UID SEARCH UID 19503:20002" {
+		t.Fatalf("gap rows=%q cursor=%+v searches=%d err=%v", candidateKeys(rows), cursor, len(got), err)
+	}
+	if _, cursor, commands, err = gap.poll(t, cursor); err != nil || cursor.LastUID != 40002 || searches(commands)[0] != "UID SEARCH UID 20003:20502" {
+		t.Fatalf("gap continuation cursor=%+v err=%v", cursor, err)
+	}
+}
+
+// RFC 2060 servers may leave UIDNEXT out; "UID SEARCH UID *" then bounds the
+// windows by the largest UID in use.
+func TestIMAPPollBoundsWindowsWithoutUIDNEXT(t *testing.T) {
+	t.Parallel()
+	legacy := &pipeIMAP{validity: 9, exists: 2, uids: []uint32{4, 9}}
+	rows, cursor, commands, err := legacy.poll(t, Cursor{})
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/4/1", "9/9/1"}) || cursor.LastUID != 9 || !slices.Equal(searches(commands), []string{"UID SEARCH UID *", "UID SEARCH UID 1:9"}) {
+		t.Fatalf("legacy rows=%q cursor=%+v searches=%q err=%v", candidateKeys(rows), cursor, searches(commands), err)
+	}
+	empty := &pipeIMAP{validity: 9, exists: 0}
+	rows, cursor, commands, err = empty.poll(t, Cursor{})
+	if err != nil || len(rows) != 0 || cursor.UIDValidity != 9 || cursor.LastUID != 0 || len(searches(commands)) != 0 {
+		t.Fatalf("empty rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+	}
+}
+
+// A message over the 15 MiB literal limit used to fail every poll with the old
+// cursor, so intake stalled on it forever (A-N07.1). It is rejected on its own
+// and the next poll continues after it.
+func TestIMAPPollRejectsAnOversizedMessageAndMovesOn(t *testing.T) {
+	t.Parallel()
+	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, fetched: map[uint32]string{
+		6: fmt.Sprintf("* 2 FETCH (UID 6 BODY[] {%d}\r\n", imapMessageLimit+1),
+	}}
+	rows, cursor, commands, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+	want := []string{"9/5/1", "9/6/0 rejected: IMAP message exceeds the message size limit"}
+	if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.LastUID != 6 || slices.Contains(commands, "UID FETCH 7 (UID BODY.PEEK[])") {
+		t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+	}
+	if len(rows[1].Bytes) != 0 {
+		t.Fatal("rejected message carried bytes")
+	}
+	rows, cursor, _, err = server.poll(t, cursor)
+	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/7/1"}) || cursor.LastUID != 7 {
+		t.Fatalf("next poll rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+	}
+}
+
+// A completed FETCH without the requested body (NIL body, or expunged since
+// the search) cannot succeed on retry; it no longer fails the poll.
+func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]string{
+		"nil body":            "* 1 FETCH (UID 5 BODY[] NIL)\r\n",
+		"expunged":            "",
+		"other message's UID": fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}}
+			rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+			want := []string{"9/5/0 rejected: IMAP message body or requested UID missing", "9/6/1"}
+			if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.LastUID != 6 {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+}
+
+// Transport, authentication and protocol failures still fail the poll with
+// the old cursor.
+func TestIMAPPollKeepsTheCursorOnSessionFailures(t *testing.T) {
+	t.Parallel()
+	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, cut: 6}
+	start := Cursor{UIDValidity: 9, LastUID: 4}
+	rows, cursor, _, err := server.poll(t, start)
+	if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
 }

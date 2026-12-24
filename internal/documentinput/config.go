@@ -91,4 +91,7 @@ type Cursor struct {
 	// SettlingFile identifies the observed file where the platform allows it,
 	// so a replacement with the same name, size and time settles anew.
 	SettlingFile string `json:"settling_file,omitempty"`
+	// PaperlessRejected lists recent Paperless documents that cannot be
+	// imported, so the sweep does not download them again.
+	PaperlessRejected []int64 `json:"paperless_rejected,omitempty"`
 }

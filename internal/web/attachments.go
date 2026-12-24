@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"household/internal/audit"
 	"household/internal/auth"
 	"household/internal/store"
 	"household/internal/value"
@@ -71,6 +72,11 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 	return clean.Bytes(), kind, nil
 }
 
+// uploadParses bounds the uploads whose multipart bodies are parsed at the
+// same time: a parsed body stays in memory, up to the 12 MiB request limit,
+// until its handler returns.
+var uploadParses = make(chan struct{}, 4)
+
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.Store.Gate.RLock()
 	defer s.Store.Gate.RUnlock()
@@ -86,6 +92,13 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	rid := r.PathValue("id")
 	if !value.ValidUUID(rid) {
 		s.fail(w, r, store.ErrNotFound)
+		return
+	}
+	// The first form access parses the whole body.
+	select {
+	case uploadParses <- struct{}{}:
+		defer func() { <-uploadParses }()
+	case <-r.Context().Done():
 		return
 	}
 	generation, _ := strconv.ParseInt(r.FormValue("generation"), 10, 64)
@@ -243,9 +256,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	committed := false
+	// The file stays once the attachment row may be committed.
+	keep := false
 	defer func() {
-		if !committed {
+		if !keep {
 			_ = root.Remove(key)
 		}
 	}()
@@ -314,13 +328,15 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		err = tx.Commit(r.Context())
+		// A closed request must not cut the commit short; after a commit with
+		// an unknown outcome the file stays for the orphan scan to judge.
+		err = audit.CommitDetached(r.Context(), tx)
+		keep = err == nil || !audit.CommitFailed(err)
 	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	committed = true
 	if m.ID == "documents" {
 		writeJSON(w, http.StatusCreated, documentReceipt)
 		return
