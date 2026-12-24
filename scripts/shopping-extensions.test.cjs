@@ -188,3 +188,18 @@ test('a filter typed while another offline action is busy still renders the filt
  release();await busyAction;await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);
 });
+test('a pending filter renders after a failed offline action without hiding that action error',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const elements=new Map(),renders=[],errors=[];let release;
+ const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
+  clearError(){context.errorShown=false;},fail(failure){context.errorShown=true;errors.push(failure.message);},
+  filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
+  $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
+ vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
+ const failing=context.action(()=>new Promise((resolve,reject)=>{release=()=>reject(Error('Speichern abgelehnt'));}));
+ context.$('so-filter').value='Milch';context.$('so-filter').events.input();
+ release();await failing;await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(errors,['Speichern abgelehnt']);assert.equal(context.errorShown,true,'The failed action keeps its error visible');
+ assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);assert.equal(context.$('so-save').disabled,false);
+});
