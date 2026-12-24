@@ -701,6 +701,65 @@ func TestPaperlessSweepGoesOnWhenTheNewestListFails(t *testing.T) {
 	}
 }
 
+// A failing newest original stopped the newest documents when it used up
+// their time (a download that runs into the request timeout) or their
+// downloads (several failing originals), and the sweep held on the failed
+// document's page, so the newer documents were not asked for as long as it
+// failed. What the poll has left after the sweep now goes to the newest
+// documents, newest first, also when the sweep's page list fails; a failed
+// original is asked for once per poll, and again by the next poll.
+func TestPaperlessNewestDocumentsAfterAFailureStillDownload(t *testing.T) {
+	t.Parallel()
+	fast := []string{"download 6", "download 7", "download 8", "download 9", "download 10"}
+	for name, test := range map[string]struct {
+		last     int64
+		imported int
+		failing  []string
+		cost     time.Duration
+		keys     []string
+		retried  []string
+	}{
+		"slow failure":       {14, 9, []string{"download 10"}, paperlessRequestTimeout, []string{"14", "13", "12", "11"}, []string{"10"}},
+		"five fast failures": {15, 5, fast, 0, []string{"15", "14", "13", "12", "11"}, []string{"6", "7", "8", "9", "10"}},
+		"five fast failures and a failing page list": {15, 5, append(slices.Clone(fast), "list id 1"), 0, []string{"15", "14", "13", "12", "11"}, []string{"6", "7", "8", "9", "10"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, test.last, 64))
+			imported := map[string]bool{}
+			for id := 1; id <= test.imported; id++ {
+				imported[strconv.Itoa(id)] = true
+			}
+			for _, request := range test.failing {
+				inventory.setFailing(request, true)
+			}
+			// The worker gives a poll 48 seconds.
+			clock := inventory.timed(t, 48*time.Second, func(request string) time.Duration {
+				if slices.Contains(test.failing, request) {
+					return test.cost
+				}
+				return 0
+			})
+			keys, cursor, err := inventory.pollFailing(t, clock, cfg, Cursor{Page: 1}, imported)
+			requests := inventory.seen()
+			if !isPartial(err) || !slices.Equal(keys, test.keys) || cursor.Page != 1 || len(slices.Compact(slices.Sorted(slices.Values(requests)))) != len(requests) {
+				t.Fatalf("failing poll: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, requests)
+			}
+			for _, request := range test.failing {
+				if !slices.Contains(requests, request) {
+					t.Fatalf("failing poll did not ask for %s: requests=%q", request, requests)
+				}
+				inventory.setFailing(request, false)
+			}
+			clock = inventory.timed(t, 48*time.Second, nil)
+			keys, cursor, err = inventory.pollFailing(t, clock, cfg, cursor, imported)
+			if err != nil || !slices.Equal(keys, test.retried) || cursor.Page != 2 {
+				t.Fatalf("next poll: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+			}
+		})
+	}
+}
+
 // A failure of the sweep, of its page list or of one of its originals,
 // failed the poll and dropped the newest documents the poll had downloaded.
 // They are kept, and so is the rest of the sweep page; a page that lists a
