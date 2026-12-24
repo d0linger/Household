@@ -20,6 +20,7 @@
 <button class="primary wide">{{t "Anmelden"}} <span aria-hidden="true">→</span></button></form><div class="passkey-login"><button type="button" data-passkey-login>{{t "Mit Passkey anmelden"}}</button><p data-passkey-status role="status" hidden></p></div><script nonce="{{.Nonce}}" src="{{index .Asset "security.js"}}" defer></script>{{end}}</section>
 {{else if eq .View "password"}}<section class="panel narrow"><p class="eyebrow">{{t "KONTO SCHÜTZEN"}}</p><h1>{{t "Ein eigenes Passwort"}}</h1><p>{{t "Wähle mindestens 14 Zeichen, höchstens 72 Bytes. Danach meldest du dich erneut an."}}</p><form method="post" action="/change-password">{{template "csrf" .}}<label>{{t "Aktuelles Passwort"}}<input type="password" name="current" autocomplete="current-password" required></label><label>{{t "Neues Passwort"}}<input type="password" name="next" autocomplete="new-password" minlength="14" required></label><button class="primary">{{t "Passwort speichern"}}</button></form></section>
 {{else if eq .View "today"}}{{template "today" .}}
+{{else if eq .View "not-found"}}{{template "not-found" .}}
 {{else if eq .View "workspace-manage"}}{{template "workspace-manage" .}}
 {{else if or (eq .View "module") (eq .View "detail")}}{{template "module-page" .}}
 {{else if eq .View "pantry"}}{{template "pantry" .}}

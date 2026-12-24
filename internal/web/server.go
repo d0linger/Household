@@ -417,7 +417,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerBackupRoutes(mux)
 	s.registerExportRoutes(mux)
 	mux.HandleFunc("GET /maintenance/status", s.maintenanceStatus)
-	return s.middleware(s.maintenanceGate(mux))
+	return s.middleware(s.maintenanceGate(s.unknownPages(mux)))
 }
 
 func (s *Server) Stop() { s.shutting.Store(true) }
@@ -846,6 +846,16 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			body["code"] = "reauth_required"
 		}
 		writeJSON(w, status, body)
+		return
+	}
+	if status == http.StatusNotFound && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// A missing page or record refused no input: say that nothing is
+		// there and lead back to its module and the household start.
+		p := s.page(r, "Nicht gefunden")
+		p.View = "not-found"
+		p.Extra = notFoundModule(r.URL.Path)
+		w.WriteHeader(status)
+		s.render(w, r, p)
 		return
 	}
 	p := s.page(r, "Vorgang prüfen")
