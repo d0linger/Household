@@ -2682,3 +2682,7 @@ Validation of these fixes:
 - [x] Against isolated PostgreSQL 18: `TestUploadWaitsForAParseSlot`, `TestNativeUploadWaitsForAParseSlotBeforeItsBodyIsRead` and `TestNativeUploadRemovesItsTemporaryFiles` pass; on the previous code the two new tests failed.
 - [x] Quick validation of the branch: the localization check (8894 translations), the localization tests, `npm test` (566 tests), `check-workflows`, actionlint, gofmt and `go test ./...` pass, golangci-lint 2.15.0 reports 0 issues with and without the integration tags, and `go vet` and the unit tests pass in the Go 1.27.5 Linux image.
 
+Round 2 (incremental review of 01573d1) raised one architecture finding:
+
+- [x] Once a contract inspection had passed, inspections that did not finish kept that pass with no age limit, so `/health/ready` could keep certifying contracts that had not been inspected for hours. A pass now counts for 30 minutes after its inspection finished. After that, readiness fails until an inspection passes, and the inspection that finds the pass too old logs one warning. `TestWatchReadinessInterruptedInspectionsKeepAPassOnlyUntilItIsTooOld` and the new age cases of `TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase` failed on the previous code, given the names the tests use, and pass now. The other readiness, probe and route unit tests pass.
+

@@ -187,7 +187,7 @@ func TestReadinessProbeStopsWaitingWhenCanceled(t *testing.T) {
 	s.readiness.once.Do(func() { s.readiness.slot = make(chan struct{}, 1) })
 	// A passed contract verdict and a fresh ready cache: only the cancellation
 	// can make these probes report not ready.
-	s.readiness.verdict.Store(&contractVerdict{passed: true})
+	s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
 	s.readiness.checkSchemas = func(context.Context) error {
 		t.Error("a fresh cached result must be shared, not checked again")
 		return nil
@@ -234,7 +234,7 @@ func TestReadinessProbeSharesItsSchemaCheckAndLogsAFailureOnce(t *testing.T) {
 		if probe() || checks != 0 {
 			t.Fatal("a probe without a contract verdict must answer without a schema check", checks)
 		}
-		s.readiness.verdict.Store(&contractVerdict{passed: true})
+		s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
 		if first, second := probe(), probe(); first || second || checks != 1 {
 			t.Fatal("a failed schema check must withdraw readiness and be shared for the TTL", checks)
 		}
@@ -255,7 +255,7 @@ func TestReadinessProbeSharesItsSchemaCheckAndLogsAFailureOnce(t *testing.T) {
 		if probe() || checks != 3 {
 			t.Fatal("a failed contract verdict must withdraw readiness at once", checks)
 		}
-		s.readiness.verdict.Store(&contractVerdict{passed: true})
+		s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
 		failure = incompatible
 		synctest.Sleep(readinessTTL)
 		if probe() || strings.Count(logs.String(), "readiness: schema check failed") != 2 {
@@ -282,11 +282,11 @@ func TestReadyRouteNeedsAPassedVerdictAndNoPauseOrShutdown(t *testing.T) {
 		pause, stopped bool
 		status         int
 	}{
-		{"ready", &contractVerdict{passed: true}, false, false, http.StatusOK},
+		{"ready", &contractVerdict{passed: true, at: time.Now()}, false, false, http.StatusOK},
 		{"no completed inspection", nil, false, false, http.StatusServiceUnavailable},
 		{"failed inspection", &contractVerdict{}, false, false, http.StatusServiceUnavailable},
-		{"live restore pause", &contractVerdict{passed: true}, true, false, http.StatusServiceUnavailable},
-		{"shutdown", &contractVerdict{passed: true}, false, true, http.StatusServiceUnavailable},
+		{"live restore pause", &contractVerdict{passed: true, at: time.Now()}, true, false, http.StatusServiceUnavailable},
+		{"shutdown", &contractVerdict{passed: true, at: time.Now()}, false, true, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

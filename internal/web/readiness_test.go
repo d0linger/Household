@@ -127,6 +127,7 @@ func (f *readinessFixture) pass(t *testing.T) {
 
 func TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase(t *testing.T) {
 	t.Parallel()
+	now := time.Now()
 	for _, tc := range []struct {
 		name       string
 		verdict    *contractVerdict
@@ -134,10 +135,12 @@ func TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase(t *testing.T) {
 		want       bool
 	}{
 		{"no completed inspection", nil, 0, false},
-		{"failed", &contractVerdict{}, 0, false},
-		{"passed", &contractVerdict{passed: true}, 0, true},
-		{"passed in the current pause generation", &contractVerdict{passed: true, pause: 42}, 42, true},
-		{"passed before the latest live restore pause", &contractVerdict{passed: true}, 42, false},
+		{"failed", &contractVerdict{at: now}, 0, false},
+		{"passed", &contractVerdict{passed: true, at: now}, 0, true},
+		{"passed in the current pause generation", &contractVerdict{passed: true, pause: 42, at: now}, 42, true},
+		{"passed before the latest live restore pause", &contractVerdict{passed: true, at: now}, 42, false},
+		{"passed a minute within the maximum age", &contractVerdict{passed: true, at: now.Add(time.Minute - contractMaxAge)}, 0, true},
+		{"passed the maximum age ago", &contractVerdict{passed: true, at: now.Add(-contractMaxAge)}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -316,6 +319,49 @@ func TestWatchReadinessInterruptedInspectionKeepsThePreviousVerdict(t *testing.T
 			})
 		})
 	}
+}
+
+// TestWatchReadinessInterruptedInspectionsKeepAPassOnlyUntilItIsTooOld lets
+// every inspection after a pass run into a statement timeout. The pass holds
+// while it is younger than contractMaxAge; after that readiness fails until an
+// inspection passes again, and the expiry is logged once.
+func TestWatchReadinessInterruptedInspectionsKeepAPassOnlyUntilItIsTooOld(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newReadinessFixture()
+		f.watch(t)
+		f.pass(t)
+		passed := time.Now()
+		interrupted := fmt.Errorf("inspect vehicle module contract: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+		for kept := 0; ; kept++ {
+			_, answer := f.next()
+			old := time.Since(passed) >= contractMaxAge
+			answer <- interrupted
+			synctest.Wait()
+			if ready := f.ready(t); ready == old {
+				t.Fatalf("ready = %v after an interrupted inspection %v after the pass", ready, time.Since(passed))
+			}
+			if old {
+				if kept == 0 {
+					t.Fatal("no interrupted inspection kept the young pass")
+				}
+				break
+			}
+		}
+		const expired = "readiness: the last passed contract inspection is too old; reporting unavailable until one passes"
+		_, answer := f.next()
+		answer <- interrupted
+		synctest.Wait()
+		if f.ready(t) || strings.Count(f.logs.String(), expired) != 1 {
+			t.Fatalf("an expired pass must stay withdrawn and be logged once: %s", f.logs.String())
+		}
+		_, answer = f.next()
+		answer <- nil
+		synctest.Wait()
+		if !f.ready(t) || strings.Count(f.logs.String(), "readiness: contract inspection passed") != 2 {
+			t.Fatalf("a new pass must restore readiness and be logged: %s", f.logs.String())
+		}
+	})
 }
 
 func TestWatchReadinessBacksOffAndResetsAfterAPass(t *testing.T) {
