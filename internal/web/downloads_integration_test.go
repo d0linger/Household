@@ -3,15 +3,82 @@
 package web
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
 	"household/internal/value"
 )
+
+// blockedWriter holds the first body write until release is closed, so a
+// test can look at what a handler still holds while it sends.
+type blockedWriter struct {
+	header  http.Header
+	status  int
+	body    bytes.Buffer
+	once    sync.Once
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (w *blockedWriter) Header() http.Header { return w.header }
+
+func (w *blockedWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *blockedWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	w.once.Do(func() {
+		close(w.writing)
+		<-w.release
+	})
+	return w.body.Write(p)
+}
+
+// sendHoldsNoGate serves path with f's session straight to the handler and,
+// while the handler sends the body, checks that a module change could take
+// the store gate. A download that kept its read lock while a slow client
+// fetched it would make every module change wait for that client.
+func sendHoldsNoGate(t *testing.T, f *integrationFixture, path string) {
+	t.Helper()
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodGet, f.server.URL+path, nil)
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: f.token})
+	w := &blockedWriter{header: http.Header{}, writing: make(chan struct{}), release: make(chan struct{})}
+	handler := f.app.Handler()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(w, request)
+	}()
+	select {
+	case <-w.writing:
+	case <-done:
+		t.Fatalf("%s answered %d without a body", path, w.status)
+	case <-time.After(time.Minute):
+		close(w.release)
+		t.Fatalf("%s never started its body", path)
+	}
+	locked := f.app.Store.Gate.TryLock()
+	if locked {
+		f.app.Store.Gate.Unlock()
+	}
+	close(w.release)
+	<-done
+	if w.status != http.StatusOK {
+		t.Fatalf("%s answered %d: %s", path, w.status, w.body.String())
+	}
+	if !locked {
+		t.Fatalf("%s held the store gate while it sent the body", path)
+	}
+}
 
 // Prepared downloads get a fresh write deadline when they are sent, so the
 // time spent building them no longer uses up the server write timeout, and
@@ -65,5 +132,26 @@ func TestPreparedDownloads(t *testing.T) {
 		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "5" {
 			t.Fatalf("document export with every export slot taken: %v %s %v", response, body, err)
 		}
+	})
+
+	t.Run("vehicle exports share the export slots", func(t *testing.T) {
+		for range cap(exportSlots) {
+			exportSlots <- struct{}{}
+		}
+		response, body, err := f.request(http.MethodGet, "/api/v1/fuel/module/export?pane=history", f.token, "", "", nil, nil)
+		for range cap(exportSlots) {
+			<-exportSlots
+		}
+		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "5" {
+			t.Fatalf("vehicle export with every export slot taken: %v %s %v", response, body, err)
+		}
+	})
+
+	t.Run("the finance export is sent without the store gate", func(t *testing.T) {
+		state := f.app.Store.States()["expenses"]
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "expenses", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+		sendHoldsNoGate(t, f, "/api/v1/expenses/finance/export?pane=entries&month=2026-12")
 	})
 }

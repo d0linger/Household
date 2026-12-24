@@ -435,6 +435,7 @@ func TestFuelModuleReadExportPreservesFullNotesWindowAndCurrentActor(t *testing.
 	if !matched {
 		t.Fatal("download lost original CSV text or failed formula-safe presentation")
 	}
+	sendHoldsNoGate(t, f, path)
 	values.Set("cursor", page.Next)
 	status, _, _ := fuelModuleNativeHTTP(t, f, http.MethodGet, "/api/v1/fuel/module/export?"+values.Encode(), nil, "")
 	if status != http.StatusUnprocessableEntity {

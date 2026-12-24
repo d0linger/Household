@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"household/internal/csvsafe"
@@ -321,8 +322,20 @@ func (s *Server) fuelModuleAbandonAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
+	// The CSV is built in memory up to 32 MiB, so it takes one of the shared
+	// export slots for building and sending.
+	select {
+	case exportSlots <- struct{}{}:
+		defer func() { <-exportSlots }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		s.fail(w, r, store.ErrBusy)
+		return
+	}
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished file does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	if len(r.URL.RawQuery) > 20000 {
 		s.fail(w, r, store.Invalid{Message: "Exportauswahl zu lang"})
 		return
@@ -373,6 +386,7 @@ func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.Invalid{Message: "CSV-Ausgabe zu groß. Datumsfenster verkleinern"})
 		return
 	}
+	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-fahrzeuge.csv"`)
 	s.writeDownload(w, r, data.Bytes())

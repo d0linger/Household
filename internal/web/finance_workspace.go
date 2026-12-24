@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"household/internal/store"
@@ -402,7 +402,9 @@ func (s *Server) financeAccessInfoAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) financeExportAPI(w http.ResponseWriter, r *http.Request) {
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished file does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	q, err := financeQuery(r)
 	if err != nil {
 		s.fail(w, r, err)
@@ -417,10 +419,11 @@ func (s *Server) financeExportAPI(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-finanzen.csv"`)
 	w.Header().Set("Cache-Control", "private, no-store")
-	_, _ = io.Copy(w, bytes.NewReader(raw))
+	s.writeDownload(w, r, raw)
 }
 
 func (s *Server) financeBankCreateAPI(w http.ResponseWriter, r *http.Request) {
