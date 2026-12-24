@@ -500,3 +500,20 @@ test('a shared file whose name is cut inside an emoji is still parked under a re
   assert.deepEqual(await pending,{location:'/share',status:303});
   assert.equal(decodeURIComponent(stored.get('/share/parked/share-1-0')?.headers.get('X-Share-Name')),'a'.repeat(199));
 });
+test('a shared image preview releases its object URL once the image has loaded',async()=>{
+ const revoked=[];
+ const element=(extra={})=>({hidden:true,disabled:false,textContent:'',value:'',events:{},addEventListener(name,fn){(this.events[name]||=[]).push(fn);},querySelector:()=>null,querySelectorAll:()=>[],append(){},remove(){},...extra});
+ const preview=element({src:'',alt:''}),errorBox=element(),nodes={'[data-share-preview]':preview};
+ const item=element({querySelector:selector=>nodes[selector]||(nodes[selector]=element())}),list=element({children:[],append(node){this.children.push(node);}});
+ const page={'meta[name="csrf-token"]':{content:'private-csrf-fixture'},'[data-share-list]':list,'[data-share-empty]':element(),'[data-share-error]':errorBox,'[data-share-item]':{content:{firstElementChild:{cloneNode:()=>item}}}};
+ const parked=new Response(new Blob(['synthetic image'],{type:'image/png'}),{headers:{'X-Share-Name':encodeURIComponent('photo.png'),'X-Share-Owner':'synthetic-user'}});
+ const cache={keys:async()=>[{url:'https://household.test/share/1'}],match:async()=>parked.clone(),put:async()=>{},delete:async()=>true};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/share.js'),'utf8'),{
+  window:{caches:{}},caches:{open:async()=>cache},navigator:{locks:{request:(name,work)=>work()}},location:{search:''},
+  document:{querySelector:selector=>page[selector]||null,body:{dataset:{user:'synthetic-user'}},createElement:()=>element()},
+  URL:{createObjectURL:()=>'blob:synthetic-preview',revokeObjectURL:url=>revoked.push(url)},URLSearchParams,Headers,Response,Blob,crypto,FormData,File});
+ for(let turn=0;turn<100&&!list.children.length;turn++)await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(list.children.length,1);assert.equal(errorBox.hidden,true);assert.equal(preview.src,'blob:synthetic-preview');assert.deepEqual(revoked,[]);
+ for(const loaded of preview.events.load||[])loaded();
+ assert.deepEqual(revoked,['blob:synthetic-preview'],'The decoded preview stays visible without keeping the file alive');
+});

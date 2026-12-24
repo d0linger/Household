@@ -109,12 +109,14 @@
         title.value = stored(response, 'X-Share-Title');
         title.readOnly = true;
       }
-      // A preview URL keeps its blob alive; it is released with the preview.
+      // A preview URL keeps its blob alive; it is released once the image has loaded (the decoded image stays visible) or with the preview.
       let previewURL = '';
       const releasePreview = () => { if (previewURL) URL.revokeObjectURL(previewURL); previewURL = ''; };
       if (blob.type.startsWith('image/')) {
         const preview = item.querySelector('[data-share-preview]');
         previewURL = URL.createObjectURL(blob);
+        preview.addEventListener('load', releasePreview, {once: true});
+        preview.addEventListener('error', releasePreview, {once: true});
         preview.src = previewURL;
         preview.alt = t('Vorschau von %s', name);
         preview.hidden = false;
