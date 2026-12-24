@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"household/internal/auth"
 	"household/internal/csvsafe"
@@ -34,7 +35,9 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished file does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	m, e, err := s.resolve(r)
 	if err != nil {
 		s.fail(w, r, err)
@@ -45,9 +48,10 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.csv"`, m.ID, e.ID))
-	s.writeBytes(w, r, data)
+	s.writeDownload(w, r, data)
 }
 
 // entityCSV renders one module entity as the CSV the export endpoint serves,

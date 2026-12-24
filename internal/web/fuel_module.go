@@ -375,5 +375,5 @@ func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-fahrzeuge.csv"`)
-	_, _ = w.Write(data.Bytes())
+	s.writeDownload(w, r, data.Bytes())
 }

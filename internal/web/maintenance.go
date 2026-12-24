@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,9 +67,28 @@ func (s *Server) maintenanceGate(next http.Handler) http.Handler {
 			s.maintenancePage(w, r)
 			return
 		}
-		defer release()
+		done := sync.OnceFunc(release)
+		defer done()
+		if held, ok := r.Context().Value(admissionKey).(*admission); ok {
+			held.release = done
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// admission is a request's part in the restore drain. The outer middleware
+// puts an empty one into the request context and the gate fills in the
+// release, so the gate passes the request on unchanged: the mux records the
+// route pattern on that request for the request log and metrics.
+type admission struct{ release func() }
+
+// releaseAdmission ends the request's part in the restore drain before the
+// handler returns. Call it only once the request no longer uses the database,
+// such as before sending a download that was built in memory.
+func releaseAdmission(r *http.Request) {
+	if held, ok := r.Context().Value(admissionKey).(*admission); ok && held.release != nil {
+		held.release()
+	}
 }
 
 var maintenancePageTemplate = template.Must(template.New("maintenance").Parse(`<!doctype html>

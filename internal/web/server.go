@@ -51,6 +51,7 @@ const identityKey requestKey = 0
 const nonceKey requestKey = 1
 const csrfKey requestKey = 2
 const traceKey requestKey = 3
+const admissionKey requestKey = 4
 
 type Server struct {
 	Cfg           config.Config
@@ -500,6 +501,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), nonceKey, nonce)
 		ctx = context.WithValue(ctx, traceKey, requestID)
 		ctx = audit.WithRequest(ctx, requestID)
+		ctx = context.WithValue(ctx, admissionKey, &admission{})
 		r = r.WithContext(ctx)
 		// The authenticated archive upload streams under its own limit.
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/core/backup/upload" {
@@ -667,6 +669,26 @@ func (s *Server) writeBytes(w http.ResponseWriter, r *http.Request, data []byte)
 	if _, err := w.Write(data); err != nil {
 		s.Log.Debug("response interrupted", "request_id", trace(r))
 	}
+}
+
+// downloadRate is the slowest throughput a prepared download is given time
+// for: 30 seconds plus one second per downloadRate bytes.
+const downloadRate = 256 << 10
+
+// writeDownload sends a download that was built in memory. The server write
+// timeout runs from the request headers and so includes the build time; a
+// prepared body instead gets a fresh deadline scaled to its size, so a slow
+// but progressing connection completes while a stalled one is still cut off.
+// Callers release the store gate first. The restore drain admission ends here
+// too: sending prepared bytes no longer touches the database.
+func (s *Server) writeDownload(w http.ResponseWriter, r *http.Request, data []byte) {
+	releaseAdmission(r)
+	deadline := 30*time.Second + time.Duration(len(data)/downloadRate)*time.Second
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deadline)); err != nil {
+		s.Log.Warn("download write deadline unchanged", "request_id", trace(r), "error", err)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	s.writeBytes(w, r, data)
 }
 func identity(r *http.Request) auth.Identity {
 	id, _ := r.Context().Value(identityKey).(auth.Identity)

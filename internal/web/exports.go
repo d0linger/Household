@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"household/internal/audit"
@@ -68,7 +69,9 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished archive does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	type entry struct {
 		Module string `json:"module"`
 		Entity string `json:"entity"`
@@ -137,10 +140,11 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	unlockGate()
 	s.Log.Info("household export", "request_id", trace(r), "entries", len(manifest.Entries), "omitted", len(manifest.Omitted))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-export-`+time.Now().Format("2006-01-02")+`.zip"`)
-	s.writeBytes(w, r, archive.Bytes())
+	s.writeDownload(w, r, archive.Bytes())
 }
 
 // recordExport writes the semantic audit event for a completed export before
@@ -246,7 +250,7 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-audit-`+time.Now().Format("2006-01-02")+`.jsonl"`)
-	s.writeBytes(w, r, lines.Bytes())
+	s.writeDownload(w, r, lines.Bytes())
 }
 
 // clientErrorClasses are the error classes a report may name; the same list

@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"household/internal/document"
 	"household/internal/store"
@@ -228,8 +229,20 @@ func (s *Server) documentUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) documentExport(w http.ResponseWriter, r *http.Request) {
+	// The archive is buffered in memory (up to 70 MiB), so document exports
+	// share the export slots, taken before the gate.
+	select {
+	case exportSlots <- struct{}{}:
+		defer func() { <-exportSlots }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		s.fail(w, r, store.ErrBusy)
+		return
+	}
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished archive does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	q, err := documentQuery(r)
@@ -302,7 +315,8 @@ func (s *Server) documentExport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	unlockGate()
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-documents.zip"`)
-	s.writeBytes(w, r, buffer.Bytes())
+	s.writeDownload(w, r, buffer.Bytes())
 }
