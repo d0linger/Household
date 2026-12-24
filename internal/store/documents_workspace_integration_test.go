@@ -325,3 +325,136 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 		t.Fatal("the legacy deadline was not cancelled with its stored date", err)
 	}
 }
+
+// documentNativeOriginal registers a three-page PDF original for document rid
+// and returns its file version.
+func documentNativeOriginal(t *testing.T, f *recipeExpansionFixture, rid string) string {
+	t.Helper()
+	sum := sha256.Sum256([]byte("%PDF-1.4 original " + rid))
+	aid := value.UUID()
+	ctx := audit.WithRequest(audit.WithActor(f.ctx, f.identity.UserID, f.identity.HouseholdID), value.UUID())
+	tx, err := f.store.BeginMutation(ctx, f.identity, "documents", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO core.attachments(id,household_id,module_id,module_generation,resource_type,resource_id,storage_key,original_name,media_type,size_bytes,sha256,uploaded_by) VALUES($1,$2,'documents',1,'documents',$3,$4,'Source.pdf','application/pdf',17,$5,$6)`, aid, f.identity.HouseholdID, rid, value.UUID(), sum[:], f.identity.UserID); err != nil {
+		rollback(tx)
+		t.Fatal(err)
+	}
+	original, err := RegisterDocumentOriginal(ctx, tx, f.identity, rid, aid, "upload", 1, true)
+	if err != nil {
+		rollback(tx)
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vid := String(original["version_id"])
+	if _, err = f.owner.Exec(f.ctx, `UPDATE documents.file_versions SET page_count=3 WHERE id=$1`, vid); err != nil {
+		t.Fatal(err)
+	}
+	return vid
+}
+
+// documentNativeVersion returns the current version of document rid.
+func documentNativeVersion(t *testing.T, f *recipeExpansionFixture, rid string) int64 {
+	t.Helper()
+	detail, err := f.store.DocumentDetail(f.ctx, f.identity, rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Int(detail["version"])
+}
+
+func TestDocumentsNativeJobControlLocksTheJobFirstAndKeepsEndedJobs(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	queued := func(t *testing.T, title string) (rid, pid, job string) {
+		t.Helper()
+		rid = String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata(title))["id"])
+		vid := documentNativeOriginal(t, f, rid)
+		pid = String(documentNativeWrite(t, f, "extract", rid, documentNativeVersion(t, f, rid), Record{"version_id": vid})["processing_id"])
+		if err := f.owner.QueryRow(f.ctx, `SELECT job_id::text FROM documents.processing WHERE id=$1`, pid).Scan(&job); err != nil {
+			t.Fatal(err)
+		}
+		return rid, pid, job
+	}
+	states := func(t *testing.T, pid string) (processing, job string) {
+		t.Helper()
+		if err := f.owner.QueryRow(f.ctx, `SELECT p.state,j.state FROM documents.processing p JOIN core.jobs j ON j.id=p.job_id WHERE p.id=$1`, pid).Scan(&processing, &job); err != nil {
+			t.Fatal(err)
+		}
+		return processing, job
+	}
+
+	// The worker ends a job by locking the job and then its processing row.
+	// A cancel locked the processing row and then waited for the job, so the
+	// two could deadlock (D-N05).
+	t.Run("cancel waits for the job before the processing row", func(t *testing.T) {
+		rid, pid, job := queued(t, "Lock order")
+		command := documentNativeCommand(t, f, "cancel", rid, documentNativeVersion(t, f, rid), Record{"processing_id": pid})
+		worker, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = worker.Rollback(context.WithoutCancel(f.ctx)) }()
+		var xid string
+		if err = worker.QueryRow(f.ctx, `UPDATE core.jobs SET state='failed',finished_at=clock_timestamp() WHERE id=$1 RETURNING pg_current_xact_id()::xid::text`, job).Scan(&xid); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), command)
+			done <- err
+		}()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			var waiting bool
+			if err = f.owner.QueryRow(f.ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='transactionid' AND transactionid::text=$1 AND NOT granted)`, xid).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the cancel did not wait for the job")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		probe, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = probe.Exec(f.ctx, `SELECT 1 FROM documents.processing WHERE id=$1 FOR UPDATE NOWAIT`, pid)
+		_ = probe.Rollback(f.ctx)
+		if err != nil {
+			t.Fatal("the waiting cancel holds the processing row", err)
+		}
+		if _, err = worker.Exec(f.ctx, `UPDATE documents.processing SET state='failed',status_code='worker_failed',updated_at=clock_timestamp() WHERE job_id=$1`, job); err != nil {
+			t.Fatal(err)
+		}
+		if err = worker.Commit(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err = <-done; !errors.Is(err, ErrConflict) {
+			t.Fatal("cancel of a job that failed meanwhile", err)
+		}
+		if processing, state := states(t, pid); processing != "failed" || state != "failed" {
+			t.Fatal("the failed job changed", processing, state)
+		}
+	})
+
+	// A cancel revived a job that had ended behind it (G024).
+	t.Run("an ended job is not revived", func(t *testing.T) {
+		rid, pid, job := queued(t, "Ended job")
+		if _, err := f.owner.Exec(f.ctx, `UPDATE core.jobs SET state='done',finished_at=clock_timestamp() WHERE id=$1`, job); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "cancel", rid, documentNativeVersion(t, f, rid), Record{"processing_id": pid}))
+		if !errors.Is(err, ErrConflict) {
+			t.Fatal("cancel of an ended job", err)
+		}
+		if processing, state := states(t, pid); processing != "pending" || state != "done" {
+			t.Fatal("the ended job changed", processing, state)
+		}
+	})
+}

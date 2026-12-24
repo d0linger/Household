@@ -568,9 +568,21 @@ func documentControlJob(ctx context.Context, tx pgx.Tx, id auth.Identity, in Doc
 		return nil, Invalid{"Verarbeitung auswählen"}
 	}
 	var jid, state, versionID, operation string
-	err := tx.QueryRow(ctx, `SELECT job_id,state,coalesce(version_id::text,''),operation FROM documents.processing WHERE household_id=$1 AND document_id=$2 AND id=$3 AND module_generation=$4 FOR UPDATE`, id.HouseholdID, in.ID, v.ProcessingID, in.Generation).Scan(&jid, &state, &versionID, &operation)
+	err := tx.QueryRow(ctx, `SELECT job_id FROM documents.processing WHERE household_id=$1 AND document_id=$2 AND id=$3 AND module_generation=$4`, id.HouseholdID, in.ID, v.ProcessingID, in.Generation).Scan(&jid)
 	if err != nil {
 		return nil, energyError(err)
+	}
+	// Lock the job before its processing row, in the order the worker uses
+	// when it ends a job; the reverse order could deadlock with it.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM core.jobs WHERE household_id=$1 AND id=$2 FOR UPDATE`, id.HouseholdID, jid); err != nil {
+		return nil, err
+	}
+	err = tx.QueryRow(ctx, `SELECT state,coalesce(version_id::text,''),operation FROM documents.processing WHERE household_id=$1 AND id=$2 AND job_id=$3 FOR UPDATE`, id.HouseholdID, v.ProcessingID, jid).Scan(&state, &versionID, &operation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConflict
+	}
+	if err != nil {
+		return nil, err
 	}
 	next, code := "cancelled", "cancelled_by_user"
 	jobState := "paused"
@@ -586,7 +598,11 @@ func documentControlJob(ctx context.Context, tx pgx.Tx, id auth.Identity, in Doc
 	} else if !slices.Contains([]string{"pending", "running"}, state) {
 		return nil, ErrConflict
 	}
-	_, err = tx.Exec(ctx, `UPDATE core.jobs SET state=$3,lease_token=NULL,lease_until=NULL,attempts=CASE WHEN $3='pending' THEN 0 ELSE attempts END,available_at=clock_timestamp(),last_error=NULL WHERE household_id=$1 AND id=$2`, id.HouseholdID, jid, jobState)
+	// A job that ended behind this request (done) is not revived.
+	tag, err := tx.Exec(ctx, `UPDATE core.jobs SET state=$3,lease_token=NULL,lease_until=NULL,attempts=CASE WHEN $3='pending' THEN 0 ELSE attempts END,available_at=clock_timestamp(),last_error=NULL WHERE household_id=$1 AND id=$2 AND state IN('pending','running','paused','failed')`, id.HouseholdID, jid, jobState)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = ErrConflict
+	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `UPDATE documents.processing SET state=$3,status_code=$4,progress=0,updated_at=clock_timestamp() WHERE household_id=$1 AND id=$2`, id.HouseholdID, v.ProcessingID, next, code)
 	}
