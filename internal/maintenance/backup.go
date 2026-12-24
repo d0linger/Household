@@ -146,6 +146,9 @@ func command(ctx context.Context, program string, args []string, dsn string) ([]
 	}
 	// security: executable is the compiled allowlist above; arguments never pass a shell.
 	cmd := exec.CommandContext(ctx, program, args...) // #nosec G204 G702 -- fixed operator tool allowlist; no shell
+	// A killed tool's leftover child cannot hold its output pipes open past
+	// the deadline, as for restic.
+	cmd.WaitDelay = 10 * time.Second
 	env := os.Environ()
 	if dsn != "" {
 		var err error
