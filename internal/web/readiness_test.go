@@ -128,10 +128,10 @@ func (f *readinessFixture) pass(t *testing.T) {
 func TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		verdict *contractVerdict
-		since   int64
-		want    bool
+		name       string
+		verdict    *contractVerdict
+		generation int64
+		want       bool
 	}{
 		{"no completed inspection", nil, 0, false},
 		{"failed", &contractVerdict{}, 0, false},
@@ -145,7 +145,7 @@ func TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase(t *testing.T) {
 			if tc.verdict != nil {
 				s.readiness.verdict.Store(tc.verdict)
 			}
-			s.maintenance.since.Store(tc.since)
+			s.maintenance.generation.Store(tc.generation)
 			if got := s.contractsPassed(); got != tc.want {
 				t.Fatalf("contractsPassed = %v, want %v", got, tc.want)
 			}
@@ -446,18 +446,13 @@ func TestWatchReadinessStopsCleanly(t *testing.T) {
 
 func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 	t.Parallel()
-	pause := func(s *Server) {
-		// Like checkRestore: the generation changes before the pause starts.
-		s.maintenance.since.Store(time.Now().Unix())
-		s.maintenance.active.Store(true)
-	}
 	t.Run("paused between inspections", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			f := newReadinessFixture()
 			f.watch(t)
 			f.pass(t)
-			pause(f.s)
+			f.s.startPause("restore")
 			if f.ready(t) {
 				t.Fatal("a verdict from before the restore pause must not count")
 			}
@@ -466,7 +461,7 @@ func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 			if f.contracts.started.Load() != 1 {
 				t.Fatal("the watcher inspected during the pause", f.contracts.started.Load())
 			}
-			f.s.maintenance.active.Store(false)
+			f.s.endPause()
 			waited, answer := f.next()
 			if waited > contractTick {
 				t.Fatal("the restored database must be inspected as soon as the pause ends", waited)
@@ -488,14 +483,14 @@ func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 			f.watch(t)
 			f.pass(t)
 			_, answer := f.next()
-			pause(f.s)
+			f.s.startPause("restore")
 			// The swap ends the inspection's sessions.
 			answer <- errors.New("inspect audit contract: FATAL: terminating connection due to administrator command (SQLSTATE 57P01)")
 			synctest.Wait()
 			if strings.Contains(f.logs.String(), "contract inspection failed") {
 				t.Fatalf("an inspection the restore interrupted must be discarded: %s", f.logs.String())
 			}
-			f.s.maintenance.active.Store(false)
+			f.s.endPause()
 			waited, answer := f.next()
 			if waited > contractTick {
 				t.Fatal("the restored database must be inspected as soon as the pause ends", waited)
@@ -506,5 +501,40 @@ func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 				t.Fatal("not ready after the restored database passed")
 			}
 		})
+	})
+}
+
+// A pause start changes the generation before the pause becomes visible. An
+// inspection that starts in between still reads the database the restore is
+// about to replace, so its verdict must not count after the pause ended, even
+// when it is published only after the restore finished.
+func TestWatchReadinessDiscardsAnInspectionOfTheReplacedDatabase(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newReadinessFixture()
+		f.watch(t)
+		f.pass(t)
+		// Inside startPause: the generation changed, the pause is not visible
+		// yet, so the watcher inspects at once.
+		f.s.maintenance.generation.Add(1)
+		_, answer := f.next()
+		f.s.maintenance.active.Store(true)
+		synctest.Sleep(contractTimeout / 2)
+		f.s.endPause()
+		// The inspection of the replaced database passes only now.
+		answer <- nil
+		synctest.Wait()
+		if f.ready(t) {
+			t.Fatal("a verdict about the replaced database counted after the restore")
+		}
+		waited, answer := f.next()
+		if waited > contractTick {
+			t.Fatal("the restored database must be inspected as soon as the pause ends", waited)
+		}
+		answer <- nil
+		synctest.Wait()
+		if !f.ready(t) {
+			t.Fatal("not ready after the restored database passed")
+		}
 	})
 }
