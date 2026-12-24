@@ -701,7 +701,7 @@ func (s *Server) requestPurge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(r.Context())) }()
 	// Freshness is rechecked under the session lock: the identity was loaded
 	// before the transaction began.
 	if err = auth.LockRecentSession(r.Context(), tx, id); err != nil {

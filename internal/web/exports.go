@@ -3,6 +3,7 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -154,7 +155,7 @@ func (s *Server) recordExport(r *http.Request, entity, action string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(r.Context())) }()
 	if err = audit.Event(r.Context(), tx, "core", entity, "", action, nil); err != nil {
 		return err
 	}
