@@ -66,3 +66,27 @@ func TestChoreCalendarCandidatesRespectVersionWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestChoreLegacySuccessorResolvesFoldsLikeTheWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name, due, zone string
+		days            int
+		want            string
+	}{
+		{"autumn fold takes the earlier instant", "2026-10-24T02:30:00+02:00", "Europe/Berlin", 1, "2026-10-25T00:30:00Z"},
+		{"spring gap moves forward", "2026-03-28T02:30:00+01:00", "Europe/Berlin", 1, "2026-03-29T01:30:00Z"},
+		{"ordinary week keeps the wall clock across the change", "2026-10-20T09:00:00+02:00", "Europe/Berlin", 7, "2026-10-27T08:00:00Z"},
+		{"seconds stay", "2026-10-20T09:00:42+02:00", "Europe/Berlin", 1, "2026-10-21T07:00:42Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			due, err := time.Parse(time.RFC3339, tc.due)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := choreLegacySuccessorDue(due, tc.zone, tc.days)
+			if err != nil || got.UTC().Format(time.RFC3339) != tc.want {
+				t.Fatalf("choreLegacySuccessorDue(%s, %d) = %v %v, want %s", tc.due, tc.days, got.UTC(), err, tc.want)
+			}
+		})
+	}
+}
