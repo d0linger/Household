@@ -70,7 +70,9 @@ function choresWorkspaceHref(pane,area=''){
   S.identity=user;S.csrf=data.csrf;S.canWrite=['admin','editor'].includes(user.role);return data;
  }
  async function mutate(path,payload,after){
-  if(S.pending)throw Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));await current();
+  // Only an unclear operation blocks new ones; a rolled-back one is replaced by the new submit.
+  if(S.pending?.unclear)throw Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));await current();
+  if(S.pending){S.pending=null;$('retry').hidden=true;}
   const operation={url:api+path,body:structuredClone(payload),key:crypto.randomUUID(),after,unclear:false};S.pending=operation;
   let result;
   try{result=await request(operation.url,operation);}

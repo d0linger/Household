@@ -354,7 +354,9 @@ async function checkPendingStates(page) {
   await page.route('**/api/v1/chores/areas', async route => {
     if (route.request().method() !== 'POST') return route.continue();
     attempts.push({key: route.request().headers()['idempotency-key'], body: route.request().postData()});
-    if (areaPlans.shift() === 'hold-fail') { await areaHeld; return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})}); }
+    const plan = areaPlans.shift();
+    if (plan === 'hold-fail') await areaHeld;
+    if (plan) return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})});
     return route.continue();
   });
   const save = page.getByRole('button', {name: 'Bereich speichern', exact: true});
@@ -370,7 +372,36 @@ async function checkPendingStates(page) {
   await choresReady();
   must(attempts.length === 2 && attempts[0].key === attempts[1].key && attempts[0].body === attempts[1].body, 'The chores retry sends the identical key and body');
   must(await page.locator('#chores-status').textContent() === 'Vorgang bestätigt.' && await page.locator('#chores-error').isHidden(), 'The confirmed chores retry says so');
+  // A rolled-back write does not lock the form: a corrected submit replaces it with a new key and body.
+  await page.goto(base + '/m/chores/workspace/areas');
+  await choresReady();
+  await page.getByRole('button', {name: 'Bereich anlegen', exact: true}).click();
+  await page.locator('[name=name]').fill('Werkbank Bereich Entwurf ' + suffix);
+  areaPlans.push('fail');
+  await save.click();
+  await page.locator('#chores-retry:not([hidden])').waitFor();
+  await page.locator('[name=name]').fill('Werkbank Bereich korrigiert ' + suffix);
+  await save.click();
+  await choresReady();
+  const corrected = attempts.at(-1), failed = attempts.at(-2);
+  must(attempts.length === 4 && corrected.key !== failed.key && corrected.body.includes('Werkbank Bereich korrigiert') && failed.body.includes('Werkbank Bereich Entwurf') && await page.locator('#chores-error').isHidden() && await page.locator('#chores-status').textContent() === 'Änderung übernommen.', 'After a rolled-back write a corrected submit is saved as a new operation');
   await page.unroute('**/api/v1/chores/areas');
+
+  // A confirmed expense write whose reload fails says it is saved, not still saving.
+  await page.goto(base + '/m/expenses/editor');
+  await page.waitForFunction(() => document.querySelector('#expense-fields') && !document.querySelector('#expense-fields').disabled);
+  await page.locator('#expense-description').fill('Werkbank Entwurf ' + suffix);
+  await page.locator('#expense-amount').fill('10.00');
+  let reloads = 0;
+  const bundleRead = url => url.pathname === '/api/v1/expenses/editor' && url.searchParams.has('entry');
+  await page.route(bundleRead, route => (route.request().method() === 'GET' && reloads++ === 0) ? route.abort('failed') : route.continue());
+  await page.locator('#expense-save').click();
+  await page.locator('#expense-pending:not([hidden])').waitFor();
+  must(await page.locator('#expense-status').textContent() === 'Entwurf gespeichert.', 'A confirmed expense save with a failed reload says "Entwurf gespeichert."');
+  await page.locator('#expense-retry').click();
+  await page.waitForFunction(() => document.querySelector('#expense-status')?.textContent.startsWith('Entwurf gespeichert. Der aktuelle vollständige Stand ist geladen.'));
+  must(await page.locator('#expense-pending').isHidden(), 'Checking the confirmed save again loads the current state');
+  await page.unroute(bundleRead);
 }
 
 (async () => {

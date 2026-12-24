@@ -174,13 +174,17 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
       state.pending=null;applyBundle(bundle);$('expense-pending').hidden=true;clearError();
       status((accepted.action==='post'?_householdText_expense_editor_js("Buchung bestätigt."):_householdText_expense_editor_js("Entwurf gespeichert."))+_householdText_expense_editor_js(" Der aktuelle vollständige Stand ist geladen."));
       $('expense-status').tabIndex=-1;$('expense-status').focus();
-    }catch(error){pendingNotice(_householdText_expense_editor_js("Speichern ist bestätigt. Die aktuelle Buchung konnte noch nicht geladen werden. Deine Eingaben bleiben gesperrt, bis der aktuelle Stand geprüft ist. ")+error.message);}
+    }catch(error){
+      // The server confirmed the write; only the reload is outstanding.
+      status(accepted.action==='post'?_householdText_expense_editor_js("Buchung bestätigt."):_householdText_expense_editor_js("Entwurf gespeichert."));
+      pendingNotice(_householdText_expense_editor_js("Speichern ist bestätigt. Die aktuelle Buchung konnte noch nicht geladen werden. Deine Eingaben bleiben gesperrt, bis der aktuelle Stand geprüft ist. ")+error.message);
+    }
   }
   async function sendPending(trigger=null) {
     if(!state.pending||state.busy)return;
     state.busy=true;availability();
-    // The write says so at once (F-N04); its control stays focusable but marked busy.
-    if(globalThis.HouseholdPending){status(HouseholdPending.label('saving'));HouseholdPending.busy(trigger,true);}
+    // A write says so at once (F-N04) and marks its control busy; an accepted write only reloads.
+    if(globalThis.HouseholdPending){HouseholdPending.busy(trigger,true);if(!state.pending.receipt)status(HouseholdPending.label('saving'));}
     try {
       if(state.pending.receipt){await resolveAccepted();return;}
       const csrf=await actor(true);
