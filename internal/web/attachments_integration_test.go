@@ -358,7 +358,8 @@ func nativeUpload(t *testing.T, f *integrationFixture, generation int64, documen
 // A native form sends its CSRF token inside the multipart body, and require
 // parsed that body for the token before the upload waited for a parse slot, so
 // native uploads escaped the four-slot bound (PR #51). The body now stays
-// unread until a slot is free, and the upload does not wait for a second one.
+// unread until a form slot is free; after its write check the upload holds an
+// upload slot of its own, and both are free again when it returns.
 func TestNativeUploadWaitsForAParseSlotBeforeItsBodyIsRead(t *testing.T) {
 	f := newIntegrationFixture(t)
 	generation := enableDocumentsForUpload(t, f)
@@ -366,11 +367,11 @@ func TestNativeUploadWaitsForAParseSlotBeforeItsBodyIsRead(t *testing.T) {
 	held := 0
 	defer func() {
 		for ; held > 0; held-- {
-			<-uploadParses
+			<-formParses
 		}
 	}()
-	for ; held < cap(uploadParses); held++ {
-		uploadParses <- struct{}{}
+	for ; held < cap(formParses); held++ {
+		formParses <- struct{}{}
 	}
 	read := make(chan struct{})
 	request := nativeUpload(t, f, generation, store.String(document["id"]), "native-slot.png", financeReceiptTestImage(t), func(body io.Reader) io.Reader {
@@ -384,23 +385,23 @@ func TestNativeUploadWaitsForAParseSlotBeforeItsBodyIsRead(t *testing.T) {
 	}()
 	select {
 	case <-read:
-		t.Fatal("the CSRF check read the body before a parse slot was free")
+		t.Fatal("the CSRF check read the body before a form slot was free")
 	case <-done:
-		t.Fatal("the upload did not wait for a parse slot", response.Code, response.Body.String())
+		t.Fatal("the upload did not wait for a form slot", response.Code, response.Body.String())
 	case <-time.After(time.Second):
 	}
-	<-uploadParses
+	<-formParses
 	held--
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("the upload did not finish after a slot freed: it waits for a second slot")
+		t.Fatal("the upload did not finish after a form slot freed")
 	}
 	if response.Code != http.StatusCreated {
 		t.Fatal("native upload after a slot freed", response.Code, response.Body.String())
 	}
-	if len(uploadParses) != held {
-		t.Fatalf("the upload kept its parse slot: %d slots taken, want %d", len(uploadParses), held)
+	if len(formParses) != held || len(uploadParses) != 0 {
+		t.Fatalf("the upload kept a slot: %d form slots taken, want %d; %d upload slots taken, want 0", len(formParses), held, len(uploadParses))
 	}
 }
 

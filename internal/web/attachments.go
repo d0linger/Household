@@ -73,29 +73,28 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 	return clean.Bytes(), kind, nil
 }
 
-// uploadParses bounds the multipart bodies parsed at the same time: a parsed
-// body stays in memory, up to the 12 MiB request limit, or in temporary files
-// until its handler returns. require takes the slot for a native form, whose
-// CSRF token is inside the body; upload takes it for a request that sends the
-// token as a header.
-var uploadParses = make(chan struct{}, 4)
+// A parsed multipart body stays in memory, up to the 12 MiB request limit, or
+// in temporary files until its handler returns, so bodies are parsed under
+// slots. require parses a native form, whose CSRF token is inside the body,
+// under one of formParses before it knows whether the user may write. An
+// upload handler takes one of uploadParses only after its write check, also
+// for a native form, so form traffic of users who cannot upload never holds
+// the capacity of authorized uploads.
+var (
+	formParses   = make(chan struct{}, 4)
+	uploadParses = make(chan struct{}, 4)
+)
 
-// uploadSlotKey marks a request whose multipart body require parsed under a
-// parse slot it holds until the handler returns.
-type uploadSlotKey struct{}
-
-// waitUploadSlot takes a parse slot. It reports false, without a slot, when
+// waitParseSlot takes a slot of pool. It reports false, without a slot, when
 // the request ended first.
-func waitUploadSlot(ctx context.Context) bool {
+func waitParseSlot(ctx context.Context, pool chan struct{}) bool {
 	select {
-	case uploadParses <- struct{}{}:
+	case pool <- struct{}{}:
 		return true
 	case <-ctx.Done():
 		return false
 	}
 }
-
-func releaseUploadSlot() { <-uploadParses }
 
 // multipartForm reports whether ParseMultipartForm reads r's body as a
 // multipart form.
@@ -128,13 +127,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The first form access parses the whole body, unless require already
-	// parsed a native form under the slot it holds for this request.
-	if held, _ := r.Context().Value(uploadSlotKey{}).(bool); !held {
-		if !waitUploadSlot(r.Context()) {
-			return
-		}
-		defer releaseUploadSlot()
+	// parsed a native form under a form slot. Either way the authorized upload
+	// holds an upload slot of its own until it returns.
+	if !waitParseSlot(r.Context(), uploadParses) {
+		return
 	}
+	defer func() { <-uploadParses }()
 	generation, _ := strconv.ParseInt(r.FormValue("generation"), 10, 64)
 	energyPhoto := r.Pattern == "POST /api/v1/meters/readings/{id}/photo"
 	var photoRevision int64

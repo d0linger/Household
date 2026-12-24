@@ -747,7 +747,7 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 				_ = r.MultipartForm.RemoveAll()
 			}
 			if slot {
-				releaseUploadSlot()
+				<-formParses
 			}
 		}()
 		if r.Method != "GET" && r.Method != "HEAD" {
@@ -757,14 +757,13 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 			if token == "" && !strings.Contains(r.Header.Get("Content-Type"), "application/json") && !archiveUpload(r) {
 				// A native form sends its token inside the multipart body. The
 				// parsed body stays in memory or temporary files until the
-				// handler returns, so it waits for a parse slot first, and an
-				// upload handler does not take a second one.
+				// handler returns, so it waits for a form slot first; an upload
+				// handler takes an upload slot of its own after its write check.
 				if multipartForm(r) {
-					if !waitUploadSlot(r.Context()) {
+					if !waitParseSlot(r.Context(), formParses) {
 						return
 					}
 					slot = true
-					r = r.WithContext(context.WithValue(r.Context(), uploadSlotKey{}, true))
 				}
 				if err = r.ParseMultipartForm(2 << 20); err != nil && r.MultipartForm == nil {
 					if err = r.ParseForm(); err != nil {
