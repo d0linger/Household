@@ -2658,3 +2658,27 @@ Validation:
 - [x] On the merged branch: the localization check (8894 translations), the localization tests, `npm test` (566 tests), `check-workflows`, the migration checksums, actionlint, gofmt and `go test ./...` pass. golangci-lint 2.15.0 reports 0 issues with and without the integration tags. In the Go 1.27.5 Linux image, `go vet` with and without the tags and the unit tests pass.
 - [x] On a loaded host, several integration runs of the worker branches ended only in the fixture's 20 s cleanup timeout. On the merged branch these pass against isolated PostgreSQL 18: `TestDocumentsNativeViewLimitTextLengthsAndScanPages`, `TestDocumentInputsWorkerSkipsAnOversizedMessage`, `TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments` and `TestWorkerCaptureRecoveryContract`. So do `TestLiveRestorePausesAndResumesTheApp`, `TestReadinessProbeAnswersWithoutWaitingForTheContractInspection` and `TestReadinessSchemaCheckAndContractInspectionOnAMigratedDatabase`.
 - [ ] Not executed locally: the full integration suite, the race suite, the browser suites, an image build of this tree, `test-recovery.ps1` and the backup rehearsal. CI runs the suites.
+
+## Readiness, intake and infrastructure: CodeRabbit round 1 (PR #51)
+
+CodeRabbit's full review of 7ec9f4f raised eight inline findings and five architecture findings. This entry lists each fix as it lands; every fix has a test that failed before it and passes after it.
+
+Readiness:
+
+- [x] The pause counter changed only when a restore pause started, so an inspection of the replaced database that finished after the resume still counted. Starting and ending a pause now both change it, and a test that resumes during a slow inspection failed before. The inspection logs its result before it publishes the verdict, so a reader of the verdict also finds the log line.
+
+Uploads:
+
+- [x] A native form sends its CSRF token inside the multipart body, and `require` parsed that body before the upload waited for one of the four parse slots, so native uploads escaped the bound. `require` now takes the slot before it reads such a body and holds it until the handler returns; the upload does not take a second one. The streamed backup archive upload is never parsed as a form.
+- [x] net/http removes the temporary files only of the request it served, and `require` parses on a copy of it, so a native upload above the 2 MiB that the CSRF parse keeps in memory left a temporary file behind. `require` removes them when the request ends. Both tests send the native form without the CSRF header.
+
+Compose:
+
+- [x] The backup service's settings list left out `HOUSEHOLD_UPLOAD_DIR`, `HOUSEHOLD_SECRETS_DIR` and `RESTIC_REPOSITORY`, so a value set in `.env` reached the app but not the backup service; the disaster recovery steps set `RESTIC_REPOSITORY`. Both services now take the three paths from `.env` with the image defaults as fallback. The Compose test reads the defaults from the Dockerfile and checks both services.
+
+Validation of these fixes:
+
+- [x] The readiness unit tests, including the new resume test, and the 55 quality-tools tests pass; `docker compose config` renders the three paths with the image defaults for both services and passes a value from `.env` to both.
+- [x] Against isolated PostgreSQL 18: `TestUploadWaitsForAParseSlot`, `TestNativeUploadWaitsForAParseSlotBeforeItsBodyIsRead` and `TestNativeUploadRemovesItsTemporaryFiles` pass; on the previous code the two new tests failed.
+- [x] Quick validation of the branch: the localization check (8894 translations), the localization tests, `npm test` (566 tests), `check-workflows`, actionlint, gofmt and `go test ./...` pass, golangci-lint 2.15.0 reports 0 issues with and without the integration tags, and `go vet` and the unit tests pass in the Go 1.27.5 Linux image.
+
