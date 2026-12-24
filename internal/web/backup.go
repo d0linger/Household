@@ -138,12 +138,11 @@ func (s *Server) loadBackupOverview(ctx context.Context, checkFiles bool) (backu
 	}
 	now := time.Now()
 	o.ServiceOnline = o.ServiceSeen != nil && now.Sub(*o.ServiceSeen) < 3*time.Minute
-	current := make(map[string]int, len(database.Schemas))
-	for _, schema := range database.Schemas {
-		current[schema] = database.ExpectedVersion(schema)
-	}
-	rows, err := s.Pool.Query(ctx, `SELECT repository_kind,repository_reference,snapshot_reference,started_at,application_version,verified_at,total_bytes,schema_manifest FROM core.backup_runs
- WHERE state='complete' AND snapshot_reference IS NOT NULL ORDER BY started_at DESC LIMIT 120`)
+	current := currentSchemaVersions()
+	// Only restore points of the configured repositories can be checked or
+	// restored, so a replaced repository's points are not offered.
+	rows, err := s.Pool.Query(ctx, `SELECT r.repository_kind,r.repository_reference,r.snapshot_reference,r.started_at,r.application_version,r.verified_at,r.total_bytes,r.schema_manifest
+ FROM core.backup_runs r WHERE r.state='complete' AND r.snapshot_reference IS NOT NULL AND `+backupplan.CurrentRepository+` ORDER BY r.started_at DESC LIMIT 120`)
 	if err != nil {
 		return o, err
 	}
@@ -372,18 +371,13 @@ func (s *Server) requestBackupJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if needsSnapshot {
-		var found *backupSnapshot
-		list := overview.LocalSnapshots
-		if target == "offsite" {
-			list = overview.OffsiteSnapshots
-		}
-		for index := range list {
-			if list[index].Snapshot == snapshot {
-				found = &list[index]
-			}
-		}
-		if found == nil {
+		found, err := s.requestedSnapshot(r.Context(), target, snapshot)
+		if errors.Is(err, pgx.ErrNoRows) {
 			s.fail(w, r, store.Invalid{Message: "Wiederherstellungspunkt nicht gefunden"})
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
 			return
 		}
 		// An offsite file of another version can still be checked and staged
@@ -438,6 +432,30 @@ func (s *Server) requestBackupJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.backupDone(w, r, map[string]string{"id": job}, "Auftrag gespeichert. Der Sicherungsdienst übernimmt ihn in Kürze.")
+}
+
+// requestedSnapshot looks a requested restore point up in the whole history,
+// not only in the newest points the page lists: it must be a complete point
+// of the configured repository of its target. pgx.ErrNoRows reports none.
+func (s *Server) requestedSnapshot(ctx context.Context, target, snapshot string) (backupSnapshot, error) {
+	var schemas map[string]int
+	err := s.Pool.QueryRow(ctx, `SELECT r.schema_manifest FROM core.backup_runs r
+ WHERE r.repository_kind=$1 AND r.snapshot_reference=$2 AND r.state='complete' AND `+backupplan.CurrentRepository+`
+ ORDER BY r.started_at DESC LIMIT 1`, target, snapshot).Scan(&schemas)
+	if err != nil {
+		return backupSnapshot{}, err
+	}
+	return backupSnapshot{Snapshot: snapshot, Kind: target, Compatible: backupplan.SchemaCompatible(schemas, currentSchemaVersions()),
+		Archive: backupplan.ArchiveName(snapshot)}, nil
+}
+
+// currentSchemaVersions is the schema manifest of this release.
+func currentSchemaVersions() map[string]int {
+	current := make(map[string]int, len(database.Schemas))
+	for _, schema := range database.Schemas {
+		current[schema] = database.ExpectedVersion(schema)
+	}
+	return current
 }
 
 func contains(list []string, item string) bool {

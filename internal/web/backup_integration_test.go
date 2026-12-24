@@ -542,6 +542,69 @@ func TestFileDeletionWaitsForBackupWork(t *testing.T) {
 	}
 }
 
+// A verify or restore request is checked against the whole history of the
+// configured repository, not only against the newest restore points the page
+// lists; a point of a replaced repository is neither listed nor accepted.
+func TestRequestBackupJobFindsSnapshotBeyondOverviewLimit(t *testing.T) {
+	f := newIntegrationFixture(t)
+	f.app.Log = slog.New(slog.NewTextHandler(testLogWriter{t}, &slog.HandlerOptions{Level: slog.LevelError}))
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_settings(household_id,local_label) VALUES($1,'/data/backups')
+ ON CONFLICT(household_id) DO UPDATE SET local_label=excluded.local_label`, f.identity.HouseholdID); err != nil {
+		t.Fatal(err)
+	}
+	seedBackupRun(t, f, backupFixtureSnapshot, true)
+	replaced := "eeeeeeee" + backupFixtureSnapshot[8:]
+	seedBackupRun(t, f, replaced, true)
+	if _, err := f.owner.Exec(f.ctx, `UPDATE core.backup_runs SET started_at=CASE WHEN snapshot_reference=$1 THEN now()-interval '30 days' ELSE now() END,
+ repository_reference=CASE WHEN snapshot_reference=$2 THEN '/data/old-backups' ELSE repository_reference END WHERE snapshot_reference IN($1,$2)`, backupFixtureSnapshot, replaced); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at)
+ SELECT 'complete','0.1.0','/data/backups','local',encode(sha256(convert_to('newer restore point '||g,'UTF8')),'hex'),'{}',now()-g*interval '1 hour',now()-g*interval '1 hour'
+ FROM generate_series(1,120) g`); err != nil {
+		t.Fatal(err)
+	}
+	// Each request starts without a pending check, so only the lookup decides.
+	cancelPending := func() {
+		t.Helper()
+		if _, err := f.owner.Exec(f.ctx, "UPDATE core.backup_jobs SET state='cancelled',result_code='cancelled',finished_at=now() WHERE state='requested'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, body := backupForm(f, "/settings/backup/jobs", url.Values{"kind": {"verify"}, "target": {"local"}, "snapshot": {backupFixtureSnapshot}}); status != 200 {
+		t.Errorf("verify request for a point older than the listed ones: %d %v", status, body)
+	}
+	cancelPending()
+	restore := url.Values{"kind": {"restore"}, "target": {"local"}, "snapshot": {backupFixtureSnapshot}, "confirmation": {backupplan.RestoreConfirmation(backupFixtureSnapshot)}}
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.sessions SET reauthenticated_at=now() WHERE id=$1", f.identity.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := backupForm(f, "/settings/backup/jobs", restore); status != 200 {
+		t.Errorf("restore request for a point older than the listed ones: %d %v", status, body)
+	}
+	cancelPending()
+	if status, body := backupForm(f, "/settings/backup/jobs", url.Values{"kind": {"verify"}, "target": {"local"}, "snapshot": {replaced}}); status != 422 {
+		t.Errorf("verify request for a replaced repository's point: %d %v", status, body)
+	}
+	response, raw, err := f.request("GET", "/api/v1/core/backup", f.token, "", "", nil, nil)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("overview: %v %v", response, err)
+	}
+	var overview struct {
+		Local []struct {
+			Snapshot string `json:"snapshot"`
+		} `json:"local_snapshots"`
+	}
+	if err = json.Unmarshal(raw, &overview); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range overview.Local {
+		if item.Snapshot == replaced {
+			t.Error("the page offers a restore point of a replaced repository")
+		}
+	}
+}
+
 // Only a trial restore of the probe target's current repository keeps the
 // restore probe fresh. An upload's own validation and a check of a replaced
 // repository do not, for the in-app notice and the backup page alike.
