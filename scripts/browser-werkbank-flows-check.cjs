@@ -523,6 +523,87 @@ async function checkFuelSuggestions(page) {
   }
 }
 
+// Chores series editor (F-N09) and a single-category expense (F-N13).
+async function checkChoresSeries(page) {
+  const leave = dialog => dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss();
+  page.on('dialog', leave);
+  try {
+    for (const [locale, viewport, label] of [['de', desktop, 'desktop de'], ['en', phone, 'phone en']]) {
+      const de = locale === 'de';
+      await setLocale(page, locale);
+      await page.setViewportSize(viewport);
+      await page.goto(base + '/m/chores/workspace/series/new');
+      await page.locator('form [name=title]').waitFor();
+      must(await page.locator('[name=timezone]').isHidden() && await page.locator('[name=catch_up_from]').isHidden() && await page.locator('[name=acknowledge_past]').isHidden(), 'A simple chore shows no time zone, catch-up or acknowledgement (' + label + ')');
+      must(await page.locator('details.chores-advanced > summary').innerText() === (de ? 'Zeitzone und ältere Termine' : 'Time zone and earlier occurrences'), 'They wait behind one disclosure (' + label + ')');
+      await page.locator('form [name=title]').fill('Werkbank Serie ' + Date.now().toString(36));
+      const preview = page.getByRole('button', {name: de ? 'Vollständige Vorschau prüfen' : 'Review complete preview', exact: true});
+      await preview.click();
+      const apply = page.getByRole('button', {name: de ? 'Geprüfte zukünftige Serie speichern' : 'Save reviewed future series', exact: true});
+      await apply.waitFor();
+      const group = await apply.evaluate(button => ({actions: button.parentElement.classList.contains('actions'), gap: parseFloat(getComputedStyle(button.parentElement).columnGap) || 0, both: [...button.parentElement.children].filter(el => el.tagName === 'BUTTON').length}));
+      must(group.actions && group.gap >= 12 && group.both === 2, 'Preview and save share one action group with a 12px gap (' + label + '): ' + JSON.stringify(group));
+      must(await apply.evaluate(button => button.classList.contains('primary')) && !await preview.evaluate(button => button.classList.contains('primary')), 'After an accepted preview only the save is the primary action (' + label + ')');
+      const slots = await page.locator('.chores-preview ol li').allInnerTexts();
+      must(slots.length > 0 && slots.every(text => !/\d{4}-\d{2}-\d{2}/.test(text)), 'Preview dates use one format (' + label + '): ' + slots[0]);
+      if (de) await shot(page, 'chores-series-preview-desktop-de');
+      await page.locator('form [name=title]').fill('Werkbank Serie geändert');
+      const changed = page.locator('.chores-alert', {hasText: de ? 'Eingaben geändert. Vorschau erneut prüfen.' : 'Entries changed. Review the preview again.'});
+      must(await apply.isHidden() && await changed.isVisible(), 'Changing an input after a preview says so visibly (' + label + ')');
+      must(await preview.evaluate(button => button.classList.contains('primary')), 'The preview is the primary action again (' + label + ')');
+      if (!de) { must(await noOverflow(page), 'No horizontal overflow at 390 px'); await shot(page, 'chores-series-changed-phone-en'); }
+      await axe(page, 'chores series editor, ' + label);
+    }
+  } finally {
+    await setLocale(page, 'de');
+    page.off('dialog', leave);
+    await page.setViewportSize(desktop);
+  }
+}
+
+async function checkExpenseSingle(page) {
+  await page.goto(base + '/m/expenses/editor');
+  const category = await page.evaluate(async name => {
+    const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json());
+    const response = await fetch('/api/v1/m/expenses/categories', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({generation: boot.states.expenses.generation, data: {name}})});
+    if (!response.ok) throw Error('Unable to create a synthetic category: ' + response.status + ' ' + await response.text());
+    return response.json();
+  }, 'Werkbank Kategorie ' + Date.now().toString(36));
+  const leave = dialog => dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss();
+  page.on('dialog', leave);
+  try {
+    for (const [locale, viewport, label] of [['de', desktop, 'desktop de'], ['en', phone, 'phone en']]) {
+      const de = locale === 'de', amount = text => de ? text : text.replace(',', '.');
+      await setLocale(page, locale);
+      await page.setViewportSize(viewport);
+      await page.goto(base + '/m/expenses/editor');
+      await page.locator('#expense-amount').fill(amount('42,50'));
+      await page.locator('#expense-add-line').click();
+      const dialog = page.locator('#expense-category-dialog');
+      await dialog.getByRole('searchbox').fill(category.name);
+      await dialog.getByRole('button', {name: de ? 'Suchen' : 'Search', exact: true}).click();
+      await dialog.locator('#expense-category-choice').selectOption(category.id);
+      await dialog.getByRole('button', {name: de ? 'Kategorie übernehmen' : 'Apply category', exact: true}).click();
+      const row = page.locator('#expense-lines>.expense-line').last(), line = row.getByLabel(de ? 'Teilbetrag in EUR' : 'Split amount in EUR', {exact: true});
+      must(await line.inputValue() === amount('42,50'), 'The only category line takes the whole amount (' + label + ')');
+      must(await row.locator('[id$="-follow"]').isVisible(), 'The line says that it follows the total (' + label + ')');
+      must(/0[.,]00/.test(await page.locator('#expense-rest-value').innerText()), 'Nothing is left to allocate (' + label + ')');
+      await page.locator('#expense-amount').fill(amount('50,00'));
+      must(await line.inputValue() === amount('50,00'), 'The line follows a changed total (' + label + ')');
+      if (de) await shot(page, 'expense-single-line-desktop-de');
+      await axe(page, 'expense editor single line, ' + label);
+      await line.fill(amount('20,00'));
+      await page.locator('#expense-amount').fill(amount('60,00'));
+      must(await line.inputValue() === amount('20,00') && await row.locator('[id$="-follow"]').count() === 0, 'An edited line keeps its own amount (' + label + ')');
+      if (!de) must(await noOverflow(page), 'No horizontal overflow at 390 px');
+    }
+  } finally {
+    await setLocale(page, 'de');
+    page.off('dialog', leave);
+    await page.setViewportSize(desktop);
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -532,6 +613,8 @@ const sections = {
   'shopping-export': checkShoppingExport,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
+  'chores-series': checkChoresSeries,
+  'expense-single': checkExpenseSingle,
 };
 
 (async () => {

@@ -30,3 +30,6 @@
 .chores-workspace details{margin:18px 0}.chores-workspace summary{cursor:pointer;align-content:center;text-decoration:underline;text-underline-offset:4px}
 .chores-workspace form{margin:20px 0}.chores-workspace .actions{flex-wrap:wrap;justify-content:flex-start}.chores-workspace #chores-error h2{margin-top:0}
 @media(max-width:700px){.chores-filter-grid,.chores-form-grid{grid-template-columns:minmax(0,1fr);gap:0}.chores-row{flex-direction:column;gap:10px}.chores-row>.actions{width:100%}.chores-facts{grid-template-columns:minmax(0,1fr)}.chores-facts dt{margin-top:8px}.chores-repeat-row{grid-template-columns:minmax(0,1fr) auto}.chores-repeat-row>label:first-child{grid-column:1/-1}.chores-nav{gap:3px}.chores-nav a{padding-inline:11px}.chores-workspace .page-heading{align-items:start;gap:12px;flex-wrap:wrap}.chores-workspace .actions>*{flex:0 1 auto}.chores-workspace .actions .primary{flex-grow:1}}
+
+/* Series editor (F-N09): time zone, catch-up and DST behind one disclosure; a visible note when inputs change after a preview. */
+.chores-advanced{margin:12px 0 0}.chores-advanced>summary{min-height:44px;align-content:center;cursor:pointer;font-weight:650}.chores-advanced[open]>summary{margin-bottom:8px}

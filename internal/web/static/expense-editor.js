@@ -86,20 +86,21 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     const wrapper=node('label',label), input=node('input');input.type='text';input.id=`expense-line-${line.key}-${name==='amount_eur'?'amount':name}`;
     input.value=line[name]||'';input.maxLength=name==='note'?300:32;input.autocomplete='off';
     if(name==='amount_eur'){input.inputMode='decimal';input.required=true;}
-    input.addEventListener('input',()=>{line[name]=input.value;dirty();});wrapper.append(input);return wrapper;
+    input.addEventListener('input',()=>{line[name]=input.value;if(name==='amount_eur'&&line.derived){line.derived=false;$(`expense-line-${line.key}-follow`)?.remove();input.removeAttribute('aria-describedby');}dirty();});wrapper.append(input);return wrapper;
   }
   function chooseCategory(key, trigger) {
     if(!canEdit())return;state.categoryKey=key;state.returnFocus=trigger;picker.showModal();$('expense-category-choice').focus();
   }
   function renderLines(focusID) {
-    const list=$('expense-lines');list.replaceChildren();
+    const list=$('expense-lines');list.replaceChildren();if(state.lines.length!==1)for(const line of state.lines)line.derived=false;
     state.lines.forEach((line,index)=>{
       const row=node('fieldset',undefined,'expense-line');row.dataset.lineKey=line.key;
       const legend=node('legend',_householdText_expense_editor_js("Kategoriezeile %s", index+1),'sr-only');row.append(legend);
       const heading=node('div',undefined,'expense-line-heading'), title=node('h3',`${index+1}. ${line.label}${line.archived?_householdText_expense_editor_js(" · archiviert"):''}${line.missing?_householdText_expense_editor_js(" · nicht verfügbar"):''}`);
       title.id=`expense-line-${line.key}-title`;heading.append(title);
-      const category=button(_householdText_expense_editor_js("Kategorie ändern"),()=>chooseCategory(line.key,category));category.id=`expense-line-${line.key}-category`;category.setAttribute('aria-label',_householdText_expense_editor_js("Kategorie von Zeile %s ändern", index+1));heading.append(category);row.append(heading);
+      const category=button(_householdText_expense_editor_js("Kategorie ändern"),()=>chooseCategory(line.key,category));category.id=`expense-line-${line.key}-category`;category.setAttribute('aria-label',_householdText_expense_editor_js("%s · Zeile %s", category.textContent, index+1));heading.append(category);row.append(heading);
       const grid=node('div',undefined,'form-grid');grid.append(lineInput(line,'amount_eur',_householdText_expense_editor_js("Teilbetrag in EUR")),lineInput(line,'note',_householdText_expense_editor_js("Bezeichnung / Notiz")));row.append(grid);
+      if(line.derived){const follow=node('p',_householdText_expense_editor_js("Folgt dem Gesamtbetrag, bis du den Teilbetrag änderst oder eine weitere Zeile ergänzt."),'fine');follow.id=`expense-line-${line.key}-follow`;row.append(follow);grid.querySelector('input').setAttribute('aria-describedby',follow.id);}
       const actions=node('div',undefined,'actions');
       const rest=button(_householdText_expense_editor_js("Rest hier zuordnen"),()=>{
         if(!canEdit())return;
@@ -209,6 +210,7 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     event.preventDefault();if(!canEdit()||!form.reportValidity())return;
     try {begin(input('save'),event.submitter||$('expense-save'));}catch(error){showError(error.message);}
   });
+  controls.amount_eur.addEventListener('input',()=>{const only=state.lines.length===1&&state.lines[0].derived?state.lines[0]:null;if(!only)return;const minor=values.euroMinor(controls.amount_eur.value);only.amount_eur=minor!==null&&minor!==0n?values.minorText(String(minor)):'';const input=$(`expense-line-${only.key}-amount`);if(input)input.value=only.amount_eur;});
   for(const control of Object.values(controls))control.addEventListener('input',dirty);
   $('expense-add-line').addEventListener('click',()=>chooseCategory(null,$('expense-add-line')));
   $('expense-category-cancel').addEventListener('click',()=>picker.close());
@@ -217,7 +219,8 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     event.preventDefault();const choice=$('expense-category-choice');
     if(!canEdit()||choice.dataset.referenceState!=='ready'||!uuid(choice.value)||!event.currentTarget.reportValidity())return;
     let line=state.lines.find(line=>line.key===state.categoryKey);
-    if(!line){if(state.lines.length>=100)return;line={key:crypto.randomUUID(),id:'',version:0,amount_eur:'',note:''};state.lines.push(line);}
+    // F-N13: the first line of a new allocation takes the whole amount and follows it until edited or joined.
+    if(!line){if(state.lines.length>=100)return;line={key:crypto.randomUUID(),id:'',version:0,amount_eur:'',note:''};const minor=state.lines.length?null:values.euroMinor(controls.amount_eur.value);if(minor!==null&&minor!==0n){line.amount_eur=values.minorText(String(minor));line.derived=true;}for(const other of state.lines)other.derived=false;state.lines.push(line);}
     line.category_id=choice.value;line.label=choice.selectedOptions[0].textContent;line.archived=false;line.missing=false;
     state.returnFocus=null;picker.close();dirty();renderLines(`expense-line-${line.key}-amount`);
   });
