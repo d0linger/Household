@@ -221,7 +221,8 @@ addEventListener('resize', () => {
     });
     addEventListener('pageshow', event => {if (event.persisted) watchTabs();});
   }
-  all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
+  // A dialog that names its initial focus (the account tray's close control) keeps it; others start at their first field.
+  all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); if (!dialog.querySelector('[autofocus]')) $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
   all('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
   all('[data-back]').forEach(button => button.addEventListener('click', () => history.length > 1 ? history.back() : location.assign('/')));
   // Date-time fields carry the server instant (data-time) and the household zone (data-timezone). The control
@@ -463,10 +464,9 @@ addEventListener('resize', () => {
   // One-shot confirmation for an edit that reloads the record page; it stores no record content.
   try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');sessionStorage.removeItem(savedKey);if(saved&&saved.user===user&&saved.path===location.pathname&&saved.until>Date.now())toast((_householdText_app_js('Änderungen gespeichert.')));}catch{}
   try{const saved=JSON.parse(sessionStorage.getItem('household-undo')||'null');sessionStorage.removeItem('household-undo');if(saved&&saved.user===user&&saved.until>Date.now()&&/^\/api\/v1\/m\/shopping\/items\/[0-9a-f-]{36}\/actions\/check$/.test(saved.url)){toast((_householdText_app_js('Artikel aktualisiert.')));const undo=document.createElement('button');undo.textContent=(_householdText_app_js('Rückgängig'));undo.addEventListener('click',async()=>{undo.disabled=true;try{await request(saved.url,'POST',saved.body,crypto.randomUUID());rememberShoppingFocus(saved.url);location.reload();}catch(error){toast(error.message);}});$('#toast').append(undo);setTimeout(()=>undo.remove(),saved.until-Date.now());}}catch{}
+  // Device settings: offline consent. Appearance has its one control in the account tray (F-N26).
   const preferences = $('#preferences');
-  const appearance = window.HouseholdTheme;
   if (preferences) {
-    preferences.elements.theme.value = appearance?.get() || 'system';
     try {preferences.elements.offline.checked = localStorage.getItem('household-offline-owner') === user;} catch {}
     const status = document.createElement('p'); status.id = 'preferences-status'; status.setAttribute('role', 'status'); status.hidden = true;
     const errorBox = document.createElement('p'); errorBox.id = 'preferences-error'; errorBox.className = 'form-error'; errorBox.setAttribute('role', 'alert'); errorBox.hidden = true;
@@ -476,22 +476,20 @@ addEventListener('resize', () => {
       event.preventDefault();
       if (saving) return;
       saving = true;
-      const theme = preferences.elements.theme.value, offline = preferences.elements.offline.checked;
+      const offline = preferences.elements.offline.checked;
       const buttons = all('button[type=submit],button:not([type]),input[type=submit]', preferences).map(button => ({button, disabled:button.disabled}));
       buttons.forEach(({button}) => button.disabled = true); preferences.setAttribute('aria-busy', 'true');
       errorBox.hidden = true; errorBox.textContent = ''; status.hidden = false; status.textContent = (_householdText_app_js('Geräteeinstellungen werden gespeichert …'));
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
-        if (!appearance) throw new Error((_householdText_app_js('Darstellung konnte nicht geladen werden. Bitte neu laden.')));
-        const response = await fetch('/api/v1/core/preferences', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf()}, body:JSON.stringify({theme,offline}), signal:controller.signal})
+        const response = await fetch('/api/v1/core/preferences', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf()}, body:JSON.stringify({offline}), signal:controller.signal})
           .catch(() => {throw new Error((_householdText_app_js('Einstellungen konnten nicht gespeichert werden. Prüfe deine Verbindung und versuche es erneut.')));});
         if (!response.ok) throw new Error((_householdText_app_js('Einstellungen konnten nicht gespeichert werden. Bitte erneut versuchen.')));
-        const applied = appearance.apply(theme, {persist:true});
         if (offline) localStorage.setItem('household-offline-owner', user);
         else {localStorage.removeItem('household-offline-owner'); await clearPrivateDeviceData();}
-        let message = applied.persisted ? (_householdText_app_js('Geräteeinstellungen gespeichert.')) : (_householdText_app_js('Darstellung angewendet. Dieses Gerät konnte die Darstellung nicht dauerhaft speichern.'));
-        if (preferences.elements.theme.value !== theme || preferences.elements.offline.checked !== offline) message += (_householdText_app_js(' Deine weiteren Änderungen sind noch nicht gespeichert.'));
+        let message = (_householdText_app_js('Geräteeinstellungen gespeichert.'));
+        if (preferences.elements.offline.checked !== offline) message += (_householdText_app_js(' Deine weiteren Änderungen sind noch nicht gespeichert.'));
         status.textContent = message;
       } catch (error) {
         status.hidden = true; status.textContent = ''; errorBox.textContent = error.message; errorBox.hidden = false;

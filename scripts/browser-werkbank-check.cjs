@@ -195,11 +195,6 @@ async function checkConfirmations(page, fixture) {
   await page.mouse.click(4, 450);
   await page.locator('#more-dialog[open]').waitFor({state: 'hidden'});
   must(true, 'The navigation tray closes on a backdrop press');
-  await page.locator('.appearance-trigger').click();
-  await page.locator('#appearance-dialog[open]').waitFor();
-  await page.mouse.click(4, 450);
-  await page.locator('#appearance-dialog[open]').waitFor({state: 'hidden'});
-  must(await page.evaluate(() => document.activeElement?.matches('.appearance-trigger')), 'The appearance picker closes on a backdrop press and returns focus');
   // A discard guard asks in the shared dialog and keeps the draft on "Abbrechen".
   await page.goto(base + '/m/pantry/batches');
   await page.locator('#pb-new-intake').click();
@@ -404,6 +399,117 @@ async function checkPendingStates(page) {
   await page.unroute(bundleRead);
 }
 
+// Item 4 (F-N26): the one appearance control. Signed in it sits in the account tray; the settings page links to it.
+async function chooseAppearance(page, theme) {
+  await page.locator('#appearance-form [name=family]').selectOption(theme.startsWith('pink-') ? 'pink' : 'ocean');
+  await page.locator('#appearance-form [name=mode][value=' + theme.replace('pink-', '') + ']').check();
+  await page.locator('#appearance-form button.primary').click();
+  await page.waitForFunction(value => window.HouseholdTheme.get() === value && document.querySelector('#appearance-form').getAttribute('aria-busy') !== 'true' && !document.querySelector('#appearance-status').hidden, theme);
+  must(await page.locator('#appearance-status').textContent() === 'Darstellung gespeichert.' && await page.locator('#appearance-error').isHidden(), 'Appearance saved: ' + theme);
+}
+
+async function checkAccountTray(page) {
+  await page.setViewportSize(viewports.desktop);
+  await page.goto(base + '/');
+  const original = await page.evaluate(() => window.HouseholdTheme.get());
+  const counts = await page.evaluate(() => ({forms: document.querySelectorAll('#appearance-form').length, tray: document.querySelectorAll('#more-dialog #appearance-form').length, dialogs: document.querySelectorAll('#appearance-dialog').length, suns: document.querySelectorAll('.appearance-trigger').length}));
+  must(counts.forms === 1 && counts.tray === 1 && counts.dialogs === 0 && counts.suns === 0, 'Signed in, the one appearance control lives in the account tray: ' + JSON.stringify(counts));
+  await page.locator('.navigation-trigger').click();
+  await page.locator('#more-dialog[open]').waitFor();
+  must(await page.locator('#more-dialog .tray-close').evaluate(node => node === document.activeElement), 'The account tray still opens on its close control');
+  must(await page.locator('#appearance-form [name=mode]:checked').inputValue() === original.replace('pink-', ''), 'The tray shows the theme in use');
+  const posted = [];
+  const watch = request => { if (new URL(request.url()).pathname === '/api/v1/core/preferences' && request.method() === 'POST') posted.push(request.postDataJSON()); };
+  page.on('request', watch);
+  for (const theme of ['light', 'dark', 'pink-light', 'pink-dark']) {
+    await chooseAppearance(page, theme);
+    await axe(page, 'account tray ' + theme);
+  }
+  page.off('request', watch);
+  must(JSON.stringify(posted) === JSON.stringify([{theme: 'light'}, {theme: 'dark'}, {theme: 'pink-light'}, {theme: 'pink-dark'}]), 'Each tray choice saves exactly one theme to the account');
+  await shot(page, 'tray-appearance-pink-dark');
+  // On phones the tray scrolls to every action, nothing runs off sideways and targets stay 44px.
+  for (const width of [390, 320]) {
+    await page.setViewportSize({width, height: 640});
+    for (const selector of ['#appearance-form button.primary', '#more-dialog form[action="/logout"] button']) {
+      const control = page.locator(selector);
+      await control.scrollIntoViewIfNeeded();
+      const fit = await control.evaluate(node => {
+        const rect = node.getBoundingClientRect(), dialog = node.closest('dialog');
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return {height: rect.height, inside: rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth, uncovered: Boolean(hit && node.contains(hit)), sideways: dialog.scrollWidth - dialog.clientWidth};
+      });
+      must(fit.height >= 44 && fit.inside && fit.uncovered && fit.sideways <= 1, 'Tray control reachable at ' + width + 'px: ' + selector + ' ' + JSON.stringify(fit));
+    }
+    const targets = await page.locator('#appearance-form :is(select,.appearance-modes label,button)').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+    must(targets.length === 5 && targets.every(height => height >= 44), 'Appearance targets stay 44px at ' + width + 'px');
+    if (width === 320) await shot(page, 'tray-appearance-320');
+  }
+  await page.setViewportSize(viewports.desktop);
+  await page.locator('#appearance-form [name=family]').scrollIntoViewIfNeeded();
+  await chooseAppearance(page, original);
+  await page.keyboard.press('Escape');
+  await page.locator('#more-dialog[open]').waitFor({state: 'hidden'});
+  await page.goto(base + '/settings');
+  must(await page.locator('#preferences [name=theme]').count() === 0, 'The settings device form keeps only offline consent');
+  const opener = page.locator('#preferences [data-open="more-dialog"]');
+  must(await opener.textContent() === 'Darstellung ändern', 'Settings names where the appearance is chosen');
+  await opener.click();
+  await page.locator('#more-dialog[open]').waitFor();
+  must(await page.locator('#more-dialog #appearance-form').isVisible(), 'The settings link opens the tray with the appearance control');
+  await page.keyboard.press('Escape');
+  await page.locator('#more-dialog[open]').waitFor({state: 'hidden'});
+  must(await opener.evaluate(node => node === document.activeElement), 'Closing the tray returns focus to the settings link');
+  await axe(page, 'settings device section');
+}
+
+// Item 4 (F-N23): public pages keep the appearance dialog, share the DE/EN control, name password help and ask signed-out scans to sign in.
+async function checkPublicPages(browser) {
+  const context = await browser.newContext({viewport: viewports.phone, colorScheme: 'light', serviceWorkers: 'block'});
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort(); }
+    return route.continue();
+  });
+  const page = await context.newPage();
+  page.on('pageerror', error => report.errors.push(String(error)));
+  try {
+    await page.goto(base + '/login');
+    must(await page.locator('.login-help').textContent() === 'Passwort vergessen? Wende dich an die Person, die Household für euren Haushalt betreibt.', 'Login says who helps with a forgotten password');
+    const control = selector => page.locator(selector).evaluate(node => { const rect = node.getBoundingClientRect(); return {text: node.textContent.trim(), label: node.getAttribute('aria-label'), lang: node.lang, width: rect.width, height: rect.height}; });
+    const login = await control('.public-tools .language-control button');
+    must(login.text === 'EN' && login.label === 'EN · Switch language to English' && login.width >= 44 && login.height >= 44, 'Login language control uses the 44px EN shorthand: ' + JSON.stringify(login));
+    const posts = [];
+    page.on('request', request => { if (new URL(request.url()).pathname === '/api/v1/core/preferences') posts.push(request.method()); });
+    await page.locator('.public-tools .appearance-trigger').click();
+    await page.locator('#appearance-dialog[open]').waitFor();
+    must(await page.locator('#appearance-dialog [data-close]').count() === 1, 'The public appearance dialog has one close control');
+    await chooseAppearance(page, 'dark');
+    must(posts.length === 0, 'Signed out, the appearance stays on this device without a server save');
+    await axe(page, 'login appearance dialog dark');
+    await page.mouse.click(4, 450);
+    await page.locator('#appearance-dialog[open]').waitFor({state: 'hidden'});
+    must(await page.evaluate(() => document.activeElement?.matches('.appearance-trigger')), 'The appearance dialog closes on a backdrop press and returns focus');
+    await axe(page, 'login dark');
+    await shot(page, 'public-login-dark');
+    await page.goto(base + '/offline/recipes?lang=de');
+    const offline = await control('.language-control a');
+    must(offline.text === 'EN' && offline.label === login.label && offline.lang === 'en' && offline.width >= 44 && offline.height >= 44, 'Offline shells use the same DE/EN control: ' + JSON.stringify(offline));
+    await Promise.all([page.waitForURL(url => url.searchParams.get('lang') === 'en'), page.locator('.language-control a').click()]);
+    const english = await control('.language-control a');
+    must(english.text === 'DE' && english.label === 'DE · Sprache auf Deutsch ändern' && english.lang === 'de', 'The offline switch offers DE in English');
+    await page.goto(base + '/offline/scans?lang=de');
+    await page.locator('#ps-connect').click();
+    await page.locator('#ps-error:not([hidden])').waitFor();
+    const prompt = await page.locator('#ps-error').evaluate(node => ({text: node.textContent, link: node.querySelector('a')?.getAttribute('href'), focused: node === document.activeElement}));
+    must(prompt.text.startsWith('Nicht angemeldet. Zum Übernehmen von Scans zuerst anmelden.') && prompt.link === '/login' && prompt.focused, 'Signed out, checking the scan session asks to sign in: ' + JSON.stringify(prompt));
+    await axe(page, 'offline scans signed out');
+    await shot(page, 'public-scans-signed-out');
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   await fsp.mkdir(output, {recursive: true});
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
@@ -437,6 +543,8 @@ async function checkPendingStates(page) {
     await checkConfirmations(page, fixture);
     await checkDialogLinks(page);
     await checkPendingStates(page);
+    await checkAccountTray(page);
+    await checkPublicPages(browser);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;

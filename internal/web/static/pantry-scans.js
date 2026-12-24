@@ -26,7 +26,8 @@ const _householdText_pantry_scans_js = (source, ...args) => { const i18n = globa
  if(typeof module==='object'&&module.exports){module.exports={camera,sendPending,readTransferredDraft};return;}if(!root.document)return;
  const panel=document.querySelector('#pantry-scans');if(!panel)return;const D=root.HouseholdPantryDevice,U=root.HouseholdPantryUI,$=s=>panel.querySelector(s),{node,link}=U;
  let context=null,scope=null,lease=null,drafts=[],draft=null,busy=false,localRevision=0,pending=null,onlineRows=[],location=null,notArrived=false;
- const status=text=>$('#ps-status').textContent=text,error=message=>{const box=$('#ps-error');box.textContent=message;box.hidden=false;box.focus();};
+ const status=text=>$('#ps-status').textContent=text,error=message=>{const box=$('#ps-error');box.textContent=message;box.hidden=false;box.focus();},
+  signedOut=()=>{const box=$('#ps-error'),link=document.createElement('a');link.href='/login';link.textContent=_householdText_pantry_scans_js("Anmelden");box.replaceChildren(_householdText_pantry_scans_js("Nicht angemeldet. Zum Übernehmen von Scans zuerst anmelden. "),link);box.hidden=false;box.focus();};
  const privateSections=['local','editor','online','uncertain','saved'];function hide(){++localRevision;capture.stop();for(const id of privateSections)$('#ps-'+id).hidden=true;onlineRows=[];location=null;locationPicker.clear();$('#ps-review-lines').replaceChildren();$('#ps-lines').replaceChildren();$('#ps-drafts').replaceChildren();$('#ps-existing').replaceChildren();$('#ps-saved-content').replaceChildren();$('#ps-scan-form').reset();lease=null;draft=null;}
  const client=U.client(panel,{status,onLock:hide});
  const capture=camera({media:navigator.mediaDevices,Detector:root.BarcodeDetector,secure:root.isSecureContext,video:$('#ps-video'),onCode:raw=>{try{$('#ps-scan-form').elements.code.value=D.code(raw);status(_householdText_pantry_scans_js("Code erfasst. Menge selbst prüfen und die Zeile ausdrücklich speichern."));$('#ps-scan-form').elements.code.focus();}catch(e){error(e.message);}},onStatus:text=>$('#ps-camera-status').textContent=text,onActive:active=>{$('#ps-video').hidden=!active;$('#ps-camera-start').disabled=active;$('#ps-camera-stop').disabled=!active;}});
@@ -41,7 +42,8 @@ const _householdText_pantry_scans_js = (source, ...args) => { const i18n = globa
  }
  async function work(fn){
   if(busy)return;busy=true;locks();$('#ps-error').hidden=true;let focus;
-  try{focus=await fn();}catch(errorValue){error(errorValue.message);}
+  // Signed out (F-N23): say so and link to sign-in; offline drafts keep working as before.
+  try{focus=await fn();}catch(errorValue){if(errorValue?.status===401)signedOut();else error(errorValue.message);}
   finally{busy=false;locks();}
   if(focus instanceof HTMLElement)focus.focus();
  }

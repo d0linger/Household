@@ -37,6 +37,64 @@ func TestLanguageSwitchAccessibleNameStartsWithVisibleLabel(t *testing.T) {
 	}
 }
 
+func TestOfflineShellLanguageControlUsesTheSameShorthand(t *testing.T) {
+	s := serviceWorkerTestServer(t)
+	link := regexp.MustCompile(`<a href="/offline/recipes\?lang=(de|en)" lang="(de|en)" aria-label="([^"]+)"[^>]*>([^<]+)</a>`)
+	for _, locale := range []string{"de", "en"} {
+		t.Run(locale, func(t *testing.T) {
+			tmpl := s.templates
+			if locale == "en" {
+				tmpl = s.templatesEN
+			}
+			var output bytes.Buffer
+			page := Page{Locale: locale, ReturnTo: "/offline/recipes", OfflineShell: true}
+			if err := tmpl.ExecuteTemplate(&output, "language-control", page); err != nil {
+				t.Fatal(err)
+			}
+			match := link.FindStringSubmatch(output.String())
+			if len(match) != 5 || match[1] != match[2] || match[1] == locale || match[4] != strings.ToUpper(match[1]) || !strings.HasPrefix(match[3], match[4]+" ") {
+				t.Fatalf("offline shells must offer the DE/EN shorthand with its accessible name: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestPagesRenderOneAppearanceControl(t *testing.T) {
+	s := serviceWorkerTestServer(t)
+	within := func(html, opening string) bool {
+		start := strings.Index(html, opening)
+		if start < 0 {
+			return false
+		}
+		end := strings.Index(html[start:], "</dialog>")
+		return end > 0 && strings.Contains(html[start:start+end], `id="appearance-form"`)
+	}
+	for _, tc := range []struct {
+		name, view, dialog string
+		user               auth.Identity
+	}{
+		{name: "signed in", view: "today", dialog: `<dialog id="more-dialog"`, user: auth.Identity{UserID: "synthetic-user", DisplayName: "Synthetic Person", Role: "reader"}},
+		{name: "public", view: "login", dialog: `<dialog id="appearance-dialog"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := s.templates.ExecuteTemplate(&output, "page", Page{Locale: "de", ReturnTo: "/", View: tc.view, User: tc.user}); err != nil {
+				t.Fatal(err)
+			}
+			html := output.String()
+			if strings.Count(html, `id="appearance-form"`) != 1 || !within(html, tc.dialog) {
+				t.Fatalf("%s pages must render the appearance form once, inside %s", tc.name, tc.dialog)
+			}
+			if signedIn := tc.user.UserID != ""; signedIn == strings.Contains(html, `class="appearance-trigger"`) {
+				t.Fatalf("the appearance dialog trigger belongs only to public pages (signed in: %v)", signedIn)
+			}
+			if tc.view == "login" && !strings.Contains(html, `<p class="fine login-help">Passwort vergessen? Wende dich an die Person, die Household für euren Haushalt betreibt.</p>`) {
+				t.Fatal("login must name who helps with a forgotten password")
+			}
+		})
+	}
+}
+
 func TestSidebarAndTrayNameTheRoleInThePageLanguage(t *testing.T) {
 	s := serviceWorkerTestServer(t)
 	for _, tc := range []struct{ locale, role, want string }{

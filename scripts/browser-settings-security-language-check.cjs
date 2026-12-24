@@ -142,7 +142,8 @@ async function axe(page, name) {
 
 async function theme(page, family, mode) {
   await page.waitForLoadState('load');
-  await page.locator('.header-tools [data-open="appearance-dialog"]').click();
+  // The one appearance control is in the account tray (F-N26).
+  await page.locator('.navigation-trigger').click();
   await page.locator('#appearance-form [name=family]').selectOption(family);
   await page.locator('#appearance-form [name=mode][value=' + mode + ']').check();
   await page.locator('#appearance-form button.primary').click();
@@ -151,7 +152,7 @@ async function theme(page, family, mode) {
     document.querySelector('#appearance-form').getAttribute('aria-busy') !== 'true' &&
     document.querySelector('#appearance-error').hidden, expected);
   must(await page.evaluate(expected => localStorage.getItem('household-theme') === expected, expected), 'Selected appearance persists: ' + expected);
-  await page.locator('#appearance-dialog [data-close]').first().click();
+  await page.locator('#more-dialog .tray-close').click();
   return expected;
 }
 
@@ -235,7 +236,7 @@ function totp(secretValue) {
       await capture(page, 'settings-install-available-' + width);
       report.installHeader.push(await page.evaluate(() => {
         const header = document.querySelector('.topbar');
-        const controls = ['.navigation-trigger', '.header-tools .language-control button', '.header-tools .appearance-trigger'].map(selector => {
+        const controls = ['.navigation-trigger', '.header-tools .language-control button'].map(selector => {
           const button = document.querySelector(selector), rect = button.getBoundingClientRect(), style = getComputedStyle(button);
           return {selector, left: rect.left, right: rect.right, width: rect.width, height: rect.height,
             visible: style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0 &&

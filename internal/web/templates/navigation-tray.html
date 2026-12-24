@@ -5,6 +5,7 @@
     <button type="button" class="tray-close" data-close autofocus aria-label="{{t "Schließen"}}"><svg aria-hidden="true"><use href="{{icon .Asset "x"}}"/></svg></button>
   </div>
   <div class="tray-content">
+    <section class="tray-group tray-appearance" aria-labelledby="tray-appearance-heading"><h3 id="tray-appearance-heading">{{t "Darstellung"}}</h3>{{template "appearance-form" .}}</section>
     <section class="tray-group" aria-labelledby="tray-settings-heading"><h3 id="tray-settings-heading">{{t "Einstellungen"}}</h3>{{template "settings-nav" .}}</section>
   </div>
   <div class="tray-session"><h3>{{t "Sitzung"}}</h3><button type="button" id="install" hidden><svg aria-hidden="true"><use href="{{icon .Asset "download"}}"/></svg>{{t "App installieren"}}</button><form method="post" action="/logout">{{template "csrf" .}}<button><svg aria-hidden="true"><use href="{{icon .Asset "log-out"}}"/></svg>{{t "Abmelden"}}</button></form></div>

@@ -201,3 +201,38 @@ test('pending controls are visibly busy and every keyed workspace write says so'
     assert.match(source, /pendingStep\(globalThis\.HouseholdPending\?HouseholdPending\.label\('saving'\)/, file + ' marks its execution');
   }
 });
+
+test('signed in, the one appearance control lives in the account tray (F-N26)', () => {
+  const nav = read('internal/web/templates/settings-nav.html');
+  assert.equal([...nav.matchAll(/<form id="appearance-form"/g)].length, 1, 'one shared appearance form');
+  const dialog = nav.slice(nav.indexOf('{{define "appearance-dialog"}}'));
+  assert.equal([...dialog.slice(0, dialog.indexOf('{{end}}')).matchAll(/data-close/g)].length, 1, 'the public dialog closes only from its heading');
+  assert.match(read('internal/web/templates/navigation-tray.html'), /<section class="tray-group tray-appearance"[^>]*><h3[^>]*>\{\{t "Darstellung"\}\}<\/h3>\{\{template "appearance-form" \.\}\}<\/section>/);
+  const page = read('internal/web/templates/page.html');
+  const tools = page.match(/<nav class="header-tools"[^\n]*<\/nav>/)[0];
+  assert.doesNotMatch(tools, /appearance-control/, 'the signed-in header has no second appearance control');
+  assert.match(page, /\{\{if not \.User\.UserID\}\}\{\{template "appearance-dialog" \.\}\}\{\{end\}\}/, 'the dialog renders only on public pages');
+  const settings = read('internal/web/templates/settings.html');
+  const preferences = settings.slice(settings.indexOf('<form id="preferences">'), settings.indexOf('</form>', settings.indexOf('<form id="preferences">')));
+  assert.doesNotMatch(preferences, /name="theme"/);
+  assert.match(preferences, /<button type="button" data-open="more-dialog"[^>]*>\{\{t "Darstellung ändern"\}\}<\/button>/);
+  const app = read('internal/web/static/app.js');
+  assert.match(app, /body:JSON\.stringify\(\{offline\}\)/, 'the device form saves only offline consent');
+  assert.doesNotMatch(app, /HouseholdTheme/);
+  assert.match(app, /if \(!dialog\.querySelector\('\[autofocus\]'\)\) \$\('input:not\(\[type=hidden\]\),select,textarea', dialog\)\?\.focus\(\);/, 'the tray keeps its declared initial focus');
+  const shell = read('internal/web/static/settings-shell.js');
+  assert.match(shell, /querySelectorAll\('\[data-open="appearance-dialog"\],\[data-open="more-dialog"\]'\)/, 'the form re-reads the theme whenever the tray or dialog opens');
+  assert.doesNotMatch(shell, /#preferences/);
+});
+
+test('public pages share the DE/EN control, name password help and ask signed-out scans to sign in (F-N23)', () => {
+  const control = read('internal/web/templates/settings-nav.html').match(/\{\{define "language-control"\}\}.*?\{\{end\}\}\{\{end\}\}/s)[0];
+  const offline = control.slice(0, control.indexOf('{{else}}<form'));
+  assert.match(offline, /<a href="\{\{\.ReturnTo\}\}\?lang=de" lang="de" aria-label="DE · Sprache auf Deutsch ändern" title="Deutsch">\{\{t "DE"\}\}<\/a>/);
+  assert.match(offline, /<a href="\{\{\.ReturnTo\}\}\?lang=en" lang="en" aria-label="EN · Switch language to English" title="English">\{\{t "EN"\}\}<\/a>/);
+  assert.match(read('internal/web/static/settings-shell.css'), /\.language-control :is\(button,a\),\.appearance-trigger\{[^}]*min-width:44px;min-height:44px/);
+  assert.match(read('internal/web/templates/page.html'), /<p class="fine login-help">\{\{t "Passwort vergessen\? Wende dich an die Person, die Household für euren Haushalt betreibt\."\}\}<\/p>/);
+  const scans = read('internal/web/static/pantry-scans.js');
+  assert.match(scans, /catch\(errorValue\)\{if\(errorValue\?\.status===401\)signedOut\(\);else error\(errorValue\.message\);\}/);
+  assert.match(scans, /link\.href='\/login'/);
+});
