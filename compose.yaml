@@ -125,13 +125,17 @@ services:
       HOUSEHOLD_ALERT_SMTP_PASSWORD_FILE:
       HOUSEHOLD_ALERT_SMTP_FROM:
       HOUSEHOLD_ALERT_SMTP_TO:
-      # Zeitzone, Zertifikate und Proxy für restic und Warnungen
+      # Zeitzone, Zertifikate und Proxy für restic und Warnungen; beide lesen
+      # die Proxy-Namen in beiden Schreibweisen.
       TZ:
       SSL_CERT_FILE:
       SSL_CERT_DIR:
       HTTPS_PROXY:
+      https_proxy:
       HTTP_PROXY:
+      http_proxy:
       NO_PROXY:
+      no_proxy:
     # Schreibzugriff auf uploads nur für die Wiederherstellung aus einer Sicherung.
     volumes: [uploads:/data/uploads, backups:/data/backups, backup_work:/work, backup_exchange:/data/backup-exchange]
     healthcheck: {test: [CMD, household, backup-health], interval: 1m, timeout: 30s, start_period: 5m, retries: 3}

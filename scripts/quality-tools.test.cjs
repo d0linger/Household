@@ -112,8 +112,10 @@ const COMPOSE_BACKUP_ENVIRONMENT = [
   'HOUSEHOLD_ALERT_NAME', 'HOUSEHOLD_ALERT_NTFY_URL', 'HOUSEHOLD_ALERT_NTFY_URL_FILE', 'HOUSEHOLD_ALERT_NTFY_TOKEN', 'HOUSEHOLD_ALERT_NTFY_TOKEN_FILE',
   'HOUSEHOLD_ALERT_WEBHOOK_URL', 'HOUSEHOLD_ALERT_WEBHOOK_URL_FILE', 'HOUSEHOLD_ALERT_SMTP_ADDRESS', 'HOUSEHOLD_ALERT_SMTP_USER',
   'HOUSEHOLD_ALERT_SMTP_PASSWORD', 'HOUSEHOLD_ALERT_SMTP_PASSWORD_FILE', 'HOUSEHOLD_ALERT_SMTP_FROM', 'HOUSEHOLD_ALERT_SMTP_TO',
-  'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY',
+  'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy',
 ];
+// Go's http.ProxyFromEnvironment reads each proxy setting in both spellings.
+const GO_PROXY_VARIABLES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy'];
 
 test('the Compose backup service receives only the settings it reads, unchanged from .env', async () => {
   const {app, backup} = await composeServices('compose.yaml');
@@ -158,6 +160,11 @@ test('the Compose backup service receives only the settings it reads, unchanged 
   for (const name of read.filter(name => name !== 'RESTIC_PASSWORD_COMMAND' && !name.startsWith('AWS_') && !HOST_ONLY.includes(name))) {
     assert.ok(Object.hasOwn(environment, name), name + ' is read by the backup service');
   }
+  // The alert sender resolves its proxy from the environment, so every name that
+  // lookup reads reaches the backup service, which sends the backup alerts.
+  const alerts = await fs.readFile(path.join(__dirname, '..', 'internal/alerts/alerts.go'), 'utf8');
+  assert.match(alerts, /Proxy:\s*http\.ProxyFromEnvironment/, 'the alert sender must still read its proxy from the environment');
+  for (const name of GO_PROXY_VARIABLES) assert.ok(Object.hasOwn(environment, name), name + ' is read by the alert sender');
   // Account recovery runs in the backup service.
   for (const name of ['HOUSEHOLD_ADMIN_PASSWORD', 'HOUSEHOLD_ADMIN_PASSWORD_FILE']) assert.ok(Object.hasOwn(environment, name), name);
   // No host process setting leaks in, and restic never runs its own password command.
