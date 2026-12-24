@@ -2624,3 +2624,36 @@ The scheduled govulncheck on `main` failed on 15 and 21 December: the published 
 - [x] The Docker backup-operations rehearsal (archive format) passes on the Alpine 3.24 candidate with 0 failures, and its containers, volumes and test image were removed.
 - [x] An earlier run built the image and passed the rehearsal against Alpine 3.25 (restic 0.20.0). That run used fresh repositories, so it is not evidence that restic 0.20 reads repositories written by 0.18.1.
 - [ ] Not executed locally: the full integration suite, the browser suites and the restic-format rehearsal (restic is unchanged). CI runs the suites.
+
+## Frontend integrity, batch 1 (2026-12-24)
+
+The first nine commits of the frontend audit branch (`fix/frontend-integrity`, b248afb to 93fc503), merged into `dev` dd2bd25, and two fixes from the review of that merge. Each item names the test that failed on the previous code.
+
+Offline queue:
+
+- [x] Two offline mutations from one page could share one idempotency key, and the second overwrote the first in the queue. Each mutation is now bound to its key by a fingerprint of URL, method and body before the request. A retry keeps its key, and queueing is one add-only IndexedDB transaction that checks the limit of 100. The browser check creates two stores offline from one page and replays them. It failed on the previous build after 109 checks, at "Two offline creates from one page stay two queue entries with their own idempotency keys".
+- [x] Review fix: two offline saves of the same edit form queued two PATCH entries with the same version, so the second replayed as a conflict. A later save of the same record, version, generation and field set now replaces the queued entry, and the queue review lists entries oldest first. The browser check saves one edit form twice offline and expects one queue entry with the second value, and the replayed record. On this branch's previous build it failed at "A second offline save of one edit form replaces its queued first save". The fixed build passes the whole main browser check: 133 checks, 11 screenshots, no script errors, no external requests.
+
+English views:
+
+- [x] The planning hub looked its controllers up under translated global names, so English never mounted Auto-plan. It now iterates the controller globals directly. A Node test loads the real catalog in English and failed with `['Leftovers','Budget','Calendar']`; the meal plan extensions browser check opens Auto-plan in English.
+- [x] English recipe and record views showed `TL`/`EL`. They now show tsp and tbsp. A localization test of the four unit helpers failed with `['TL','EL']` for en-GB.
+- [x] HTTP header names were passed through the translator, and four German status words (`deaktiviert`, `wirksam`, `leer`, `gemessen`) stayed German in English views. `check-localization` now refuses translated technical identifiers and untranslated sibling copy. On the previous tree it reported 6 technical and 15 sibling findings; it now reports none.
+- [x] The recipe move buttons' accessible names did not contain their visible text in English. They now read "Move up: …" and "Move down: …". The recipe workspace browser check runs axe with the `wcag21a` tag that carries `label-content-name-mismatch`, which failed eight times before.
+
+Time fields:
+
+- [x] A generic record's date-time field wrote the stored instant with its offset into `datetime-local`, which the browser blanks, and read edits as device time. The field now carries the instant and the household time zone, shows household wall-clock time, resubmits an untouched value unchanged and converts edits in the household zone. `TestGenericTimeFieldsCarryInstantAndHouseholdZone` failed with the raw `value` attribute. The browser check uses a New York browser context to edit a meter reading.
+
+Search:
+
+- [x] Search terms had different limits per endpoint, counted in bytes or runes, and some were cut instead of refused. Every search now follows one rule: valid UTF-8, no NUL, at most 100 characters, otherwise 422. Every search input carries `maxlength="100"`. `TestSearchTermsShareOneCharacterLimit` covers 8 endpoints with 5 terms each; on the previous server code 14 of its 40 subtests failed. `TestSearchFieldsUseTheSharedLimit` failed with 12 inputs before.
+- [x] Review fix: saved document views kept their own 200-character search limit, so a view could store a term the library refuses. `Filters.Validate` now uses the shared rule. The documents workspace lists an older over-long view clipped to 100 characters and keeps its other filters. `TestDocumentsNativeViewSearchFollowsTheLibraryLimit` failed on the previous code at "a view with a search the library rejects was saved", and the unit test failed three times with "invalid filter accepted".
+
+Validation on this branch:
+
+- [x] Quick validation: the localization check (8897 translations) and its 16 tests, `check-localization` (6746 messages), `npm test` (542 tests), `check-workflows`, the design preview, the task list and migration checksums (125), actionlint, gofmt, `go test ./...`, golangci-lint 2.15.0 with and without the integration tags (0 issues), and `go vet` with the unit tests in the Go 1.27.5 Linux image all pass.
+- [x] Against isolated PostgreSQL 18: `TestDocumentsNativeViewSearchFollowsTheLibraryLimit` passes. The main browser check passes on a build of this branch, as listed above.
+- [ ] The integration and browser suites as a whole, and the browser checks named above other than the main one, ran on the audit branch before the merge into `dev`, not again on this merge. CI runs the complete suites on the pull request.
+
+Recorded and not changed here: the offline queue review formats dates in Europe/Vienna, which equals the database default, and no code path changes a household's zone. Generic saves format times with RFC 3339 and drop fractions of a second. The recipe picker shows raw unit codes. Two deliberately identical offline creates from one page share one key and are queued once, and nothing confirms the conflict review after it closes. 41 other browser scripts do not yet use the `wcag21a` axe tag.
