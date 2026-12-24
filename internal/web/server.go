@@ -422,17 +422,26 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) Stop() { s.shutting.Store(true) }
 
 // readinessTTL bounds how often the unauthenticated readiness route may run the
-// full database contract inspection, whatever the probe rate.
+// schema check, whatever the probe rate.
 const readinessTTL = 5 * time.Second
 
-// readinessCache lets at most one readiness inspection run at a time and shares
-// its result for readinessTTL, so unauthenticated probes cannot multiply
-// catalog queries on the shared application pool.
+// readinessCache lets at most one schema check run at a time and shares its
+// result for readinessTTL, so unauthenticated probes cannot multiply queries
+// on the shared application pool. Probes never run the contract inspection:
+// WatchReadiness runs it in the background and publishes its verdict.
 type readinessCache struct {
 	once    sync.Once
 	slot    chan struct{} // a one-slot lock a waiting probe can abandon
 	checked time.Time
 	ready   bool
+	failing bool // a failed schema check is logged once until a check passes
+	// verdict is the latest completed contract inspection, nil until one has
+	// completed. Only WatchReadiness writes it; watching keeps that single.
+	verdict  atomic.Pointer[contractVerdict]
+	watching atomic.Bool
+	// Tests replace the database checks; nil uses the database package.
+	checkSchemas     func(context.Context) error
+	inspectContracts func(context.Context) error
 }
 
 // readinessHook lets tests observe a probe about to wait for ("waiting") and
@@ -441,8 +450,8 @@ var readinessHook func(stage string)
 
 func (s *Server) databaseReady(ctx context.Context) bool {
 	s.readiness.once.Do(func() { s.readiness.slot = make(chan struct{}, 1) })
-	// A probe that disconnects stops waiting; the running inspection, which does
-	// not depend on any one probe, still completes and fills the cache.
+	// A probe that disconnects stops waiting; the running schema check, which
+	// does not depend on any one probe, still completes and fills the cache.
 	if readinessHook != nil {
 		readinessHook("waiting")
 	}
@@ -456,24 +465,37 @@ func (s *Server) databaseReady(ctx context.Context) bool {
 		readinessHook("acquired")
 	}
 	// select may pick the free slot although the probe was already canceled.
-	if ctx.Err() != nil {
+	// Until the latest completed contract inspection passed, a probe answers
+	// without touching the database; it never waits for an inspection.
+	if ctx.Err() != nil || !s.contractsPassed() {
 		return false
 	}
-	if !s.readiness.checked.IsZero() && time.Since(s.readiness.checked) < readinessTTL {
-		return s.readiness.ready
+	if s.readiness.checked.IsZero() || time.Since(s.readiness.checked) >= readinessTTL {
+		// The shared result must not depend on one probe's connection lifetime.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		err := s.checkSchemas(check)
+		cancel()
+		s.readiness.ready, s.readiness.checked = err == nil, time.Now()
+		if err != nil && !s.readiness.failing {
+			s.Log.Warn("readiness: schema check failed", "error", err)
+		}
+		s.readiness.failing = err != nil
 	}
-	// The shared result must not depend on one probe's connection lifetime.
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	s.readiness.ready = database.Ready(check, s.Pool) == nil
-	s.readiness.checked = time.Now()
 	// The shared result stays cached for other probes; a probe that went away
-	// during the inspection is not reported ready.
-	return s.readiness.ready && ctx.Err() == nil
+	// during the check is not reported ready, nor is one whose contract
+	// verdict a completed inspection withdrew meanwhile.
+	return s.readiness.ready && s.contractsPassed() && ctx.Err() == nil
+}
+
+func (s *Server) checkSchemas(ctx context.Context) error {
+	if s.readiness.checkSchemas != nil {
+		return s.readiness.checkSchemas(ctx)
+	}
+	return database.CheckSchemas(ctx, s.Pool)
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
-	// Shutdown can begin while the database inspection runs: check it again.
+	// Shutdown can begin while the schema check runs: check it again.
 	if s.shutting.Load() || s.maintenance.active.Load() || !s.databaseReady(r.Context()) || s.shutting.Load() {
 		writeJSON(w, 503, map[string]string{"status": "unavailable"})
 		return
