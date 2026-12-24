@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"household/internal/auth"
@@ -222,5 +221,5 @@ func (s *Store) EnergyHistory(ctx context.Context, id auth.Identity, query Energ
 		next = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return Record{"generation": scope.generation, "rows": rows, "next_cursor": next, "from": from, "through": through,
-		"register_id": query.RegisterID, "private_history": true, "filter": strings.TrimSpace(query.Search)}, nil
+		"register_id": query.RegisterID, "private_history": true}, nil
 }
