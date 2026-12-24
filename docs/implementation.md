@@ -2624,3 +2624,37 @@ The scheduled govulncheck on `main` failed on 15 and 21 December: the published 
 - [x] The Docker backup-operations rehearsal (archive format) passes on the Alpine 3.24 candidate with 0 failures, and its containers, volumes and test image were removed.
 - [x] An earlier run built the image and passed the rehearsal against Alpine 3.25 (restic 0.20.0). That run used fresh repositories, so it is not evidence that restic 0.20 reads repositories written by 0.18.1.
 - [ ] Not executed locally: the full integration suite, the browser suites and the restic-format rehearsal (restic is unchanged). CI runs the suites.
+
+## Readiness, document intake and infrastructure hardening (2026-12-24)
+
+This change brings in three branches from the quality audit of 23 December: `fix/readiness-probe`, `fix/intake-resilience` and `fix/infra-hardening`, merged with merge commits. Base `dev` dd2bd25. No schema change.
+
+Readiness:
+
+- [x] `/health/ready` ran all 36 module contract inspectors inside its 2 s budget. On a migrated, intact test database they needed 3 to 5 s on three lanes, and the unchanged code answered 503 after 2.00 s to 4 of 4 probes. Docker then kept the app at `health: starting`, and with the previous `compose.yaml` the backup service, which waited for a healthy app, was not started.
+- [x] The probe now runs only the batched schema check: versions, dirty flags and read-only ledgers, median 3.3 ms on a loaded host. It also needs a passed verdict from the background inspection, which runs at start and then every ten minutes on one lane. An inspection that times out keeps the previous verdict, a failed contract withdraws it, and a verdict from before a restore pause does not count after it. `database.Ready` stays the start-up and restore gate.
+- [x] Tests: the database readiness integration test passes all 10 subtests. Unit tests cover the pause, shutdown, retry and pause-generation cases, and the race unit tests of `database`, `web` and `cmd/household` pass.
+
+Document intake:
+
+- [x] Names from IMAP, Paperless and the watch folder are cleaned, and a name never rejects an item. A permanent problem with one item, such as an oversized message, unusable media or an identity that is too long or not valid text, is logged and skipped, so the source moves on. Only transient failures roll the batch back.
+- [x] IMAP searches in bounded UID windows. Paperless lists the newest tagged documents first, does not download documents it has imported before, remembers documents it rejected and keeps a byte budget per poll. Watch batches stop before 30 MiB.
+- [x] A transient heartbeat error no longer fails a document job for good, and a job for an adapter this worker cannot poll ends at once. Job control locks the job first and does not revive ended jobs.
+- [x] An upload or thumbnail commit that is cut short keeps the file of a row that may have been committed. File housekeeping goes past a failing tombstone and removes stale document work directories. At most four upload bodies are parsed at once.
+- [x] Document tools run from fixed paths with a bounded wait. Stored sources must be small regular files, and images need both dimensions. View names, scan labels and batch fields are counted in characters, saving an existing view at the 100-view limit works, and a scan can only use pages of its own document.
+- [ ] Deferred: keeping the preview of a PDF whose text exceeds the limit. It needs a change to the job result path and the real document tools, which were not available locally.
+
+Infrastructure:
+
+- [x] Compose: the backup service waits only for a healthy database and receives an explicit list of the settings it reads, not the whole `.env`. The database drops all capabilities, sets `no-new-privileges`, reports health through its TCP listener and is never published, and every service has bounded logs. Portainer accepts `RESTIC_PASSWORD_FILE`.
+- [x] CI: the migration guard fails on every change to a shipped migration except a pure addition, including renames and type changes. The CI database roles use the production statements, and services bind to loopback. Unconditional artifact uploads fail when files are missing, the release download checks the artifact digest, gosec and `go vet` include the integration and testtools sources, and a failed fuzz run keeps its inputs.
+- [x] Dependabot groups the `golang.org/x` modules and the browser tooling, watches the Compose files and ignores PostgreSQL majors. A test requires every PostgreSQL image reference outside `docs/` to use one digest. [dependencies.md](dependencies.md) lists the CI tools Dependabot cannot see for the manual review.
+- [x] `.env.production.example` shows the real defaults of the published image, `.dockerignore` leaves out test files, and tests use the standard library `crypto/hkdf`.
+- [x] Local scripts: `test-integration.ps1` parses again (an unquoted tag list stopped it before it ran anything), `test-race.ps1` uses the CI tags and escapes database passwords, `run-review-server.ps1` restores the caller's environment, and `initialize.ps1` keeps SYSTEM access and rejects unknown switches. `household init --files --development` is a usage error, the `household recover` usage names `--reset-mfa`, and six unused scripts are removed.
+
+Validation:
+
+- [x] Every behavior change has a test that failed before the change and passes after it. The worker branches ran build, `go vet` with and without the integration tags, golangci-lint (0 issues in both passes for the touched packages), the localization checks, `npm test` and targeted integration tests against isolated PostgreSQL 18.
+- [x] On the merged branch: the localization check (8894 translations), the localization tests, `npm test` (566 tests), `check-workflows`, the migration checksums, actionlint, gofmt and `go test ./...` pass. golangci-lint 2.15.0 reports 0 issues with and without the integration tags. In the Go 1.27.5 Linux image, `go vet` with and without the tags and the unit tests pass.
+- [x] On a loaded host, several integration runs of the worker branches ended only in the fixture's 20 s cleanup timeout. On the merged branch these pass against isolated PostgreSQL 18: `TestDocumentsNativeViewLimitTextLengthsAndScanPages`, `TestDocumentInputsWorkerSkipsAnOversizedMessage`, `TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments` and `TestWorkerCaptureRecoveryContract`. So do `TestLiveRestorePausesAndResumesTheApp`, `TestReadinessProbeAnswersWithoutWaitingForTheContractInspection` and `TestReadinessSchemaCheckAndContractInspectionOnAMigratedDatabase`.
+- [ ] Not executed locally: the full integration suite, the race suite, the browser suites, an image build of this tree, `test-recovery.ps1` and the backup rehearsal. CI runs the suites.
