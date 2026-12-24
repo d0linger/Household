@@ -28,6 +28,7 @@ var imapNextUID = regexp.MustCompile(`\[UIDNEXT ([0-9]{1,20})\]`)
 var imapExists = regexp.MustCompile(`^\* ([0-9]{1,10}) EXISTS$`)
 var imapFetchedUID = regexp.MustCompile(`\bUID ([0-9]{1,10})\b`)
 var imapFetchStart = regexp.MustCompile(`^\* [0-9]{1,10} FETCH \(`)
+var imapFetchedSize = regexp.MustCompile(`\bRFC822\.SIZE ([0-9]{1,20})\b`)
 
 // imapMessageLimit bounds one fetched message literal.
 const imapMessageLimit = 15 << 20
@@ -50,6 +51,11 @@ var errIMAPMessageLimit = errors.New("IMAP message limit reached")
 // errIMAPOtherMessage reports FETCH data that belongs to another message than
 // the requested one, or to no message the reader can name.
 var errIMAPOtherMessage = errors.New("IMAP returned data of another message")
+
+// errIMAPUnattributedLiteral reports a literal over imapMessageLimit whose
+// response does not name the requested UID and its body before the literal,
+// so the reader cannot charge it to that message.
+var errIMAPUnattributedLiteral = errors.New("IMAP literal over the message limit not attributable")
 
 type imapReader struct {
 	conn     net.Conn
@@ -188,16 +194,39 @@ func imapPoll(conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, erro
 	for _, uid := range uids {
 		want := strconv.FormatUint(uid, 10)
 		messageKey := strconv.FormatUint(validity, 10) + "/" + want
+		reported, sized, e := client.messageSize(want)
+		if e != nil {
+			return nil, cursor, e
+		}
+		if !sized {
+			// Expunged since the search; a retry cannot help.
+			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message body or requested UID missing"})
+			next.LastUID = uid
+			continue
+		}
+		if reported > imapMessageLimit {
+			// Too large to read, by its own UID: reject this message only. Its
+			// body was never asked for, so the session goes on.
+			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message exceeds the message size limit"})
+			next.LastUID = uid
+			continue
+		}
 		fetched, literal, e := client.command("UID FETCH " + want + " (UID BODY.PEEK[])")
 		if errors.Is(e, errIMAPMessageLimit) {
-			// Too large to read: reject this message only, unless the literal
-			// belongs to another message. Its response stays unread, so the
-			// session ends here; the next poll continues after it.
-			if len(fetched) == 0 {
-				return nil, cursor, errIMAPOtherMessage
+			// The body is larger than the size the server reported (some
+			// servers report it inexactly). Reject this message only when the
+			// unread literal is its body by its response. The literal stays
+			// unread, so the session ends here; the next poll continues after it.
+			announced := ""
+			if len(fetched) > 0 {
+				announced = fetched[len(fetched)-1]
 			}
-			if f, ok := imapFetchOf(fetched[len(fetched)-1], true); !ok || f.uid != "" && f.uid != want {
+			f, ok := imapFetchOf(announced, true)
+			switch {
+			case ok && f.uid != "" && f.uid != want:
 				return nil, cursor, errIMAPOtherMessage
+			case !ok || f.uid != want || f.body != "literal":
+				return nil, cursor, errIMAPUnattributedLiteral
 			}
 			out = append(out, Candidate{Key: messageKey + "/0", Rejected: "IMAP message exceeds the message size limit"})
 			next.LastUID = uid
@@ -333,6 +362,50 @@ func imapRequestedBody(lines []string, literals [][]byte, want string) ([]byte, 
 		return nil, errors.New("IMAP fetch response malformed")
 	}
 	return literals[0], nil
+}
+
+// messageSize asks for the size of the message with UID want before its body
+// is read, so a message over the limit is rejected by its own UID while the
+// session stays in step. sized is false when no FETCH response names the
+// message, for example because it was expunged since the search. Updates for
+// other messages without a size, such as new flags, are ignored. A size of
+// another message or of none the reader can name, a response for this message
+// without a readable size, and any literal fail the poll: rejecting or
+// reading on could lose a message.
+func (c *imapReader) messageSize(want string) (size uint64, sized bool, err error) {
+	lines, literals, err := c.command("UID FETCH " + want + " (UID RFC822.SIZE)")
+	if errors.Is(err, errIMAPMessageLimit) || err == nil && len(literals) > 0 {
+		return 0, false, errors.New("IMAP fetch response malformed")
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	for _, line := range lines {
+		if !imapFetchStart.MatchString(line) {
+			// EXISTS, EXPUNGE and other status responses.
+			continue
+		}
+		uid := ""
+		if match := imapFetchedUID.FindStringSubmatch(line); match != nil {
+			uid = match[1]
+		}
+		match := imapFetchedSize.FindStringSubmatch(line)
+		switch {
+		case match == nil && uid == want:
+			return 0, false, errors.New("IMAP fetch response malformed")
+		case match == nil:
+			// An update for another message, such as new flags.
+			continue
+		case uid != want:
+			return 0, false, errIMAPOtherMessage
+		}
+		n, e := strconv.ParseUint(match[1], 10, 64)
+		if e != nil || sized && n != size {
+			return 0, false, errors.New("IMAP fetch response malformed")
+		}
+		size, sized = n, true
+	}
+	return size, sized, nil
 }
 
 // newUIDs returns the UIDs of the first non-empty search window above

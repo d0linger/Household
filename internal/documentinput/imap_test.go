@@ -77,6 +77,9 @@ type pipeIMAP struct {
 	uids     []uint32
 	// fetched replaces the untagged FETCH data of a UID; "" sends none.
 	fetched map[uint32]string
+	// sizes replaces the untagged data of a UID's size request; "" sends
+	// none. Without it the server reports the size of the message it holds.
+	sizes map[uint32]string
 	// cut names a UID whose FETCH sends half a literal, then hangs up.
 	cut uint32
 	// silentSearch completes UID SEARCH without the untagged SEARCH line.
@@ -142,6 +145,16 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 					reply = tag + " OK searched\r\n"
 				}
 			}
+		case strings.HasPrefix(command, "UID FETCH ") && strings.HasSuffix(command, " (UID RFC822.SIZE)"):
+			uid, parseErr := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(command, "UID FETCH "), " (UID RFC822.SIZE)"), 10, 32)
+			if parseErr != nil {
+				break
+			}
+			data, replaced := s.sizes[uint32(uid)]
+			if sequence := slices.Index(s.uids, uint32(uid)) + 1; !replaced && sequence > 0 {
+				data = fmt.Sprintf("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", sequence, uid, len(pipeMail(uint32(uid))))
+			}
+			reply = data + tag + " OK fetched\r\n"
 		case strings.HasPrefix(command, "UID FETCH ") && strings.HasSuffix(command, " (UID BODY.PEEK[])"):
 			uid, parseErr := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(command, "UID FETCH "), " (UID BODY.PEEK[])"), 10, 32)
 			if parseErr != nil {
@@ -293,8 +306,41 @@ func TestIMAPPollBoundsWindowsWithoutUIDNEXT(t *testing.T) {
 }
 
 // A message over the 15 MiB literal limit used to fail every poll with the old
-// cursor, so intake stalled on it forever (A-N07.1). It is rejected on its own
-// and the next poll continues after it.
+// cursor, so intake stalled on it forever (A-N07.1). The reader then charged
+// any oversized literal to the requested message, whatever its response
+// named, so another message's data could move the cursor past it. It now asks
+// for the size first: a message over the limit is rejected by its own UID
+// without reading its body, and the session goes on. A message of exactly the
+// limit is still read.
+func TestIMAPPollRejectsAMessageOverTheLimitByItsSize(t *testing.T) {
+	t.Parallel()
+	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, sizes: map[uint32]string{
+		5: fmt.Sprintf("* 1 FETCH (UID 5 RFC822.SIZE %d)\r\n", imapMessageLimit),
+		6: fmt.Sprintf("* 2 FETCH (RFC822.SIZE %d UID 6)\r\n", imapMessageLimit+1),
+	}}
+	rows, cursor, commands, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+	want := []string{"9/5/1", "9/6/0 rejected: IMAP message exceeds the message size limit", "9/7/1"}
+	if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.LastUID != 7 {
+		t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+	}
+	for _, uid := range []string{"5", "6", "7"} {
+		if !slices.Contains(commands, "UID FETCH "+uid+" (UID RFC822.SIZE)") {
+			t.Fatalf("size of %s not asked for: %q", uid, commands)
+		}
+	}
+	if slices.Contains(commands, "UID FETCH 6 (UID BODY.PEEK[])") || !slices.Contains(commands, "UID FETCH 5 (UID BODY.PEEK[])") {
+		t.Fatalf("body fetches %q", commands)
+	}
+	if len(rows[1].Bytes) != 0 {
+		t.Fatal("rejected message carried bytes")
+	}
+}
+
+// A server may report a size below the limit and then announce a larger body
+// literal (some servers report RFC822.SIZE inexactly). A body literal over the
+// limit is refused unread; when its response names the requested UID and its
+// body, that message is rejected, the session ends there and the next poll
+// continues after it.
 func TestIMAPPollRejectsAnOversizedMessageAndMovesOn(t *testing.T) {
 	t.Parallel()
 	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, fetched: map[uint32]string{
@@ -346,6 +392,8 @@ func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 		"body of another UID":       fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
 		"body without a UID":        fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
 		"oversized another UID":     fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized without a UID":   fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized another item":    fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n", imapMessageLimit+1),
 		"quoted body":               "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
 		"literal of another item":   fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
 		"literal outside any FETCH": fmt.Sprintf("* OK [ALERT] {%d}\r\n%s\r\n", len(pipeMail(5)), pipeMail(5)),
@@ -369,13 +417,60 @@ func TestIMAPPollIgnoresUpdatesForOtherMessages(t *testing.T) {
 	body := pipeMail(5)
 	data := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 4 FETCH (FLAGS (\\Deleted))\r\n* 2 EXISTS\r\n" +
 		fmt.Sprintf("* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n", len(body), body) + "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n"
-	server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}}
+	size := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 2 EXISTS\r\n" + fmt.Sprintf("* 1 FETCH (UID 5 RFC822.SIZE %d)\r\n", len(body))
+	server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}, sizes: map[uint32]string{5: size}}
 	rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
 	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
 	if string(rows[0].Bytes) != "%PDF-1.4\nmessage 5\n" {
 		t.Fatalf("attachment %q", rows[0].Bytes)
+	}
+}
+
+// A size request that the server completes without any FETCH for the message
+// means it was expunged since the search. It is rejected like a missing body,
+// and its body is not asked for.
+func TestIMAPPollRejectsAMessageWithoutASize(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]string{
+		"expunged":            "",
+		"other messages only": "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 2 EXPUNGE\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, sizes: map[uint32]string{5: data}}
+			rows, cursor, commands, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+			want := []string{"9/5/0 rejected: IMAP message body or requested UID missing", "9/6/1"}
+			if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.LastUID != 6 || slices.Contains(commands, "UID FETCH 5 (UID BODY.PEEK[])") {
+				t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+			}
+		})
+	}
+}
+
+// A size the reader cannot attribute to the requested message, or cannot
+// read, fails the poll and keeps the cursor: rejecting the message on such an
+// answer could lose a message that fits, and reading on could lose another.
+func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]string{
+		"size of another UID":       "* 1 FETCH (UID 4 RFC822.SIZE 100)\r\n",
+		"size without a UID":        "* 1 FETCH (RFC822.SIZE 100)\r\n",
+		"unreadable size":           "* 1 FETCH (UID 5 RFC822.SIZE NIL)\r\n",
+		"flags without the size":    "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n",
+		"two different sizes":       "* 1 FETCH (UID 5 RFC822.SIZE 100)\r\n* 1 FETCH (UID 5 RFC822.SIZE 200)\r\n",
+		"literal in the size reply": "* 1 FETCH (UID 5 RFC822.SIZE 3 BODY[] {3}\r\nabc)\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, sizes: map[uint32]string{5: data}}
+			start := Cursor{UIDValidity: 9, LastUID: 4}
+			rows, cursor, _, err := server.poll(t, start)
+			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
 	}
 }
 

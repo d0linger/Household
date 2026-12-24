@@ -32,17 +32,22 @@ import (
 )
 
 // intakeIMAP is a minimal read-only IMAP4rev1 server for worker tests. It
-// answers LOGIN, EXAMINE, UID SEARCH UID <set> and UID FETCH for the given
-// messages, on as many sequential connections as the worker opens.
+// answers LOGIN, EXAMINE, UID SEARCH UID <set> and UID FETCH of a message's
+// size or body for the given messages, on as many sequential connections as
+// the worker opens.
 type intakeIMAP struct {
 	validity uint32
 	messages map[uint32]string
-	// oversized messages announce a literal over the 15 MiB message limit.
+	// oversized messages report a size over the 15 MiB message limit and
+	// announce a body literal over it.
 	oversized map[uint32]bool
-	address   string
-	roots     *x509.CertPool
-	mu        sync.Mutex
-	commands  []string
+	// inexact messages report a small size but announce a body literal over
+	// the limit, as a server may that reports sizes inexactly.
+	inexact  map[uint32]bool
+	address  string
+	roots    *x509.CertPool
+	mu       sync.Mutex
+	commands []string
 }
 
 func startIntakeIMAP(t *testing.T, server *intakeIMAP) *intakeIMAP {
@@ -88,11 +93,14 @@ func (s *intakeIMAP) seen() []string {
 func (s *intakeIMAP) serve(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	uids := make([]uint32, 0, len(s.messages)+len(s.oversized))
+	uids := make([]uint32, 0, len(s.messages)+len(s.oversized)+len(s.inexact))
 	for uid := range s.messages {
 		uids = append(uids, uid)
 	}
 	for uid := range s.oversized {
+		uids = append(uids, uid)
+	}
+	for uid := range s.inexact {
 		uids = append(uids, uid)
 	}
 	slices.Sort(uids)
@@ -140,12 +148,24 @@ func (s *intakeIMAP) serve(conn net.Conn) {
 			fields := strings.Fields(strings.TrimPrefix(command, "UID FETCH "))
 			uid, parseErr := strconv.ParseUint(fields[0], 10, 32)
 			body, exists := s.messages[uint32(uid)]
+			sequence := slices.Index(uids, uint32(uid)) + 1
+			if parseErr == nil && strings.HasSuffix(command, " (UID RFC822.SIZE)") {
+				switch {
+				case s.oversized[uint32(uid)]:
+					reply("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", sequence, uid, 15<<20+1)
+				case s.inexact[uint32(uid)]:
+					reply("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", sequence, uid, 4096)
+				case exists:
+					reply("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", sequence, uid, len(body))
+				}
+				reply("%s OK fetched\r\n", tag)
+				continue
+			}
 			if parseErr != nil || !strings.Contains(command, "BODY.PEEK[]") {
 				reply("%s BAD unsupported fetch\r\n", tag)
 				continue
 			}
-			sequence := slices.Index(uids, uint32(uid)) + 1
-			if s.oversized[uint32(uid)] {
+			if s.oversized[uint32(uid)] || s.inexact[uint32(uid)] {
 				// A real server would now stream the literal; the reader must
 				// refuse it from the announcement alone.
 				reply("* %d FETCH (UID %d BODY[] {%d}\r\n", sequence, uid, 15<<20+1)
@@ -276,7 +296,7 @@ func TestDocumentInputsWorkerCleansHostileNamesAndAdvances(t *testing.T) {
 		t.Fatalf("source did not move past the hostile name: %+v", source)
 	}
 	for _, command := range mail.seen() {
-		if !strings.HasPrefix(command, "LOGIN ") && !strings.HasPrefix(command, "EXAMINE ") && !strings.HasPrefix(command, "UID SEARCH UID ") && !strings.HasSuffix(command, " (UID BODY.PEEK[])") {
+		if !strings.HasPrefix(command, "LOGIN ") && !strings.HasPrefix(command, "EXAMINE ") && !strings.HasPrefix(command, "UID SEARCH UID ") && !strings.HasSuffix(command, " (UID RFC822.SIZE)") && !strings.HasSuffix(command, " (UID BODY.PEEK[])") {
 			t.Fatalf("intake sent a command beyond the read-only session: %q", command)
 		}
 	}
@@ -284,22 +304,29 @@ func TestDocumentInputsWorkerCleansHostileNamesAndAdvances(t *testing.T) {
 
 // A message over the 15 MiB literal limit used to set the source to
 // input_failed on every poll without moving the cursor, so intake stalled on
-// it forever (A-N07). It is skipped, and the next poll imports what follows.
+// it forever (A-N07). The reader then charged any oversized literal to the
+// requested message. It now asks for each message's size first: a message
+// over the limit is skipped by its own UID and the session goes on. A body
+// literal over the limit after a smaller reported size still skips its
+// message when its response names it, and ends the session there.
 func TestDocumentInputsWorkerSkipsAnOversizedMessage(t *testing.T) {
 	f := newIntegrationFixture(t)
-	mail := startIntakeIMAP(t, &intakeIMAP{validity: 92, oversized: map[uint32]bool{3: true}, messages: map[uint32]string{
-		4: intakeMail(`filename="after.pdf"`, []byte("%PDF-1.4\nafter the large message\n")),
+	mail := startIntakeIMAP(t, &intakeIMAP{validity: 92, oversized: map[uint32]bool{3: true}, inexact: map[uint32]bool{4: true}, messages: map[uint32]string{
+		5: intakeMail(`filename="after.pdf"`, []byte("%PDF-1.4\nafter the large messages\n")),
 	}})
 	w, approve := f.intakeWorker(t, "imap", mail.config())
 	approve(0)
 	if err := w.Tick(f.ctx); err != nil {
 		t.Fatal("intake tick", err)
 	}
-	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Failures != 0 || source.Cursor.LastUID != 3 {
-		t.Fatalf("source did not move past the oversized message: %+v", source)
+	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Failures != 0 || source.Cursor.LastUID != 4 {
+		t.Fatalf("source did not move past the oversized messages: %+v", source)
 	}
 	if titles := f.intakeTitles(t); len(titles) != 0 {
-		t.Fatalf("imported %q from the session that ended at the oversized message", titles)
+		t.Fatalf("imported %q from the session that ended at the oversized body", titles)
+	}
+	if commands := mail.seen(); !slices.Contains(commands, "UID FETCH 3 (UID RFC822.SIZE)") || slices.Contains(commands, "UID FETCH 3 (UID BODY.PEEK[])") || !slices.Contains(commands, "UID FETCH 4 (UID BODY.PEEK[])") {
+		t.Fatalf("the oversized message was not skipped by its size: %q", commands)
 	}
 	approve(1) // a new approval version schedules the next poll at once
 	if err := w.Tick(f.ctx); err != nil {
@@ -308,7 +335,7 @@ func TestDocumentInputsWorkerSkipsAnOversizedMessage(t *testing.T) {
 	if got, want := f.intakeTitles(t), []string{"after.pdf | after.pdf"}; !slices.Equal(got, want) {
 		t.Fatalf("imported %q, want %q", got, want)
 	}
-	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Cursor.LastUID != 4 {
+	if source := f.intakeSource(t, "imap"); source.Status != "ready" || source.Cursor.LastUID != 5 {
 		t.Fatalf("second poll source %+v", source)
 	}
 }
