@@ -118,6 +118,8 @@ upload limit is 32 GiB and 30 minutes.
    six hours. This also works for an external file of another version,
    whose live restore needs that version. The scheduled restore test of
    the external target only restores the file and prepares no download.
+   Like the household export, a download needs a recent sign-in; the page
+   asks for the password first when the last confirmation is too old.
 2. Upload only backup files from installations you trust: restoring a dump
    runs its SQL, and a confirmed live restoration keeps the objects it creates.
    Choose **Upload backup file**, select the encrypted archive, and submit.
