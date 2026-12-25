@@ -218,6 +218,27 @@ func TestParseMealieIngredientRows(t *testing.T) {
 		}
 		requireIngredients(t, items[0].Ingredients, []Ingredient{{Name: "Wasser", Quantity: "1", Unit: "l"}})
 	})
+	t.Run("parsed row without note keeps the original line", func(t *testing.T) {
+		t.Parallel()
+		// Mealie's parser moved "fine sea" out of food and unit; only
+		// originalText still has it. The quantity note keeps its 300-rune bound.
+		long := strings.Repeat("ä", 350)
+		raw := `{"name":"Salzkruste","recipeServings":2,"recipeIngredient":[
+ {"quantity":1,"unit":{"name":"gram","abbreviation":"g"},"food":{"name":"Salt"},"note":"","originalText":"1 g fine sea salt","display":"1 g Salt"},
+ {"quantity":2,"unit":{"name":"gram","abbreviation":"g"},"food":{"name":"Pfeffer"},"note":"","originalText":"` + long + `"},
+ {"quantity":3,"unit":{"name":"gram","abbreviation":"g"},"food":{"name":"Zucker"},"note":"fein","originalText":"3 g Zucker fein gemahlen"}],
+ "recipeInstructions":[{"text":"Würzen"}]}`
+		items, err := ParseMealie([]byte(raw))
+		if err != nil || len(items) != 1 {
+			t.Fatalf("parse: %+v, %v", items, err)
+		}
+		requireIngredients(t, items[0].Ingredients, []Ingredient{
+			{Name: "Salt", Quantity: "1", Unit: "g", QuantityNote: "1 g fine sea salt"},
+			{Name: "Pfeffer", Quantity: "2", Unit: "g", QuantityNote: strings.Repeat("ä", 300)},
+			{Name: "Zucker", Quantity: "3", Unit: "g", QuantityNote: "fein"},
+		})
+		requireLosses(t, items[0].Losses, []string{lossShortenedText}, []string{lossInexactQuantities, lossFreeTextQuantities})
+	})
 }
 
 // Hand-made files keep a top-level ingredients list; each row must become an

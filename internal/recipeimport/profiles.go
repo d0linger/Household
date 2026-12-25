@@ -399,7 +399,10 @@ func structuredIngredient(m map[string]any, profile ingredientProfile, section *
 	name := firstText(field(object(m["food"]), "name", "pluralName", "plural_name"))
 	written, unit := ingredientUnit(m)
 	note := firstText(field(m, "note"))
-	line := firstText(note, field(m, "originalText", "original_text", "display"))
+	// Without a note, Mealie's original line is the only place where words the
+	// parser kept out of food and unit (such as "fine sea") survive.
+	detail := firstText(note, field(m, "originalText"))
+	line := firstText(detail, field(m, "original_text", "display"))
 	isFood, known := m["isFood"].(bool)
 	unparsed := profile.mealie && (profile.amountsHidden || truthy(m["disableAmount"]) || known && !isFood ||
 		name == "" && written == "")
@@ -407,12 +410,12 @@ func structuredIngredient(m map[string]any, profile ingredientProfile, section *
 		item, more, ok := freeTextIngredient(line, *section)
 		return item, append(notes, more...), ok
 	}
-	noteIsName := false
+	lineIsName := false
 	if name == "" {
 		name = firstText(field(m, "name"))
 	}
 	if name == "" {
-		name, noteIsName = line, note != ""
+		name, lineIsName = line, true
 	}
 	if name == "" {
 		return Ingredient{}, append(notes, lossUnnamedIngredients), false
@@ -435,8 +438,8 @@ func structuredIngredient(m map[string]any, profile ingredientProfile, section *
 			notes = append(notes, lossInexactQuantities)
 		}
 	}
-	if note != "" && !noteIsName {
-		parts = append(parts, note)
+	if detail != "" && !lineIsName {
+		parts = append(parts, detail)
 	}
 	if item.Name, cut = bounded(name, 200); cut {
 		notes = append(notes, lossShortenedText)
