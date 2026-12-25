@@ -8754,6 +8754,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Zubereitung abschließen": "Complete preparation",
   "Zubereitung beginnen": "Start preparation",
   "Zubereitung bestätigt. Alle Timer dieser Sitzung sind beendet.": "Preparation confirmed. All timers in this session have ended.",
+  "Zubereitung bestätigt. Der gespeicherte Stand konnte danach nicht geladen werden; lade ihn, bevor du weitermachst.": "Preparation confirmed. The saved state could not be loaded afterwards; load it before you continue.",
   "Zubereitung und aktueller Bestand": "Preparation and current stock",
   "Zubereitung verbindlich abschließen?": "Confirm completion of preparation?",
   "Zubereitung, Einlagerung und freiwillige Haltbarkeitsdaten ausdrücklich prüfen": "Explicitly review preparation, storage and optional expiry dates",
