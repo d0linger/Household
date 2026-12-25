@@ -104,7 +104,7 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
   let base=snapshot(d);
   function rebase(data){
    for(const item of controls)draftFields[item.control.name]=item.control.value;
-   const next=snapshot(data),before=typeFields(type.control.value),collided=[],hidden=[],edited=new Map();
+   const prior=base,next=snapshot(data),before=typeFields(type.control.value),collided=[],hidden=[],edited=new Map();
    const take=(label,value,old,stored)=>{if(value===old)return stored;if(stored!==old&&value!==stored)collided.push(label);return value;};
    for(const [item,key] of [[title,'title'],[issuer,'issuer'],[category,'category'],[type,'document_type'],[notes,'notes']])item.control.value=take(item.label,item.control.value,base[key],next[key]);
    reviewed.control.checked=take(reviewed.label,reviewed.control.checked,base.reviewed,next.reviewed);
@@ -116,6 +116,8 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
    // Only the fields of the shown type are saved: an edit that the stored type does not offer is named, not dropped silently.
    for(const [key,label] of before)if(edited.has(key)&&!controls.some(item=>item.control.name===key))hidden.push(label);
    for(const item of controls)if(edited.get(item.control.name))collided.push(item.label);
+   // A kept type change leaves the stored type's other fields out of the save, so one changed in the meantime is named too.
+   for(const [key,label] of typeFields(next.document_type))if(key in next.fields&&!controls.some(item=>item.control.name===key)&&fieldValue(next,key)!==fieldValue(prior,key))collided.push(label);
    return {collided,hidden};
   }
   if(d.id)S.metadata={rebase};

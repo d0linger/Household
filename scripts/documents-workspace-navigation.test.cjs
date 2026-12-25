@@ -431,3 +431,20 @@ test('Discarding a notification draft leaves the refusal of another command visi
  await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Eingaben verwerfen');
  assert.equal(ui.error,'Synthetic refusal','The refused review save is not the discarded draft');
 });
+test('A kept type change names the other member’s newer field values that the save would drop',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
+ ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');ui.type('serial_number','SN-7');
+ // Meanwhile member B corrects the invoice total and keeps the type.
+ Object.assign(server.docs.get('document-a'),{version:6,fields:{total_minor:4999,currency:'EUR'}});
+ await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.status,keptNotice+' Eigene Eingaben ersetzen beim Speichern diese zwischenzeitlich geänderten Angaben: Gesamtbetrag in Cent. '+otherActionsNotice);
+ assert.deepEqual([ui.field('document_type').value,ui.field('serial_number').value,ui.field('total_minor')],['warranty','SN-7',undefined]);
+});
+test('A kept type change names nothing when the other member left the dropped fields unchanged',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
+ ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');ui.type('serial_number','SN-7');
+ Object.assign(server.docs.get('document-a'),{version:6,notes:'Von B'});
+ await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
+ assert.deepEqual([ui.field('document_type').value,ui.field('notes').value],['warranty','Von B']);
+});
