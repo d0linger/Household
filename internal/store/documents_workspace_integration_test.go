@@ -326,6 +326,73 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 	}
 }
 
+// Regression (CodeRabbit round 2 on #53): an edit checked earlier values
+// against fields it read before the document lock. An edit that removed such
+// a value and committed in between, with the version the waiting edit names,
+// let the waiting edit bring the removed value back. The fields are read under
+// the lock now, so the value counts as new and has to meet the limits.
+func TestDocumentsNativeKeepOnlyValuesOfTheLockedVersion(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	rid := String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Earlier invoice"))["id"])
+	if _, err := f.owner.Exec(f.ctx, `UPDATE documents.profiles SET fields='{"total_minor":5000000000000,"currency":"EUR"}' WHERE document_id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := f.store.DocumentDetail(f.ctx, f.identity, rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := documentNativeMetadata("Earlier invoice kept")
+	metadata["fields"] = Record{"total_minor": 5000000000000, "currency": "EUR"}
+	command := documentNativeCommand(t, f, "save", rid, Int(detail["version"])+1, metadata)
+	// The other edit holds the document row while the waiting edit starts.
+	other, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(other)
+	if _, err = other.Exec(f.ctx, `SELECT id FROM documents.documents WHERE id=$1 FOR UPDATE`, rid); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, time.Minute)
+	defer cancel()
+	saved := make(chan error, 1)
+	go func() {
+		_, e := f.store.DocumentWrite(ctx, f.identity, value.UUID(), value.UUID(), command)
+		saved <- e
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for waiting := false; !waiting; {
+		if err = f.owner.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='transactionid')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if !waiting {
+			select {
+			case <-poll.C:
+			case <-ctx.Done():
+				t.Fatal("the waiting edit never waited for the document row:", ctx.Err())
+			}
+		}
+	}
+	if _, err = other.Exec(f.ctx, `UPDATE documents.profiles SET fields='{"currency":"EUR"}' WHERE document_id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = other.Exec(f.ctx, `UPDATE documents.documents SET version=version+1 WHERE id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	if err = other.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var invalid Invalid
+	if err = <-saved; !errors.As(err, &invalid) {
+		t.Fatalf("an edit brought back an earlier total that another edit had removed: %v, want a refusal", err)
+	}
+	var total *string
+	if err = f.owner.QueryRow(f.ctx, `SELECT fields->>'total_minor' FROM documents.profiles WHERE document_id=$1`, rid).Scan(&total); err != nil || total != nil {
+		t.Fatalf("stored total after the refused edit: %v %v", total, err)
+	}
+}
+
 // Regression: values saved before document totals and dates took the finance
 // limits stay usable. An edit may keep a stored earlier total or date
 // unchanged, a changed one meets the limits, and a due-date filter, as saved

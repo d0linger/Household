@@ -48,23 +48,13 @@ func documentIndex(ctx context.Context, tx pgx.Tx, id auth.Identity, rid string,
 }
 
 func (s *Store) documentSave(ctx context.Context, tx pgx.Tx, id auth.Identity, in DocumentCommand, m document.Metadata) (Record, error) {
-	// An edit may keep stored values saved under earlier limits. Reading them
-	// before documentLock is safe: only this function writes the fields, and
-	// it bumps the version that documentLock then checks.
-	var stored map[string]json.RawMessage
-	if value.ValidUUID(in.ID) {
-		err := tx.QueryRow(ctx, `SELECT fields FROM documents.profiles WHERE household_id=$1 AND document_id=$2`, id.HouseholdID, in.ID).Scan(&stored)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-	}
-	if err := m.ValidateKeeping(stored); err != nil {
-		return nil, Invalid{err.Error()}
-	}
 	rid := in.ID
 	if rid == "" {
 		if in.Version != 0 {
 			return nil, ErrConflict
+		}
+		if err := m.Validate(); err != nil {
+			return nil, Invalid{err.Error()}
 		}
 		rid = value.UUID()
 		if _, err := tx.Exec(ctx, `INSERT INTO documents.documents(id,household_id,title,category,issuer,notes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)`, rid, id.HouseholdID, strings.TrimSpace(m.Title), m.Category, m.Issuer, m.Notes, id.UserID); err != nil {
@@ -73,6 +63,18 @@ func (s *Store) documentSave(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 	} else {
 		if err := documentLock(ctx, tx, id, rid, in.Version); err != nil {
 			return nil, err
+		}
+		// An edit may keep stored values saved under earlier limits. They are
+		// read under the document lock, so they are the fields of the version
+		// the command names: a value that another edit removed meanwhile
+		// counts as new and meets the limits.
+		var stored map[string]json.RawMessage
+		err := tx.QueryRow(ctx, `SELECT fields FROM documents.profiles WHERE household_id=$1 AND document_id=$2`, id.HouseholdID, rid).Scan(&stored)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err := m.ValidateKeeping(stored); err != nil {
+			return nil, Invalid{err.Error()}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE documents.documents SET title=$3,category=$4,issuer=$5,notes=$6,version=version+1,updated_at=clock_timestamp() WHERE household_id=$1 AND id=$2`, id.HouseholdID, rid, strings.TrimSpace(m.Title), m.Category, m.Issuer, m.Notes); err != nil {
 			return nil, err
