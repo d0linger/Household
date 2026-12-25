@@ -77,6 +77,11 @@ func TestChoreLegacySuccessorResolvesFoldsLikeTheWorkspace(t *testing.T) {
 		{"spring gap moves forward", "2026-03-28T02:30:00+01:00", "Europe/Berlin", 1, "2026-03-29T01:30:00Z"},
 		{"ordinary week keeps the wall clock across the change", "2026-10-20T09:00:00+02:00", "Europe/Berlin", 7, "2026-10-27T08:00:00Z"},
 		{"seconds stay", "2026-10-20T09:00:42+02:00", "Europe/Berlin", 1, "2026-10-21T07:00:42Z"},
+		// A computed successor is not workspace input: the 1900–2200 input
+		// range must not fail the completion, and the fold policy still holds.
+		{"successor after 2200", "2200-12-31T09:00:00+01:00", "Europe/Berlin", 1, "2201-01-01T08:00:00Z"},
+		{"autumn fold after 2200 takes the earlier instant", "2201-10-24T02:30:00+02:00", "Europe/Berlin", 1, "2201-10-25T00:30:00Z"},
+		{"spring gap after 2200 moves forward", "2201-03-28T02:30:00+01:00", "Europe/Berlin", 1, "2201-03-29T01:30:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			due, err := time.Parse(time.RFC3339, tc.due)

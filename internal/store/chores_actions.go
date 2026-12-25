@@ -9,6 +9,7 @@ import (
 
 	"household/internal/auth"
 	chore "household/internal/chores"
+	"household/internal/civiltime"
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
@@ -389,17 +390,18 @@ func (s *Store) choreLegacySuccessor(ctx context.Context, tx pgx.Tx, id auth.Ide
 // choreLegacySuccessorDue moves a legacy repeating chore by whole local days
 // and resolves the new wall time like the chores workspace: the earlier
 // instant in a fold and forward across a gap. PostgreSQL's AT TIME ZONE would
-// pick the later instant in a fold.
+// pick the later instant in a fold. The successor day is computed, not
+// entered, so the workspace's 1900–2200 input range does not apply to it.
 func choreLegacySuccessorDue(due time.Time, zone string, days int) (time.Time, error) {
 	location, err := time.LoadLocation(zone)
 	if err != nil || days < 1 {
 		return time.Time{}, Invalid{"Zeitzone prüfen"}
 	}
 	local := due.In(location)
-	day := time.Date(local.Year(), local.Month(), local.Day()+days, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
-	next, _, err := chore.ResolveLocal(day, local.Format("15:04"), location)
+	day := time.Date(local.Year(), local.Month(), local.Day()+days, 0, 0, 0, 0, time.UTC)
+	next, _, err := civiltime.Resolve(day, local.Format("15:04"), location)
 	if err != nil {
-		return time.Time{}, Invalid{"bitte Datum zwischen 1900 und 2200 im Format JJJJ-MM-TT angeben"}
+		return time.Time{}, Invalid{err.Error()}
 	}
 	return next.Add(time.Duration(local.Second())*time.Second + time.Duration(local.Nanosecond())), nil
 }
