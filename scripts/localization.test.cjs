@@ -207,3 +207,43 @@ test('checkout lines, pack sizes, purchase dates and base amounts read in the pa
   assert.equal(context.baseNote,t('Geprüfte Basismenge: ')+(de?'1234,567':'1234.567')+' g.');
  }
 });
+test('recipe sources, summaries and reading views show stored amounts and servings in the page language',async()=>{
+ const lines=file=>fs.readFileSync(path.join(root,'internal/web/static',file),'utf8').split('\n');
+ const element=tag=>({tag,textContent:'',className:'',hidden:true,children:[],append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}});
+ const texts=node=>node.children.map(child=>child.textContent);
+ const recipe=servings=>({recipe:{base_servings:servings,summary:'Klassiker'},ingredients:[{section_name:'Teig',quantity:'2.500000',unit_code:'piece',name:'Eier'},{quantity:null,unit_code:'g',name:'Salz'}],steps:[{instruction:'Rühren',timer_seconds:null}],tags:[]});
+ const shown={};
+ for(const lang of ['de-AT','en-GB']){
+  const readouts=shown[lang]={};
+  {
+   const context=runtime(lang),source=lines('cooking.js'),pick=prefix=>{const line=source.find(text=>text.trimStart().startsWith(prefix));assert.ok(line,'cooking.js has '+prefix);return line;};
+   const nodes={},sessions=[{id:'s1',title:'Suppe',servings:'1.000000',current_step:0,steps:3},{id:'s2',title:'Eintopf',servings:'2.500000',current_step:1,steps:4}];
+   Object.assign(context,{$:selector=>nodes[selector]??=element(selector),api:async()=>sessions,loadHistory:async()=>{},status(){}});
+   Object.assign(context.document,{createElement:element,createDocumentFragment:()=>element('fragment')});
+   vm.runInContext([source.find(text=>text.startsWith('const _householdText_')),pick('function portions('),pick('function paragraph('),pick('function link('),pick('function sourceContent('),pick('async function overview('),'this.sourceContent=sourceContent;this.overview=overview;'].join('\n'),context);
+   readouts.cookingSource=texts(context.sourceContent(recipe('1.000000')).children.find(node=>node.tag==='ul'));
+   await context.overview();
+   readouts.cookingSessions=nodes['#cooking-sessions'].children.map(row=>row.children[0].children[0].textContent);
+  }
+  {
+   const context=runtime(lang),source=lines('recipe-workspace.js');
+   const from=source.findIndex(text=>text.trimStart().startsWith('const timerText=')),to=source.findIndex(text=>text.trimStart().startsWith('const fields=(record,names)=>'));
+   const start=source.findIndex(text=>text.startsWith(' function renderReading(')),end=source.findIndex(text=>text.startsWith(' function summary('));
+   assert.ok(from>0&&to>from&&start>to&&end>start,'recipe-workspace.js defines its display helpers, reading view and summary');
+   const nodes={};context.$=selector=>nodes[selector]??=element(selector);context.document.createElement=element;
+   vm.runInContext([source.find(text=>text.startsWith('const _householdText_')),...source.slice(from,to+1),...source.slice(start,end+1),'this.summary=summary;this.renderReading=renderReading;'].join('\n'),context);
+   const summary=context.summary(recipe('1.000000'));
+   readouts.versionSummary=[summary.children[0].textContent,...texts(summary.children[2])];
+   readouts.readingServings=[];
+   for(const servings of ['1.000000','4.500000']){context.renderReading(recipe(servings));readouts.readingServings.push(...texts(context.$('.recipe-facts')));}
+   readouts.readingIngredients=texts(context.$('#recipe-read-ingredients'));
+  }
+ }
+ // One serving reads in the singular; the reading view keeps the label style of the server-rendered facts ("4.5 Servings").
+ assert.deepEqual(shown,{
+  'de-AT':{cookingSource:['Teig · 2,5 · Stück · Eier','Menge offen · g · Salz'],cookingSessions:['1 Portion · Schritt 1 von 3','2,5 Portionen · Schritt 2 von 4'],
+   versionSummary:['1 Portion · Klassiker','Teig · 2,5 · Stück · Eier','g · Salz'],readingServings:['1 Portion','4,5 Portionen'],readingIngredients:['2,5 Stück Eier · Teig','g Salz']},
+  'en-GB':{cookingSource:['Teig · 2.5 · pieces · Eier','Quantity pending · g · Salz'],cookingSessions:['1 serving · step 1 of 3','2.5 servings · step 2 of 4'],
+   versionSummary:['1 serving · Klassiker','Teig · 2.5 · pieces · Eier','g · Salz'],readingServings:['1 Serving','4.5 Servings'],readingIngredients:['2.5 pieces Eier · Teig','g Salz']},
+ });
+});
