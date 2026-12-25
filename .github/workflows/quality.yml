@@ -39,7 +39,7 @@ jobs:
           trap 'rm -f "$scan/s"; rmdir "$scan"' EXIT
           ln -s "$GITHUB_WORKSPACE" "$scan/s"
           cd "$scan/s"
-          gosec -concurrency=2 -fmt=sarif -out="$GITHUB_WORKSPACE/gosec.sarif" -stdout -verbose=json ./cmd/... ./internal/...
+          gosec -concurrency=2 -tags=integration,testtools -fmt=sarif -out="$GITHUB_WORKSPACE/gosec.sarif" -stdout -verbose=json ./cmd/... ./internal/...
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: gosec-report, path: gosec.sarif, retention-days: 14, if-no-files-found: error}
@@ -71,7 +71,7 @@ jobs:
           MIGRATION_BASE: ${{ github.event.pull_request.base.sha }}
         run: node scripts/check-migrations.cjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: dependency-review, path: dependency-report.md, retention-days: 14}
+        with: {name: dependency-review, path: dependency-report.md, retention-days: 14, if-no-files-found: error}
       - name: Review newly introduced dependency vulnerabilities
         if: github.event_name == 'pull_request'
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
@@ -111,7 +111,7 @@ jobs:
       postgres:
         image: postgres:18-alpine@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff
         env: {POSTGRES_DB: household_test, POSTGRES_PASSWORD: ci-database-only}
-        ports: ['5432:5432']
+        ports: ['127.0.0.1:5432:5432']
         options: --health-cmd="pg_isready -U postgres -d household_test" --health-interval=3s --health-timeout=3s --health-retries=15
     env:
       HOUSEHOLD_REQUIRE_INTEGRATION: '1'
@@ -141,9 +141,11 @@ jobs:
         env: {PGPASSWORD: ci-database-only}
         run: |
           psql -h localhost -U postgres -d household_test -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-owner-only';
-          CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-app-only';
+          CREATE ROLE household_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-owner-only';
+          CREATE ROLE household_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'ci-app-only';
           ALTER DATABASE household_test OWNER TO household_owner;
+          REVOKE ALL ON DATABASE household_test FROM PUBLIC;
+          GRANT CONNECT ON DATABASE household_test TO household_app,household_owner;
           REVOKE CREATE ON SCHEMA public FROM PUBLIC;
           SQL
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -187,9 +189,15 @@ jobs:
       - name: Render Go statement coverage HTML
         run: go tool cover -html=outputs/qa/coverage.out -o outputs/qa/coverage.html
       - name: Fuzz exact money parsing
+        id: fuzz-minor
         run: go test ./internal/value -run=^$ -fuzz=FuzzMinor -fuzztime=15s -parallel=2
       - name: Fuzz exact decimal parsing
+        id: fuzz-decimal
         run: go test ./internal/value -run=^$ -fuzz=FuzzDecimal -fuzztime=15s -parallel=2
+      # Go saves a failing input below testdata/fuzz; keep it to reproduce the failure locally.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && (steps.fuzz-minor.outcome == 'failure' || steps.fuzz-decimal.outcome == 'failure')
+        with: {name: go-fuzz-regressions, path: internal/value/testdata/fuzz, retention-days: 14, if-no-files-found: warn}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: go-coverage-evidence, path: outputs/qa, retention-days: 14, if-no-files-found: error}
@@ -206,7 +214,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Audit the npm lockfile once for every change
         run: npm audit --audit-level=high
-      - run: node --test scripts/documents-workspace-navigation.test.cjs scripts/finance-workspace-navigation.test.cjs scripts/workspace-navigation-operational.test.cjs scripts/today.test.cjs scripts/quality-tools.test.cjs scripts/release-guard.test.cjs scripts/release-policy.test.cjs scripts/local-artifacts.test.cjs scripts/theme.test.cjs scripts/security.test.cjs scripts/finance-reminders.test.cjs scripts/localization.test.cjs scripts/shopping-input.test.cjs scripts/shopping-checkout.test.cjs scripts/recipe-workspace.test.cjs scripts/recipe-expansion.test.cjs scripts/cooking.test.cjs scripts/planning.test.cjs scripts/mealplan-extensions.test.cjs scripts/planning-suggestions.test.cjs scripts/planning-purchases.test.cjs scripts/pantry-daily.test.cjs scripts/ingredient-pantry.test.cjs scripts/cooking-stock.test.cjs scripts/pantry-batches.test.cjs scripts/expense-editor.test.cjs scripts/finance-workspace.test.cjs scripts/report-values.test.cjs scripts/shopping-repurchase.test.cjs scripts/shopping-barcode.test.cjs scripts/pantry-waste.test.cjs scripts/fuel-overview.test.cjs scripts/fuel-module-values.test.cjs scripts/go-test-shards.test.cjs scripts/fuel-browser-contracts.test.cjs scripts/pantry-extensions.test.cjs scripts/shopping-extensions.test.cjs scripts/push-worker.test.cjs scripts/notification-settings.test.cjs scripts/design-preview.test.cjs
+      - run: npm test
       - name: Verify generated design preview assets match their sources
         run: node scripts/build-design-preview.cjs --check
       - run: node scripts/check-local-artifacts.cjs --index

@@ -43,7 +43,41 @@ function checkReleaseWorkflow(document) {
   return errors;
 }
 
-function checkWorkflow(text, {release=false}={}) {
+// CI must create its database roles exactly like production (deploy/postgres/init.sh;
+// internal/database/bootstrap.go runs the same statements), or integration tests pass
+// with privileges a production installation never grants. Passwords and the
+// database name are the only permitted differences.
+function canonicalRoleStatement(statement) {
+  return statement.trim().replace(/;$/, '').replace(/\s+/g, ' ')
+    .replace(/\bPASSWORD (?:%L|'[^']*')/g, 'PASSWORD <password>')
+    .replace(/\bDATABASE (?:%I|"[^"]+"|[a-z_][a-z0-9_]*)/g, 'DATABASE <database>');
+}
+
+function heredocSQL(text) {
+  return /<<'SQL'\n([\s\S]*?)\n[ \t]*SQL[ \t]*(?:\n|$)/.exec(String(text).replace(/\r\n/g, '\n'))?.[1];
+}
+
+function productionRoleStatements(initScript) {
+  const body = heredocSQL(initScript);
+  if (body === undefined) return [];
+  return body.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('\\getenv')).map(line => {
+    const formatted = /^SELECT format\('([^']+)'.*\\gexec$/.exec(line);
+    return canonicalRoleStatement(formatted ? formatted[1] : line);
+  });
+}
+
+let productionRoles;
+function defaultProductionRoles() {
+  productionRoles ??= productionRoleStatements(fs.readFileSync(path.join(__dirname, '../deploy/postgres/init.sh'), 'utf8'));
+  return productionRoles;
+}
+
+function workflowRoleStatements(run) {
+  const body = heredocSQL(run);
+  return body === undefined ? null : body.split('\n').map(line => line.trim()).filter(Boolean).map(canonicalRoleStatement);
+}
+
+function checkWorkflow(text, {release=false, roles=defaultProductionRoles()}={}) {
   const errors = checkActions(text);
   if (errors.includes('Invalid workflow YAML')) return errors;
   const document = YAML.parse(text, {uniqueKeys:true, maxAliasCount:50});
@@ -79,6 +113,10 @@ function checkWorkflow(text, {release=false}={}) {
       if (typeof image !== 'string' || !/^\S+@sha256:[a-f0-9]{64}$/.test(image)) {
         errors.push(`${name}/${service}: container image must be pinned to a SHA-256 digest`);
       }
+      const ports = container?.ports === undefined ? [] : container.ports;
+      if (!Array.isArray(ports) || ports.some(port => !/^127\.0\.0\.1:\d+:\d+$/.test(String(port)))) {
+        errors.push(`${name}/${service}: service ports must be published on 127.0.0.1 only`);
+      }
     }
     for (const step of job.steps || []) {
       if (step['continue-on-error'] !== undefined && step['continue-on-error'] !== false) {
@@ -87,6 +125,22 @@ function checkWorkflow(text, {release=false}={}) {
       if (typeof step.uses === 'string' && /^actions\/checkout@/i.test(step.uses)
           && step.with?.['persist-credentials'] !== false) {
         errors.push(`${name}: checkout must set persist-credentials: false`);
+      }
+      // An upload without a condition runs only after every earlier step passed, so its
+      // files must exist; conditional diagnostics may choose warn or ignore explicitly.
+      // Release publication and coverage trust downloaded artifacts; a digest mismatch must stop the job.
+      if (typeof step.uses === 'string' && /^actions\/download-artifact@/i.test(step.uses) && step.with?.['digest-mismatch'] !== 'error') {
+        errors.push(`${name}: artifact downloads must set digest-mismatch: error`);
+      }
+      if (typeof step.uses === 'string' && /^actions\/upload-artifact@/i.test(step.uses)) {
+        const missing = step.with?.['if-no-files-found'];
+        if (!['error', 'warn', 'ignore'].includes(missing) || (step.if === undefined && missing !== 'error')) {
+          errors.push(`${name}: artifact uploads must set if-no-files-found, and unconditional uploads must use error`);
+        }
+      }
+      if (typeof step.run === 'string' && /\bCREATE\s+ROLE\b/i.test(step.run)
+          && JSON.stringify(workflowRoleStatements(step.run)) !== JSON.stringify(roles)) {
+        errors.push(`${name}: CI database roles must be created exactly like deploy/postgres/init.sh`);
       }
       if (typeof step.uses === 'string' && /^actions\/setup-go@/i.test(step.uses)
           && (step.with?.['go-version-file'] !== 'go.mod' || step.with?.['go-version'] !== undefined)) {
@@ -97,9 +151,10 @@ function checkWorkflow(text, {release=false}={}) {
   return errors;
 }
 
-module.exports = {checkActions, checkWorkflow, checkReleaseWorkflow};
+module.exports = {checkActions, checkWorkflow, checkReleaseWorkflow, productionRoleStatements};
 if (require.main === module) {
   const errors = [];
+  if (!defaultProductionRoles().some(statement => statement.startsWith('CREATE ROLE household_owner '))) errors.push('deploy/postgres/init.sh: production role bootstrap could not be read');
   for (const name of fs.readdirSync('.github/workflows').filter(name => /\.ya?ml$/.test(name))) {
     const text = fs.readFileSync(path.join('.github/workflows', name), 'utf8');
     errors.push(...checkWorkflow(text,{release:name==='release.yml'}).map(error => `${name}: ${error}`));
@@ -107,5 +162,5 @@ if (require.main === module) {
   const version = /^go (\S+)$/m.exec(fs.readFileSync('go.mod', 'utf8'))?.[1];
   const dockerVersion = /^FROM golang:([^\s-]+)-[^\s]+@sha256:[a-f0-9]{64}/m.exec(fs.readFileSync('Dockerfile', 'utf8'))?.[1];
   if (!version || version !== dockerVersion) errors.push('Docker builder and go.mod must use the same pinned Go version');
-  if (errors.length) {console.error(errors.join('\n')); process.exitCode = 1;} else console.log('Workflow pins, read-only permissions, checkout isolation, timeouts, cancellation and Go toolchain alignment passed');
+  if (errors.length) {console.error(errors.join('\n')); process.exitCode = 1;} else console.log('Workflow pins, read-only permissions, checkout isolation, timeouts, cancellation, loopback services, production database roles, required and verified artifacts and Go toolchain alignment passed');
 }

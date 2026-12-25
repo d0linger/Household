@@ -98,7 +98,10 @@ services:
       HOUSEHOLD_DATABASE_PASSWORD: ${HOUSEHOLD_OWNER_PASSWORD:?Use the value from household init or your existing stack}
       HOUSEHOLD_BACKUP_WORK: /work
       HOUSEHOLD_BACKUP_FORMAT: ${HOUSEHOLD_BACKUP_FORMAT:-}
-      RESTIC_PASSWORD: ${RESTIC_PASSWORD:?Use the value from household init or your existing stack}
+      # Set the repository password here or mount it as a file (RESTIC_PASSWORD_FILE or
+      # /run/secrets/restic_password); the backup service reports a missing password.
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+      RESTIC_PASSWORD_FILE: ${RESTIC_PASSWORD_FILE:-}
       HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY: ${HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY:-}
       HOUSEHOLD_BACKUP_OFFSITE_PASSWORD: ${HOUSEHOLD_BACKUP_OFFSITE_PASSWORD:-}
       HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID: ${HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID:-}

@@ -46,7 +46,7 @@ The operator-only recovery rehearsal loads its additional synthetic financial me
 
 ## Runtime and failure behavior
 
-`slog` emits JSON request IDs, methods, route patterns, status and duration. Logs omit request bodies, raw tokens, passwords, OCR source text and query strings. Liveness checks the process; readiness checks every compiled migration namespace/version. HTTP has header/body/read/write/idle limits and drains on SIGTERM. Pool size and connection lifetime/idle bounds are explicit.
+`slog` emits JSON request IDs, methods, route patterns, status and duration. Logs omit request bodies, raw tokens, passwords, OCR source text and query strings. Liveness checks the process; readiness checks every compiled migration namespace/version on each probe and requires a passed module contract inspection, which runs in the background (see [operations](operations.md#container-layout-and-health)). HTTP has header/body/read/write/idle limits and drains on SIGTERM. Pool size and connection lifetime/idle bounds are explicit.
 
 Workers claim one durable job at a time with `SKIP LOCKED`, a unique lease token, expiry and bounded attempts. Final writes verify the lease and module generation. Crashes release transactions; stale jobs are reclaimed. Failures use bounded exponential retry and eventually become failed jobs. Module pauses suspend work; OCR disabled at deployment pauses OCR jobs. Outbox delivery records are deduplicated.
 
