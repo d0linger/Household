@@ -944,6 +944,94 @@ async function checkFuelCounterFollows(page) {
   await axe(page, 'fuel capture after a vehicle change, desktop de');
 }
 
+// Review of 12954f4, finding 9: a held completion whose chore falls beyond Today's six rows keeps its row below them,
+// so an unsent one can still be resent; an unsent one leaves only when its chore is no longer open.
+async function checkTodayUnsentBeyond(page) {
+  const ids = Array.from({length: 9}, () => crypto.randomUUID()), title = id => 'Werkbank Reihe ' + (ids.indexOf(id) + 1);
+  let open = ids.slice(0, 8), done = [];
+  const shape = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.tasks = {state: 'ready', more: open.length > 6, generation: 7, items: open.slice(0, 6).map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: '', version: 3, required_open: 0, prerequisites_met: true}))};
+    json.completed = {state: 'ready', more: false, items: done.map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: 'Erledigt', read: true}))};
+    await route.fulfill({response, json});
+  };
+  // Synthetic chores: every completion is answered here and never reaches the server.
+  const sends = [], answers = [];
+  const occurrence = route => {
+    sends.push({id: new URL(route.request().url()).pathname.split('/').pop(), key: route.request().headers()['idempotency-key'], body: route.request().postData()});
+    const status = answers.shift() ?? 200;
+    return status === 0 ? route.abort('connectionreset') : route.fulfill({status, contentType: 'application/json', body: status === 200 ? '{}' : '{"error":"synthetic outage"}'});
+  };
+  const visibility = state => page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => value});
+    Object.defineProperty(document, 'hidden', {configurable: true, get: () => value === 'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  const ready = () => page.waitForFunction(() => document.querySelector('#today-tasks')?.getAttribute('aria-busy') === 'false' && !document.querySelector('#today-refresh').disabled);
+  const row = id => page.locator('#today-tasks li[data-task="' + id + '"]');
+  const notice = () => page.locator('#today-task-status').evaluate(status => status.classList.contains('sr-only') ? '' : status.textContent);
+  const undo = id => row(id).getByRole('button', {name: title(id) + ': Erledigung rückgängig machen', exact: true});
+  const hold = async id => { await row(id).getByRole('button', {name: title(id) + ' als erledigt markieren', exact: true}).click(); await undo(id).waitFor(); };
+  // Sends a held chore at once by hiding Today; the answer arrives while no row is shown.
+  const unsent = async (id, status) => {
+    answers.push(status);
+    await hold(id);
+    const settled = status === 0 ? page.waitForEvent('requestfailed', request => request.url().endsWith('/' + id)) : page.waitForResponse(response => response.url().endsWith('/' + id) && response.status() === status);
+    await visibility('hidden');
+    await settled;
+    await page.locator('#today-task-status:not(.sr-only)').waitFor();
+  };
+  const back = async () => { await visibility('visible'); await ready(); };
+  await page.route('**/api/v1/core/today', shape);
+  await page.route('**/api/v1/chores/occurrences/*', occurrence);
+  try {
+    await page.goto(base + '/');
+    await ready();
+    const [first, second, third, fourth] = ids;
+    await unsent(first, 503);
+    must((await notice()).startsWith('Eine Erledigung wurde nicht gespeichert.'), 'A send that fails while Today is hidden leaves the unsent notice');
+    open = [...ids.slice(1, 8), first];
+    await back();
+    const retry = row(first).getByRole('button', {name: 'Erneut versuchen: ' + title(first), exact: true});
+    must(await retry.count() === 1 && (await row(first).locator('.today-task-note').textContent()) === 'Nicht gespeichert.', 'A failed completion whose chore falls beyond the six rows keeps its row with "Erneut versuchen"');
+    must(await notice() === '' && await page.locator('#today-tasks li').count() === 7 && await page.locator('#today-tasks li').last().getAttribute('data-task') === first, 'Its row follows the six shown chores and replaces the unsent notice');
+    await axe(page, 'today unsent completion beyond the shown chores, desktop de');
+    await retry.click();
+    await page.waitForFunction(id => !document.querySelector('#today-tasks li[data-task="' + id + '"]'), first);
+    const resent = sends.filter(send => send.id === first);
+    must(resent.length === 2 && resent[0].key === resent[1].key && resent[0].body === resent[1].body, 'The retry resends the identical key and body, and the saved row leaves');
+    // An unclear send whose chore is among today's completed chores is settled, even with a cut list.
+    await unsent(second, 0);
+    open = [...ids.slice(2, 9), first];
+    done = [second];
+    await back();
+    must(await row(second).count() === 0 && await notice() === '', 'An unclear completion whose chore is among today\'s completed chores leaves without a row');
+    // A failed send whose chore is missing from a complete list is no longer open and leaves.
+    await unsent(third, 503);
+    open = ids.slice(3, 8);
+    done = [];
+    await back();
+    must(await row(third).count() === 0 && await notice() === '', 'A failed completion whose chore is missing from a complete list leaves');
+    // Found while fixing: a refresh during the window keeps the held row with "Rückgängig" beyond the six rows too.
+    open = ids.slice(3, 9);
+    await page.locator('#today-refresh').click();
+    await ready();
+    await hold(fourth);
+    open = [...ids.slice(4, 9), ids[1], ids[2], fourth];
+    await page.locator('#today-refresh').click();
+    await ready();
+    must(await undo(fourth).count() === 1, 'A refresh that moves a held chore beyond the six rows keeps its row and "Rückgängig"');
+    await page.waitForTimeout(450);
+    await undo(fourth).click();
+    await row(fourth).getByRole('button', {name: title(fourth) + ' als erledigt markieren', exact: true}).waitFor();
+    must(!sends.some(send => send.id === fourth), 'The chore undone in its window sent nothing');
+  } finally {
+    await page.unroute('**/api/v1/core/today', shape);
+    await page.unroute('**/api/v1/chores/occurrences/*', occurrence);
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -955,6 +1043,7 @@ const sections = {
   'shopping-double-tap': checkShoppingDoubleTap,
   'shopping-stale-row': checkShoppingStaleRow,
   'fuel-counter-follows': checkFuelCounterFollows,
+  'today-unsent-beyond': checkTodayUnsentBeyond,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
   'chores-series': checkChoresSeries,

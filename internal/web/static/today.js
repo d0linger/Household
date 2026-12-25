@@ -77,7 +77,7 @@ const _householdText_today_js=(source,...args)=>{
   function repaint(write){const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation);}
   function hold(item,generation){
     if(held.has(item.id)||!canWrite)return;
-    let resolve;const write={id:item.id,title:item.title,key:crypto.randomUUID(),body:JSON.stringify({generation,version:item.version,action:'complete',actual_minutes:null}),state:'waiting',started:performance.now(),settled:new Promise(done=>{resolve=done;})};
+    let resolve;const write={id:item.id,title:item.title,item,generation,key:crypto.randomUUID(),body:JSON.stringify({generation,version:item.version,action:'complete',actual_minutes:null}),state:'waiting',started:performance.now(),settled:new Promise(done=>{resolve=done;})};
     write.resolve=resolve;write.timer=setTimeout(()=>send(write),holdFor);held.set(item.id,write);
     const li=taskRow(item.id);if(li)paintTask(li,item,generation).querySelector('button')?.focus();
     announce(tr('%s wird in 10 Sekunden als erledigt gespeichert. Bis dahin kannst du es rückgängig machen.',item.title),false);
@@ -135,10 +135,16 @@ const _householdText_today_js=(source,...args)=>{
     // Announcements name tasks and go with the sections; a visible refusal or unsent notice names none and stays.
     if(taskStatus.classList.contains('sr-only'))taskStatus.textContent='';
     for(const name of Object.keys(descriptions)){const target=$('today-'+name);target.replaceChildren(paragraph(message,'today-empty'));target.setAttribute('aria-busy','false');}}
-  function dropSettled(model){
-    const open=new Set(model.items.map(item=>item.id));
-    for(const [id,write] of held)if((write.state==='failed'||write.state==='unclear')&&!open.has(id))held.delete(id);
-    if(taskStatus.dataset.kind==='unsent'&&[...held.values()].every(write=>write.state!=='failed'&&write.state!=='unclear'||open.has(write.id)))announce('',false);
+  // An unsent completion (failed or unclear) is dropped only once its task is no longer open: missing from a complete
+  // list, or among today's completed tasks. Beyond a cut list ("more") the task may still be open, so every held
+  // completion there keeps a row of its own below the shown tasks (returned here). Each unsent completion then has a
+  // row with its "Erneut senden" or "Erneut versuchen", and the generic unsent notice can go.
+  function dropSettled(model,completed){
+    const open=new Set(model.items.map(item=>item.id)),done=new Set(sectionModel(completed,6).items.map(item=>item.id));
+    const gone=id=>!open.has(id)&&(!model.more||done.has(id));
+    for(const [id,write] of held)if((write.state==='failed'||write.state==='unclear')&&gone(id))held.delete(id);
+    if(taskStatus.dataset.kind==='unsent')announce('',false);
+    return [...held.values()].filter(write=>!open.has(write.id)&&!gone(write.id));
   }
   function taskItem(li,a,text,item,generation){
     const action=taskAction(item,generation,canWrite);
@@ -146,14 +152,15 @@ const _householdText_today_js=(source,...args)=>{
     li.dataset.task=item.id;li.classList.add('today-task-direct');rows.set(li,{item,generation});
     a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);paintTask(li,item,generation);
   }
-  function renderSection(name,value){
+  function renderSection(name,value,completed){
     const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name);target.replaceChildren();target.setAttribute('aria-busy','false');
     if(model.state==='error'){const message=paragraph(tr('Dieser Bereich konnte nicht geladen werden. Aktualisiere die Übersicht, um es erneut zu versuchen.'),'today-empty');message.classList.add('today-partial');target.append(message);return false;}
-    if(name==='tasks')dropSettled(model);
+    const beyond=name==='tasks'?dropSettled(model,completed):[];
     if(model.state==='disabled'){target.append(paragraph(settings.disabled(),'today-empty'));return true;}
-    if(!model.items.length){target.append(paragraph(name==='shopping'&&!value.title?tr('Noch keine Einkaufsliste angelegt.'):settings.empty(),'today-empty'));return true;}
+    if(!model.items.length&&!beyond.length){target.append(paragraph(name==='shopping'&&!value.title?tr('Noch keine Einkaufsliste angelegt.'):settings.empty(),'today-empty'));return true;}
     const list=document.createElement('ul');list.className='today-list';
-    for(const item of model.items){const li=document.createElement('li'),a=document.createElement('a'),text=document.createElement('span'),title=document.createElement('span');a.href=item.url;text.className='today-item-text';title.className='today-item-title';title.textContent=item.title;text.append(title);
+    const entries=[...model.items.map(item=>[item,model.generation]),...beyond.map(write=>[write.item,write.generation])];
+    for(const [item,generation] of entries){const li=document.createElement('li'),a=document.createElement('a'),text=document.createElement('span'),title=document.createElement('span');a.href=item.url;text.className='today-item-text';title.className='today-item-title';title.textContent=item.title;text.append(title);
       if(name==='notifications'&&!item.read){const dot=document.createElement('span');dot.className='today-unread';dot.setAttribute('aria-hidden','true');a.append(dot);const unread=document.createElement('span');unread.className='sr-only';unread.textContent=tr('Ungelesen')+' · ';title.prepend(unread);}
       if(item.image&&name==='meals'&&item===model.items[0]){
         const photo=document.createElement('img');photo.className='today-meal-cover';photo.alt='';photo.src=item.image;
@@ -161,7 +168,7 @@ const _householdText_today_js=(source,...args)=>{
       }
       if(item.minor!==null)item.meta=HouseholdFinanceValues.money(item.minor,'EUR',2);
       if(item.meta){const meta=document.createElement('span');meta.className='today-item-meta';if(item.overdue)meta.classList.add('is-overdue');meta.textContent=item.meta;text.append(meta);}
-      if(name==='tasks'){taskItem(li,a,text,item,model.generation);list.append(li);continue;}
+      if(name==='tasks'){taskItem(li,a,text,item,generation);list.append(li);continue;}
       a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);list.append(li);}
     target.append(list);if(model.more&&name!=='shopping')target.append(paragraph(tr('Weitere Einträge findest du im jeweiligen Bereich.'),'today-more'));return true;
   }
@@ -201,7 +208,7 @@ const _householdText_today_js=(source,...args)=>{
       const focused=document.activeElement,focusTask=quiet&&focused instanceof Element?focused.closest('#today-tasks li[data-task]')?.dataset.task||'':'',
         focusControl=Boolean(focusTask&&focused.closest('.today-task-control')),focusHref=quiet&&!focusTask&&focused instanceof HTMLAnchorElement&&root.contains(focused)?focused.getAttribute('href'):null;
       if(quiet)resetChrome();
-      let complete=Boolean(label);for(const name of Object.keys(descriptions))if(!renderSection(name,data[name]))complete=false;
+      let complete=Boolean(label);for(const name of Object.keys(descriptions))if(!renderSection(name,data[name],data.completed))complete=false;
       if(!renderProgress(data))complete=false;
       status.classList.toggle('sr-only',complete);
       const loaded=complete?tr('Aktueller Stand geladen.'):tr('Ein Teil der Übersicht ist nicht verfügbar. Die übrigen Bereiche sind aktuell.');
