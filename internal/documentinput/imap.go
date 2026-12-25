@@ -24,10 +24,14 @@ import (
 )
 
 var imapLiteral = regexp.MustCompile(`\{([0-9]{1,9})\}$`)
-var imapValidity = regexp.MustCompile(`\[UIDVALIDITY ([0-9]{1,20})\]`)
-var imapNextUID = regexp.MustCompile(`\[UIDNEXT ([0-9]{1,20})\]`)
-var imapExists = regexp.MustCompile(`^\* ([0-9]{1,10}) EXISTS$`)
-var imapFetchStart = regexp.MustCompile(`^\* [0-9]{1,10} FETCH \(`)
+
+// IMAP protocol tokens, such as response names, status words and item
+// names, are case-insensitive (RFC 3501, section 9); the patterns and
+// comparisons below fold their case, never that of quoted strings or flags.
+var imapValidity = regexp.MustCompile(`(?i)\[UIDVALIDITY ([0-9]{1,20})\]`)
+var imapNextUID = regexp.MustCompile(`(?i)\[UIDNEXT ([0-9]{1,20})\]`)
+var imapExists = regexp.MustCompile(`(?i)^\* ([0-9]{1,10}) EXISTS$`)
+var imapFetchStart = regexp.MustCompile(`(?i)^\* [0-9]{1,10} FETCH \(`)
 var imapLiteralValue = regexp.MustCompile(`^\{[0-9]{1,9}\}`)
 
 // errIMAPFetchMalformed reports a FETCH response the reader cannot use.
@@ -135,7 +139,7 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 			return nil, nil, errors.New("IMAP response limit reached")
 		}
 		if strings.HasPrefix(line, tag+" ") {
-			if !strings.HasPrefix(line, tag+" OK") {
+			if !imapHasPrefix(line[len(tag)+1:], "OK") {
 				return nil, nil, errors.New("IMAP read request rejected")
 			}
 			c.slowest = max(c.slowest, before-c.left())
@@ -161,6 +165,12 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 		}
 	}
 	return nil, nil, errors.New("IMAP response count limit reached")
+}
+
+// imapHasPrefix reports whether s begins with the protocol token prefix,
+// whose case IMAP does not distinguish.
+func imapHasPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 func imapQuote(v string) string {
@@ -208,7 +218,7 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
 	client := imapReader{conn: conn, reader: bufio.NewReaderSize(conn, 8193), session: ctx}
 	greeting, err := client.line()
-	if err != nil || !strings.HasPrefix(greeting, "* OK") {
+	if err != nil || !imapHasPrefix(greeting, "* OK") {
 		return nil, cursor, errors.New("IMAP greeting rejected")
 	}
 	if _, _, err = client.command("LOGIN " + imapQuote(c.IMAPUser) + " " + imapQuote(c.IMAPPassword)); err != nil {
@@ -293,6 +303,12 @@ func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Ca
 			announced := ""
 			if len(fetched) > 0 {
 				announced = fetched[len(fetched)-1]
+				// The responses before it obey the rules of an ordinary body: an
+				// update whose UID the reader cannot read or a body of another
+				// message fails the poll instead of passing as a rejection.
+				if _, e := imapRequestedBody(fetched[:len(fetched)-1], nil, want); e != nil {
+					return failed(e)
+				}
 			}
 			f, ok, malformed := imapFetchOf(announced, true)
 			switch {
@@ -522,7 +538,7 @@ func imapQuotedEnd(s string) int {
 func imapFetchUID(items []imapItem) (string, error) {
 	uid := ""
 	for _, item := range items {
-		if item.name != "UID" {
+		if !strings.EqualFold(item.name, "UID") {
 			continue
 		}
 		n, err := strconv.ParseUint(item.value, 10, 32)
@@ -550,16 +566,16 @@ func imapFetchOf(text string, literal bool) (f imapFetch, ok bool, err error) {
 	}
 	var bodies []imapItem
 	for _, item := range items {
-		if strings.HasPrefix(item.name, "BODY[]") {
+		if imapHasPrefix(item.name, "BODY[]") {
 			bodies = append(bodies, item)
 		}
 	}
-	whole := len(bodies) == 1 && bodies[0].name == "BODY[]"
+	whole := len(bodies) == 1 && strings.EqualFold(bodies[0].name, "BODY[]")
 	switch {
 	case len(bodies) == 0 && !literal:
 	case whole && literal && strings.HasPrefix(bodies[0].value, "{"):
 		f.body = "literal"
-	case whole && !literal && bodies[0].value == "NIL":
+	case whole && !literal && strings.EqualFold(bodies[0].value, "NIL"):
 		f.body = "nil"
 	default:
 		f.body = "other"
@@ -659,7 +675,7 @@ func (c *imapReader) messageSize(want string) (size uint64, sized bool, err erro
 		}
 		reported := false
 		for _, item := range items {
-			if item.name != "RFC822.SIZE" {
+			if !strings.EqualFold(item.name, "RFC822.SIZE") {
 				continue
 			}
 			n, e := strconv.ParseUint(item.value, 10, 64)
@@ -736,11 +752,11 @@ func (c *imapReader) search(set string) ([]uint64, error) {
 	uids := []uint64{}
 	answered := false
 	for _, line := range lines {
-		if line != "* SEARCH" && !strings.HasPrefix(line, "* SEARCH ") {
+		if !strings.EqualFold(line, "* SEARCH") && !imapHasPrefix(line, "* SEARCH ") {
 			continue
 		}
 		answered = true
-		for _, token := range strings.Fields(strings.TrimPrefix(line, "* SEARCH")) {
+		for _, token := range strings.Fields(line[len("* SEARCH"):]) {
 			uid, e := strconv.ParseUint(token, 10, 32)
 			if e != nil || uid == 0 {
 				return nil, errors.New("invalid IMAP UID inventory")
