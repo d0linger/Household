@@ -401,6 +401,16 @@ func (s *Server) financeAccessInfoAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) financeExportAPI(w http.ResponseWriter, r *http.Request) {
+	// The slot is held until the file is sent, so the prepared files waiting
+	// for their clients stay bounded with those of the other exports.
+	select {
+	case exportSlots <- struct{}{}:
+		defer func() { <-exportSlots }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		s.fail(w, r, store.ErrBusy)
+		return
+	}
 	s.Store.Gate.RLock()
 	// The gate guards the reads; sending the finished file does not need it.
 	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)

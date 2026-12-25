@@ -147,6 +147,23 @@ func TestPreparedDownloads(t *testing.T) {
 		}
 	})
 
+	t.Run("finance exports share the export slots", func(t *testing.T) {
+		state := f.app.Store.States()["expenses"]
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "expenses", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+		for range cap(exportSlots) {
+			exportSlots <- struct{}{}
+		}
+		response, body, err := f.request(http.MethodGet, "/api/v1/expenses/finance/export?pane=entries&month=2026-12", f.token, "", "", nil, nil)
+		for range cap(exportSlots) {
+			<-exportSlots
+		}
+		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "5" {
+			t.Fatalf("finance export with every export slot taken: %v %s %v", response, body, err)
+		}
+	})
+
 	t.Run("the finance export is sent without the store gate", func(t *testing.T) {
 		state := f.app.Store.States()["expenses"]
 		if err := f.app.Store.SetModule(f.ctx, f.identity, "expenses", true, state.Version, value.UUID()); err != nil {
