@@ -346,3 +346,19 @@ test('an empty meal-plan day shows no zero effort and a zero total is left out (
   assert.deepEqual(run({prep_minutes: 10, cook_minutes: 20}), ['Vorbereitung 10 Min. · Kochen 20 Min.']);
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0, unknown_prep: true}), ['Zeiten teilweise offen']);
 });
+
+test('visible copy appends a time zone only through HouseholdZone (F-N12)', () => {
+  // A literal joined to a zone value ("' · '+x.timezone", "_t(' in ')+zone") must sit in a HouseholdZone fallback.
+  // today.js compares the zone with the device zone itself (dateLine); planning-calendar.js names the device zone
+  // of the calendar expiry on purpose (mealplan-extensions.test.cjs).
+  const offenders = [];
+  for (const file of list('internal/web/static', '.js')) {
+    if (/i18n-catalog\.js$|today\.js$|planning-calendar\.js$/.test(file)) continue;
+    const source = read(file);
+    for (const match of source.matchAll(/\+\s*(?:'[^'\n]*'|_householdText_\w+\("[^"\n]*"\))\s*\+\s*[\w.?]*\b(?:timezone|zone)\b(?![\w(])/g)) {
+      if (!source.slice(Math.max(0, match.index - 100), match.index).includes('HouseholdZone')) offenders.push(file + ': ' + match[0]);
+    }
+  }
+  assert.deepEqual(offenders, []);
+  assert.match(read('internal/web/static/shopping-repurchase.js'), /HouseholdZone\?\.note\(page\.timezone\)/, 'The repurchase summary names its purchase-date zone only when it differs');
+});

@@ -504,6 +504,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "%s wird in 10 Sekunden als erledigt gespeichert. Bis dahin kannst du es rückgängig machen.": "%s will be saved as done in 10 seconds. Until then you can undo it.",
   "%s wurde inzwischen geändert": "%s was changed in the meantime",
   "%s wurde nicht eindeutig erkannt": "%s was not recognized unambiguously",
+  "%s zuletzt erfasste Abschlüsse (höchstens %s); heute %s. %s Produktvarianten haben noch keine drei passenden Kaufdaten. %s": "%s most recent recorded checkouts (at most %s); today %s. %s product variants do not yet have three matching purchase dates. %s",
   "%s zuletzt erfasste Abschlüsse (höchstens %s); Kaufdaten in %s, heute %s. %s Produktvarianten haben noch keine drei passenden Kaufdaten. %s": "%s most recent recorded checkouts (at most %s); purchase dates in %s, today %s. %s product variants do not yet have three matching purchase dates. %s",
   "%s: Abhaken rückgängig machen": "%s: undo check-off",
   "%s: Datum mit Zeitzone erforderlich": "%s: a date with time zone is required",

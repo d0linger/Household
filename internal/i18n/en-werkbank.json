@@ -12,6 +12,7 @@
   "%s vom Beleg übernehmen: %s": "Use %s from the receipt: %s",
   "%s wird in 10 Sekunden als erledigt gespeichert. Bis dahin kannst du es rückgängig machen.": "%s will be saved as done in 10 seconds. Until then you can undo it.",
   "%s wurde inzwischen geändert": "%s was changed in the meantime",
+  "%s zuletzt erfasste Abschlüsse (höchstens %s); heute %s. %s Produktvarianten haben noch keine drei passenden Kaufdaten. %s": "%s most recent recorded checkouts (at most %s); today %s. %s product variants do not yet have three matching purchase dates. %s",
   "%s: Abhaken rückgängig machen": "%s: undo check-off",
   "%s: Erledigung rückgängig machen": "%s: undo completion",
   "%s: nicht bestätigt, vielleicht schon gespeichert.": "%s: not confirmed, it may already be saved.",
