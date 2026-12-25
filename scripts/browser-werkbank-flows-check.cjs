@@ -909,6 +909,41 @@ async function checkShoppingStaleRow(page) {
   await axe(page, 'shopping row settled by a reload, desktop de');
 }
 
+// Review of 12954f4, finding 8: choosing a vehicle gives a new entry that vehicle's counter even when other fields
+// were already filled in, and keeps what was typed.
+async function checkFuelCounterFollows(page) {
+  await page.goto(base + '/m/fuel/workspace/capture');
+  const stamp = Date.now().toString(36);
+  const make = async name => {
+    const vehicle = (await fuelCommand(page, 'vehicle.save', {name: name + ' ' + stamp, fuel_type: 'diesel', registration: '', notes: 'Synthetic Werkbank review vehicle'})).record_id;
+    const counter = (await fuelCommand(page, 'series.save', {started_on: '2026-01-01', initial_reading: '1000', reason: 'Werkbank Zähler'}, vehicle)).record_id;
+    return {vehicle, counter};
+  };
+  const first = await make('Werkbank Kombi'), second = await make('Werkbank Transporter');
+  const form = fuelForm(page), counter = form.locator('[name=odometer_series_id]');
+  const quantity = form.locator('[name=quantity]'), odometer = form.locator('[name=odometer]');
+  const holds = id => page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, id, {timeout: 5000}).then(() => true, () => false);
+  // Chooses a vehicle and waits until its selection has loaded and the forms have taken its options.
+  const choose = async vehicle => {
+    const loaded = page.waitForResponse(response => response.url().includes('/api/v1/fuel/module?') && new URL(response.url()).searchParams.get('vehicle') === vehicle && response.request().method() === 'GET');
+    await page.locator('#fm-vehicle').selectOption(vehicle);
+    await (await loaded).finished();
+    await page.waitForFunction(() => document.querySelector('#fm-summary')?.getAttribute('aria-busy') !== 'true' && !document.querySelector('form[data-action="fillup.save"] fieldset')?.disabled);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await page.goto(base + '/m/fuel/workspace/capture');
+  await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+  must(await page.locator('#fm-vehicle').inputValue() === '' && await counter.inputValue() === '', 'With several vehicles neither a vehicle nor a counter is chosen');
+  await quantity.fill('38,46');
+  await choose(first.vehicle);
+  must(await holds(first.counter), 'An entry typed before choosing the vehicle takes that vehicle\'s counter: ' + await counter.inputValue());
+  await odometer.fill('1500');
+  await choose(second.vehicle);
+  must(await holds(second.counter), 'After a vehicle change the typed entry takes the new vehicle\'s counter: ' + await counter.inputValue());
+  must(await quantity.inputValue() === '38,46' && await odometer.inputValue() === '1500', 'The vehicle change keeps what was typed');
+  await axe(page, 'fuel capture after a vehicle change, desktop de');
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -919,6 +954,7 @@ const sections = {
   'shopping-timeout': checkShoppingTimeout,
   'shopping-double-tap': checkShoppingDoubleTap,
   'shopping-stale-row': checkShoppingStaleRow,
+  'fuel-counter-follows': checkFuelCounterFollows,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
   'chores-series': checkChoresSeries,
