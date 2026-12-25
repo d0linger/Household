@@ -637,18 +637,20 @@ func TestPaperlessRestartsTheSweepAtItsPageLimit(t *testing.T) {
 // The ten newest documents could fill the whole poll. Their pass then
 // returned early, so while new documents kept coming the sweep never ran, and
 // a poll could make twenty downloads, each allowed 15 of the worker's 48
-// seconds. The newest documents now get at most five downloads and the sweep
-// the rest, up to ten in all; a sweep page cut short keeps its place.
+// seconds. The pass that goes first now gets at most five downloads and the
+// other the rest, up to ten in all; a sweep page cut short keeps its place.
+// The passes take turns going first, also among the poll's originals, which
+// the worker stores in that order.
 func TestPaperlessNewestDocumentsLeaveTheSweepItsShare(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 20, 64))
 	imported := map[string]bool{}
 	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 1}, imported)
-	if !slices.Equal(keys, []string{"11", "12", "13", "14", "15", "1", "2", "3", "4", "5"}) || cursor.Page != 1 {
+	if !slices.Equal(keys, []string{"11", "12", "13", "14", "15", "1", "2", "3", "4", "5"}) || cursor.Page != 1 || !cursor.PaperlessSweepFirst {
 		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
 	}
 	keys, cursor = inventory.poll(t, cfg, cursor, imported)
-	if !slices.Equal(keys, []string{"16", "17", "18", "19", "20", "6", "7", "8", "9", "10"}) || cursor.Page != 2 {
+	if !slices.Equal(keys, []string{"6", "7", "8", "9", "10", "16", "17", "18", "19", "20"}) || cursor.Page != 2 || cursor.PaperlessSweepFirst {
 		t.Fatalf("second poll keys=%q cursor=%+v", keys, cursor)
 	}
 }
@@ -658,7 +660,8 @@ func TestPaperlessNewestDocumentsLeaveTheSweepItsShare(t *testing.T) {
 // downloads of new documents kept coming, the sweep never ran. The newest
 // documents now start a download only while the reserve and one request more
 // are left, so the sweep keeps time for its page list; with less than that
-// at the start of a poll, they wait and the sweep goes first.
+// at the start of a poll, they wait for the next poll and the sweep uses the
+// time.
 func TestPaperlessNewestDocumentsLeaveTheSweepTime(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 15, 64))
@@ -678,6 +681,70 @@ func TestPaperlessNewestDocumentsLeaveTheSweepTime(t *testing.T) {
 	keys, cursor = inventory.pollWith(t, clock, cfg, Cursor{Page: 1}, map[string]bool{})
 	if !slices.Equal(keys, []string{"1", "2"}) || cursor.Page != 1 || !slices.Equal(inventory.seen(), []string{"list id 1", "download 1", "download 2"}) {
 		t.Errorf("short poll: keys=%q cursor page=%d requests=%q", keys, cursor.Page, inventory.seen())
+	}
+}
+
+// With a slow Paperless, the newest documents left the sweep time for its page
+// list but none for a download after it: while new documents kept coming, the
+// sweep stayed on its page however long it took. The newest documents and the
+// sweep now take turns going first, so each gets the poll's time first at
+// least every other poll: the sweep finishes a page with one new document in
+// two polls, and the newest documents still arrive.
+func TestPaperlessPassesTakeTurnsWithASlowPaperless(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 40, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 40; id++ {
+		// One new document on each of the sweep's first two pages.
+		imported[strconv.Itoa(id)] = id != 5 && id != 15
+	}
+	// Each list takes 13 of the worker's 48 seconds, each download 6.
+	slow := func(request string) time.Duration {
+		if strings.HasPrefix(request, "list ") {
+			return 13 * time.Second
+		}
+		return 6 * time.Second
+	}
+	cursor := Cursor{Page: 1}
+	for poll, want := range []struct {
+		keys     []string
+		page     int
+		requests []string
+	}{
+		{[]string{"101"}, 1, []string{"list -id 1", "download 101", "list id 1"}},
+		{[]string{"5"}, 2, []string{"list id 1", "download 5", "list -id 1"}},
+		{[]string{"102"}, 2, []string{"list -id 1", "download 102", "list id 2"}},
+		{[]string{"15"}, 3, []string{"list id 2", "download 15", "list -id 1"}},
+	} {
+		// A new document arrives before every poll.
+		inventory.add(int64(101+poll), 64)
+		clock := inventory.timed(t, 48*time.Second, slow)
+		var keys []string
+		keys, cursor = inventory.pollWith(t, clock, cfg, cursor, imported)
+		if !slices.Equal(keys, want.keys) || cursor.Page != want.page || !slices.Equal(inventory.seen(), want.requests) {
+			t.Fatalf("poll %d: keys=%q cursor=%+v requests=%q", poll+1, keys, cursor, inventory.seen())
+		}
+	}
+}
+
+// In its turn the sweep goes first with its share of five downloads. When the
+// share cuts its page short, it also gets what the newest documents leave, as
+// they get what the sweep leaves in theirs, and the poll returns the
+// originals in the order of their download.
+func TestPaperlessSweepGetsWhatTheNewestDocumentsLeaveInItsTurn(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 20, 64))
+	imported := map[string]bool{}
+	for id := 11; id <= 20; id++ {
+		imported[strconv.Itoa(id)] = id != 19
+	}
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 1, PaperlessSweepFirst: true}, imported)
+	if !slices.Equal(keys, []string{"1", "2", "3", "4", "5", "19", "6", "7", "8", "9"}) || cursor.Page != 1 || cursor.PaperlessSweepFirst {
+		t.Fatalf("the sweep's turn: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	}
+	keys, cursor = inventory.poll(t, cfg, cursor, imported)
+	if !slices.Equal(keys, []string{"10"}) || cursor.Page != 2 || !cursor.PaperlessSweepFirst {
+		t.Fatalf("the newest documents' turn: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
 	}
 }
 
@@ -732,9 +799,10 @@ func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 	for id := 1; id <= 11; id++ {
 		imported[strconv.Itoa(id)] = true
 	}
+	// A poll that asks for nothing keeps the turn of the pass that goes first.
 	clock := inventory.timed(t, 19*time.Second, nil)
-	keys, cursor := inventory.pollWith(t, clock, cfg, Cursor{Page: 2}, imported)
-	if len(keys) != 0 || cursor.Page != 2 || len(inventory.seen()) != 0 {
+	keys, cursor := inventory.pollWith(t, clock, cfg, Cursor{Page: 2, PaperlessSweepFirst: true}, imported)
+	if len(keys) != 0 || cursor.Page != 2 || !cursor.PaperlessSweepFirst || len(inventory.seen()) != 0 {
 		t.Errorf("too little time: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
 	}
 	// The newest list uses up the time.
@@ -788,8 +856,9 @@ func TestPaperlessSweepGoesOnWhenANewestDocumentFails(t *testing.T) {
 		t.Fatalf("failing poll: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 	inventory.setFailing("download 24", false)
+	// The sweep goes first in this poll.
 	keys, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
-	if err != nil || !slices.Equal(keys, []string{"24", "11", "12", "13", "14", "15"}) || cursor.Page != 3 {
+	if err != nil || !slices.Equal(keys, []string{"11", "12", "13", "14", "15", "24"}) || cursor.Page != 3 {
 		t.Fatalf("next poll: keys=%q cursor=%+v err=%v", keys, cursor, err)
 	}
 }
@@ -1065,8 +1134,9 @@ func TestPaperlessSweepMovesOnBesideANewestOriginalNotStored(t *testing.T) {
 	if !slices.Equal(keys, []string{"11", "12", "13", "14", "15", "1", "2", "3", "4", "5"}) || cursor.Page != 1 {
 		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
 	}
+	// The sweep goes first in this poll.
 	keys, cursor = inventory.poll(t, cfg, cursor, imported)
-	if !slices.Equal(keys, []string{"16", "17", "18", "19", "20", "6", "7", "8", "9", "10"}) || cursor.Page != 2 {
+	if !slices.Equal(keys, []string{"6", "7", "8", "9", "10", "16", "17", "18", "19", "20"}) || cursor.Page != 2 {
 		t.Fatalf("second poll keys=%q cursor=%+v", keys, cursor)
 	}
 	paperlessRetry(t, inventory, cfg, imported, &cursor, 16)

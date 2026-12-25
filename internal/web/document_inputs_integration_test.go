@@ -747,9 +747,9 @@ func TestDocumentInputsWorkerStoresThePaperlessOriginalsThatFitTheQuota(t *testi
 		documents, page int
 		soon            bool
 	}{
-		{9, 1, true},   // the newest 17-20 and the sweep's 1-5: its page is not finished
-		{18, 2, true},  // the newest 21-24 and the sweep's 6-10: 16 is not on page 1
-		{24, 2, true},  // the newest 25 and the sweep's 11-15: 16 is on page 2
+		{9, 1, true},   // the newest 17-20, then the sweep's 1-5: its page is not finished
+		{18, 2, true},  // the sweep's 6-10, then the newest 21-24: 16 is not on page 1
+		{24, 2, true},  // the newest 25, then the sweep's 11-15: 16 is on page 2
 		{24, 2, false}, // only 16 was new: no progress
 	} {
 		source, documents, due, failed, done, open := poll(i + 1)
@@ -766,6 +766,71 @@ func TestDocumentInputsWorkerStoresThePaperlessOriginalsThatFitTheQuota(t *testi
 		failed != 4 || done != 1 || open != 0 || receipts16() != 2 || paperless.requested(16) != 5 {
 		t.Fatalf("after the quota grew: source=%+v documents=%d next poll in %.1f s failed jobs=%d done=%d open=%d receipts of 16=%d requests of 16=%d",
 			source, documents, due, failed, done, open, receipts16(), paperless.requested(16))
+	}
+}
+
+// The newest Paperless documents always came first among a poll's originals,
+// so when the storage quota had room for one of two, a new original took it
+// from one on the sweep's page: the sweep stayed on that page until the room
+// grew. The newest documents and the sweep now take turns going first, and
+// the originals are stored in that order, so in its turn the sweep's original
+// gets the room and its page is finished; the new one is stored by a later
+// poll once there is room for it.
+func TestDocumentInputsWorkerGivesScarceRoomToThePaperlessPassWhoseTurnItIs(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	large := "%PDF-1.4\n" + strings.Repeat("large paperless original\n", 400)
+	for id := int64(1); id <= 20; id++ {
+		original := fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id)
+		if id == 10 || id == 16 {
+			// 10 is listed on the sweep's first page only, 16 among the ten
+			// newest documents.
+			original = large
+		}
+		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), original)
+	}
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	received := func(id string) bool {
+		t.Helper()
+		var found bool
+		if err := f.owner.QueryRow(f.ctx, `SELECT EXISTS(SELECT 1 FROM documents.import_receipts WHERE split_part(remote_key,'/',1)=$1)`, id).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	poll := func(n int) (source intakeSource, documents int, due float64) {
+		t.Helper()
+		approve(int64(n - 1)) // a new approval version schedules the poll at once
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", n, err)
+		}
+		if err := f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM next_poll_at-clock_timestamp())::float8 FROM documents.integration_sources WHERE adapter='paperless'`).Scan(&due); err != nil {
+			t.Fatal(err)
+		}
+		return f.intakeSource(t, "paperless"), len(f.intakeTitles(t)), due
+	}
+	// The newest documents' 11-15 and the sweep's 1-5.
+	if source, documents, _ := poll(1); source.Status != "ready" || source.Cursor.Page != 1 || documents != 10 || paperless.requested(10) != 0 || paperless.requested(16) != 0 {
+		t.Fatalf("after poll 1: source=%+v documents=%d requests of 10=%d and of 16=%d", source, documents, paperless.requested(10), paperless.requested(16))
+	}
+	var used int64
+	if err := f.owner.QueryRow(f.ctx, store.UploadQuotaUsedQuery, f.identity.HouseholdID).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	// Room for the small originals and one large one, not for both.
+	w.Cfg.UploadQuota = used + 12000
+	// The sweep's 6-10 come first now, then the newest documents' 16-20.
+	source, documents, due := poll(2)
+	if !received("10") || received("16") || source.Status != "input_failed" || source.Failures != 1 || source.Cursor.Page != 2 || documents != 19 || due <= 0 || due > 60 ||
+		paperless.requested(10) != 1 || paperless.requested(16) != 1 {
+		t.Fatalf("after poll 2: receipts of 10=%v and of 16=%v source=%+v documents=%d next poll in %.1f s requests of 10=%d and of 16=%d",
+			received("10"), received("16"), source, documents, due, paperless.requested(10), paperless.requested(16))
+	}
+	w.Cfg.UploadQuota = used + 1<<20
+	source, documents, _ = poll(3)
+	if !received("16") || source.Status != "ready" || source.Failures != 0 || documents != 20 || paperless.requested(10) != 1 || paperless.requested(16) != 2 {
+		t.Fatalf("after poll 3: receipts of 16=%v source=%+v documents=%d requests of 10=%d and of 16=%d",
+			received("16"), source, documents, paperless.requested(10), paperless.requested(16))
 	}
 }
 
@@ -968,7 +1033,7 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 	}
 	// The fullest cursor the source can write passes the column's check.
 	full := source.Cursor
-	full.Page = 10000
+	full.Page, full.PaperlessSweepFirst = 10000, true
 	for i := range int64(60) {
 		key := strconv.FormatInt(math.MaxInt64-i, 10)
 		full.RejectPaperless(key)

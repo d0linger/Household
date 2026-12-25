@@ -31,17 +31,17 @@ var errPaperlessNotFound = errors.New("paperless resource not found")
 const paperlessFileLimit = 10 << 20
 
 // A poll makes at most paperlessPollDownloads original downloads and holds at
-// most paperlessPollBytes of originals: at most three of the largest size.
-// The newest documents get at most paperlessNewestDownloads of them and
-// paperlessNewestBytes, so new documents cannot hold back the sweep, which
-// gets the rest. Each share has room for an original of the largest size.
-// When their share, their time or a failed download cuts the newest documents
-// short, they also get what the sweep leaves.
+// most paperlessPollBytes of originals: at most three of the largest size. It
+// serves the newest documents and the sweep in turn. The pass that goes first
+// gets at most paperlessFirstDownloads of them and paperlessFirstBytes, so it
+// cannot hold back the other, which gets the rest. Each share has room for an
+// original of the largest size. When its share, its time or a failed download
+// cuts the first pass short, it also gets what the second leaves.
 const (
-	paperlessPollDownloads   = 10
-	paperlessPollBytes       = 30 << 20
-	paperlessNewestDownloads = 5
-	paperlessNewestBytes     = 15 << 20
+	paperlessPollDownloads  = 10
+	paperlessPollBytes      = 30 << 20
+	paperlessFirstDownloads = 5
+	paperlessFirstBytes     = 15 << 20
 )
 
 // paperlessRequestTimeout bounds one request to Paperless.
@@ -52,10 +52,10 @@ const paperlessRequestTimeout = 15 * time.Second
 // store what the poll holds.
 const paperlessRequestReserve = paperlessRequestTimeout + 5*time.Second
 
-// paperlessNewestReserve is how much of the poll's time must be left for the
-// newest documents to start a request: on top of the request reserve, the
-// sweep keeps the time of one request for its page list.
-const paperlessNewestReserve = paperlessRequestReserve + paperlessRequestTimeout
+// paperlessFirstReserve is how much of the poll's time must be left for the
+// pass that goes first to start a request: on top of the request reserve, the
+// other pass keeps the time of one request for its list.
+const paperlessFirstReserve = paperlessRequestReserve + paperlessRequestTimeout
 
 // paperlessMemory bounds each document list of a cursor. With both lists
 // full, a cursor stays well below the 4000 bytes its column allows.
@@ -80,25 +80,33 @@ type paperlessDocument struct {
 }
 
 // Paperless reads the originals of documents with the configured tag. Each
-// poll first looks at the ten newest tagged documents, so a new document
-// arrives with the next poll, and then continues the sweep through all tagged
-// documents page by page, which also finds a document tagged after newer ones
-// were imported. Documents the source has imported or rejected are not
-// downloaded again until they change; passed ones wait for the next sweep,
-// and the sweep does not move past an original that the worker could not
-// store (RetryPaperless). A poll makes at most ten downloads holding at most
-// 30 MiB, of which the newest documents get at most five and 15 MiB and only
-// time that leaves the sweep its page list. It starts no request close to
-// its deadline but returns what it holds; a page that this cuts short is
+// poll looks at the ten newest tagged documents, so a new document arrives
+// soon, and continues the sweep through all tagged documents page by page,
+// which also finds a document tagged after newer ones were imported.
+// Documents the source has imported or rejected are not downloaded again
+// until they change; passed ones wait for the next sweep, and the sweep does
+// not move past an original that the worker could not store
+// (RetryPaperless).
+//
+// The newest documents and the sweep take turns going first
+// (PaperlessSweepFirst), so neither can hold back the other for longer than
+// a poll. A poll makes at most ten downloads holding at most 30 MiB. The pass
+// that goes first gets at most five of them and 15 MiB, and only time that
+// leaves the other pass its list; the other pass gets what it leaves. The
+// poll returns the originals in the order of their download, in which the
+// worker stores them: while the storage quota has room for only some, the
+// pass that went first gets it first. A poll starts no request close to its
+// deadline but returns what it holds; a page that this cuts short is
 // continued by the next poll.
 //
-// A failed list or download ends neither the poll nor the other pass: the
-// sweep reads its page whatever the newest documents did, and a failed
-// original is asked for again by the next poll, its sweep page staying the
-// sweep's page until then. A failed newest original can use up the newest
-// documents' time or downloads, and a large one their bytes; whenever their
-// pass is cut short, the newest documents also get what the poll has left
-// after the sweep, newest first, so the ones after it still download.
+// A failed list or download ends neither the poll nor the other pass: each
+// pass reads its list whatever the other did, and a failed original is asked
+// for again by the next poll, its sweep page staying the sweep's page until
+// then. A failed original can use up the first pass's time or downloads, and
+// a large one its bytes; whenever its pass is cut short, the first pass also
+// gets what the poll has left after the second, the newest documents newest
+// first and the sweep in the order of its page, so the documents after such
+// an original still download.
 // The poll returns its first failure, as a PartialError with the candidates
 // and cursor of the work it completed (a candidate, or a sweep page finished
 // or restarted), or else with the cursor it started from. A failure to look
@@ -277,85 +285,110 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		}
 	}
 	if late(paperlessRequestReserve) {
-		// Too little time for any request: the next poll goes on from here.
+		// Too little time for any request: the next poll goes on from here,
+		// with the same pass first.
 		return out, next, nil
 	}
+	// The next poll serves the other pass first.
+	next.PaperlessSweepFirst = !cursor.PaperlessSweepFirst
+	// newest holds the ten newest documents once listed, oldest first, and
+	// newestComplete reports whether their pass handled them all.
 	var newest []paperlessDocument
-	// newestComplete reports whether the newest documents' pass handled them
-	// all.
 	newestComplete := true
-	if !late(paperlessNewestReserve) {
-		// The newest documents use only time that leaves the sweep its page
-		// list. With less time left they could start no download after their
-		// list, so they wait for the next poll without asking for it.
-		//
-		// The API filters ids only by exact value or list, so the newest
-		// documents come from a descending order, not from an id bound.
-		var err error
-		newest, _, err = list("ordering=-id")
-		if err != nil {
-			// The newest documents wait for the next poll; the sweep goes on.
-			failure = err
-		} else {
-			slices.SortFunc(newest, func(a, b paperlessDocument) int { return cmp.Compare(a.ID, b.ID) })
-			if newestComplete, err = fetch(newest, paperlessNewestDownloads, paperlessNewestBytes, paperlessNewestReserve); err != nil {
-				return nil, cursor, err
-			}
-		}
-	}
-	// retry gives the newest documents what the poll has left after the
-	// sweep, newest first, when their own pass was cut short: a failed
-	// original can use up their time or downloads, and one large original
-	// their bytes. The sweep page that lists such an original can stay the
-	// sweep's page, as it does while the download fails or while the worker
-	// cannot store the original, so the documents after it could otherwise
-	// wait as long. Originals that this poll downloaded or failed to download
-	// are not asked for again before the next poll.
-	retry := func() error {
-		if newestComplete || late(paperlessRequestReserve) {
+	// newestPass lists the newest documents and downloads their originals
+	// within the limits.
+	newestPass := func(maxDownloads int, maxBytes int64, reserve time.Duration) error {
+		if late(reserve) {
+			// They could start no download after their list, so they wait for
+			// the next poll without asking for it.
 			return nil
 		}
-		slices.Reverse(newest)
-		_, err := fetch(newest, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
+		// The API filters ids only by exact value or list, so the newest
+		// documents come from a descending order, not from an id bound.
+		listed, _, err := list("ordering=-id")
+		if err != nil {
+			// The newest documents wait for the next poll.
+			if failure == nil {
+				failure = err
+			}
+			return nil
+		}
+		slices.SortFunc(listed, func(a, b paperlessDocument) int { return cmp.Compare(a.ID, b.ID) })
+		newest = listed
+		newestComplete, err = fetch(newest, maxDownloads, maxBytes, reserve)
 		return err
 	}
-	if late(paperlessRequestReserve) {
-		// The sweep continues with the next poll.
-		return finish()
-	}
+	// page and items are the sweep's page and its documents once read, and
+	// pageComplete reports whether the sweep handled them all.
 	page := next.Page
-	items, more, err := list("ordering=id&page=" + strconv.Itoa(page))
-	if errors.Is(err, errPaperlessNotFound) && page > 1 {
-		// Fewer tagged documents than before no longer fill this page; the
-		// sweep starts over, with the next poll if the gone page used up the
-		// time.
-		next.restartPaperlessSweep()
-		moved = true
-		if late(paperlessRequestReserve) {
-			return finish()
+	var items []paperlessDocument
+	var more, read, pageComplete bool
+	// sweepPass reads the sweep's page and downloads its originals within the
+	// limits.
+	sweepPass := func(maxDownloads int, maxBytes int64, reserve time.Duration) error {
+		if late(reserve) {
+			// The sweep continues with the next poll.
+			return nil
 		}
-		page = next.Page
-		items, more, err = list("ordering=id&page=1")
+		var err error
+		items, more, err = list("ordering=id&page=" + strconv.Itoa(page))
+		if errors.Is(err, errPaperlessNotFound) && page > 1 {
+			// Fewer tagged documents than before no longer fill this page; the
+			// sweep starts over, with the next poll if the gone page used up the
+			// time.
+			next.restartPaperlessSweep()
+			moved = true
+			if late(reserve) {
+				return nil
+			}
+			page = next.Page
+			items, more, err = list("ordering=id&page=1")
+		}
+		if err != nil {
+			// The sweep stays on its page.
+			if failure == nil {
+				failure = err
+			}
+			return nil
+		}
+		read = true
+		pageComplete, err = fetch(items, maxDownloads, maxBytes, reserve)
+		return err
 	}
-	if err != nil {
-		if failure == nil {
-			failure = err
+	first, second := newestPass, sweepPass
+	if cursor.PaperlessSweepFirst {
+		first, second = sweepPass, newestPass
+	}
+	if err := first(paperlessFirstDownloads, paperlessFirstBytes, paperlessFirstReserve); err != nil {
+		return nil, cursor, err
+	}
+	if err := second(paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve); err != nil {
+		return nil, cursor, err
+	}
+	// When its share, its time or a failed original cut the first pass short,
+	// it also gets what the poll has left after the second: a failed original
+	// can use up its time or downloads, and one large original its bytes. The
+	// sweep page that lists such an original can stay the sweep's page, as it
+	// does while the download fails or while the worker cannot store the
+	// original, so the documents after it could otherwise wait as long. The
+	// newest documents go newest first. Originals that this poll downloaded or
+	// failed to download are not asked for again before the next poll.
+	if !late(paperlessRequestReserve) {
+		var err error
+		switch {
+		case cursor.PaperlessSweepFirst && read && !pageComplete:
+			pageComplete, err = fetch(items, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
+		case !cursor.PaperlessSweepFirst && !newestComplete:
+			slices.Reverse(newest)
+			_, err = fetch(newest, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
 		}
-		if err = retry(); err != nil {
+		if err != nil {
 			return nil, cursor, err
 		}
-		return finish()
 	}
-	complete, err := fetch(items, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
-	if err != nil {
-		return nil, cursor, err
-	}
-	// The retry comes before the sweep moves on: a restart would forget the
+	// The sweep moves on only after both passes: a restart would forget the
 	// passed documents, which wait for the next sweep.
-	if err = retry(); err != nil {
-		return nil, cursor, err
-	}
-	if complete {
+	if read && pageComplete {
 		moved = true
 		// The worker may yet not store an original that the page lists; it
 		// then takes this move back (RetryPaperless).

@@ -140,7 +140,9 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			}
 		}()
 		// refused counts the Paperless originals that the storage quota had no
-		// room for.
+		// room for. The candidates take the room in the order the input returns
+		// them: a Paperless poll returns its originals in the order of their
+		// download, so the pass that went first gets scarce room first.
 		refused := 0
 		for _, candidate := range candidates {
 			// Permanent per-item failures are recorded and skipped so the cursor
