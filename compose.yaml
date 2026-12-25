@@ -50,7 +50,9 @@ services:
     command: backup-loop
     # Nur diese Einstellungen erreichen den Dienst, nicht die ganze .env. Namen ohne Wert
     # übernimmt Compose aus .env und lässt sie weg, wenn sie dort fehlen; eine exportierte
-    # Shell-Variable gleichen Namens hat Vorrang. Weitere Einstellungen hier ergänzen.
+    # Shell-Variable gleichen Namens hat Vorrang. Vor "docker compose up -d" deshalb prüfen,
+    # dass die Shell keinen dieser Namen exportiert (docs/installation.md, Abschnitt Updates).
+    # Weitere Einstellungen hier ergänzen.
     environment:
       HOUSEHOLD_DATABASE_USER: household_owner
       HOUSEHOLD_DATABASE_PASSWORD: ${HOUSEHOLD_OWNER_PASSWORD:?Zuerst .env mit "household init" erzeugen}
