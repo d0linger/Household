@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -438,6 +439,9 @@ func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 		"UID only among keywords":    fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
 		"oversized, UID in keywords": fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n", imapMessageLimit+1),
 		"body inside an open list":   fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (\\Seen BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"flags beside UID NIL":       "* 1 FETCH (UID 5 UID NIL FLAGS (\\Seen))\r\n",
+		"flags beside UIDs 5 and 6":  "* 1 FETCH (UID 5 UID 6 FLAGS (\\Seen))\r\n",
+		"flags with UID 0":           "* 1 FETCH (UID 0 FLAGS (\\Seen))\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -461,7 +465,7 @@ func TestIMAPPollIgnoresUpdatesForOtherMessages(t *testing.T) {
 	body := pipeMail(5)
 	data := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 4 FETCH (FLAGS (\\Deleted))\r\n* 2 EXISTS\r\n" +
 		fmt.Sprintf("* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n", len(body), body) + "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n"
-	size := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 2 EXISTS\r\n* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n" +
+	size := "* 3 FETCH (UID 9 FLAGS (\\Seen))\r\n* 4 FETCH (FLAGS (\\Deleted))\r\n* 2 EXISTS\r\n* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n" +
 		fmt.Sprintf("* 1 FETCH (UID 5 RFC822.SIZE %d)\r\n", len(body)) + "* 1 FETCH (FLAGS (\\Seen \\Flagged) UID 5)\r\n"
 	server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: data}, sizes: map[uint32]string{5: size}}
 	rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
@@ -608,6 +612,13 @@ func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
 		"a size only among keywords":         "* 1 FETCH (UID 5 FLAGS (RFC822.SIZE 100))\r\n",
 		"a UID only among keywords":          "* 1 FETCH (RFC822.SIZE 100 FLAGS (UID 5))\r\n",
 		"an unclosed flag list":              "* 1 FETCH (UID 5 RFC822.SIZE 100 FLAGS (\\Seen)\r\n",
+		"flags beside an unreadable UID":     "* 1 FETCH (UID 5 UID NIL FLAGS (\\Seen))\r\n",
+		"flags beside two different UIDs":    "* 1 FETCH (UID 5 UID 6 FLAGS (\\Seen))\r\n",
+		"flags with an unreadable UID":       "* 1 FETCH (UID NIL FLAGS (\\Seen))\r\n",
+		"flags with a UID of zero":           "* 1 FETCH (UID 0 FLAGS (\\Seen))\r\n",
+		"flags with a leading zero":          "* 1 FETCH (UID 05 FLAGS (\\Seen))\r\n",
+		"flags with a UID over 32 bits":      "* 1 FETCH (UID 4294967301 FLAGS (\\Seen))\r\n",
+		"an unreadable UID beside the size":  "* 2 FETCH (UID NIL FLAGS (\\Seen))\r\n* 1 FETCH (UID 5 RFC822.SIZE 100)\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -615,6 +626,57 @@ func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
 			start := Cursor{UIDValidity: 9, LastUID: 4}
 			rows, cursor, _, err := server.poll(t, start)
 			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+}
+
+// A response with a UID item that is no UID, such as UID NIL, or with two
+// different UIDs was read as one without a UID, as a flag update of another
+// message: a size request that it answered found the message missing, and
+// the poll moved past a message it had not read. Such a response now fails
+// with its own error, whatever message it is about; one without any UID item
+// still names no message.
+func TestIMAPFetchUIDFailsOnAValueThatIsNoUID(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		`* 4 FETCH (FLAGS (\Deleted))`:            "",
+		`* 1 FETCH (UID 5 FLAGS (\Seen))`:         "5",
+		`* 1 FETCH (UID 5 RFC822.SIZE 100 UID 5)`: "5",
+		`* 1 FETCH (UID 4294967295)`:              "4294967295",
+	} {
+		items, _, err := imapFetchItems(text)
+		if err != nil {
+			t.Fatal(text, err)
+		}
+		if uid, err := imapFetchUID(items); uid != want || err != nil {
+			t.Fatalf("%s: uid=%q err=%v", text, uid, err)
+		}
+	}
+	for _, text := range []string{
+		`* 1 FETCH (UID NIL)`, `* 1 FETCH (UID 5 UID 6)`, `* 1 FETCH (UID 0)`, `* 1 FETCH (UID 05)`, `* 1 FETCH (UID 4294967296)`,
+		`* 1 FETCH (UID -5)`, `* 1 FETCH (UID +5)`, `* 1 FETCH (UID "5")`, `* 1 FETCH (UID (5))`,
+	} {
+		items, _, err := imapFetchItems(text)
+		if err != nil {
+			t.Fatal(text, err)
+		}
+		if uid, err := imapFetchUID(items); uid != "" || !errors.Is(err, errIMAPFetchUID) {
+			t.Fatalf("%s: uid=%q err=%v", text, uid, err)
+		}
+	}
+	unreadable := "* 1 FETCH (UID 5 UID NIL FLAGS (\\Seen))\r\n"
+	for name, server := range map[string]*pipeIMAP{
+		"size reply":     {validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, sizes: map[uint32]string{5: unreadable}},
+		"body reply":     {validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: unreadable}},
+		"oversized body": {validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, fetched: map[uint32]string{5: fmt.Sprintf("* 1 FETCH (UID 5 UID NIL BODY[] {%d}\r\n", imapMessageLimit+1)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := Cursor{UIDValidity: 9, LastUID: 4}
+			rows, cursor, _, err := server.poll(t, start)
+			if !errors.Is(err, errIMAPFetchUID) || rows != nil || !reflect.DeepEqual(cursor, start) {
 				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 			}
 		})

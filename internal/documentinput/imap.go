@@ -28,11 +28,16 @@ var imapValidity = regexp.MustCompile(`\[UIDVALIDITY ([0-9]{1,20})\]`)
 var imapNextUID = regexp.MustCompile(`\[UIDNEXT ([0-9]{1,20})\]`)
 var imapExists = regexp.MustCompile(`^\* ([0-9]{1,10}) EXISTS$`)
 var imapFetchStart = regexp.MustCompile(`^\* [0-9]{1,10} FETCH \(`)
-var imapUIDValue = regexp.MustCompile(`^[0-9]{1,10}$`)
 var imapLiteralValue = regexp.MustCompile(`^\{[0-9]{1,9}\}`)
 
 // errIMAPFetchMalformed reports a FETCH response the reader cannot use.
 var errIMAPFetchMalformed = errors.New("IMAP fetch response malformed")
+
+// errIMAPFetchUID reports a FETCH response with a UID item that is no UID, or
+// with two different UIDs. Such a response may be about any message, the
+// requested one too, so the reader can neither charge its data to a message
+// nor take it for an update of another one.
+var errIMAPFetchUID = errors.New("IMAP fetch response UID unreadable or conflicting")
 
 // imapMessageLimit bounds one fetched message literal.
 const imapMessageLimit = 15 << 20
@@ -349,7 +354,7 @@ func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Ca
 
 // imapFetch is what one untagged FETCH response says about a message.
 type imapFetch struct {
-	uid  string // empty without a UID item, with two different ones or one the reader cannot read
+	uid  string // empty without a UID item
 	body string // empty without a BODY[] item, else "literal", "nil" or "other"
 }
 
@@ -509,33 +514,40 @@ func imapQuotedEnd(s string) int {
 }
 
 // imapFetchUID returns the UID that the items name, or "" when they name
-// none, two different ones or one the reader cannot read: such a response
-// names no message the reader can charge its data to.
-func imapFetchUID(items []imapItem) string {
+// none, as an update of another message's flags may. A UID item whose value
+// is no UID, which IMAP writes as a non-zero 32-bit number without leading
+// zeros, and two different UIDs fail with errIMAPFetchUID: taken for no UID,
+// such a response would pass for an update of another message, and a size
+// request that it answers would find the message missing and move past it.
+func imapFetchUID(items []imapItem) (string, error) {
 	uid := ""
 	for _, item := range items {
-		switch {
-		case item.name != "UID":
-		case !imapUIDValue.MatchString(item.value) || uid != "" && item.value != uid:
-			return ""
-		default:
-			uid = item.value
+		if item.name != "UID" {
+			continue
 		}
+		n, err := strconv.ParseUint(item.value, 10, 32)
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != item.value || uid != "" && item.value != uid {
+			return "", errIMAPFetchUID
+		}
+		uid = item.value
 	}
-	return uid
+	return uid, nil
 }
 
 // imapFetchOf reads one untagged response; ok is false for one that is not a
-// FETCH, and err reports one the reader cannot split. literal reports whether
-// the reader read a literal for it. A body in any form other than a literal
-// or NIL, a body named twice or by a partial range, and a literal that is not
-// the body count as "other": this reader cannot use them.
+// FETCH, and err reports one the reader cannot split or whose UID it cannot
+// read (see imapFetchUID). literal reports whether the reader read a literal
+// for it. A body in any form other than a literal or NIL, a body named twice
+// or by a partial range, and a literal that is not the body count as "other":
+// this reader cannot use them.
 func imapFetchOf(text string, literal bool) (f imapFetch, ok bool, err error) {
 	items, ok, err := imapFetchItems(text)
 	if !ok || err != nil {
 		return f, ok, err
 	}
-	f.uid = imapFetchUID(items)
+	if f.uid, err = imapFetchUID(items); err != nil {
+		return f, true, err
+	}
 	var bodies []imapItem
 	for _, item := range items {
 		if strings.HasPrefix(item.name, "BODY[]") {
@@ -559,8 +571,9 @@ func imapFetchOf(text string, literal bool) (f imapFetch, ok bool, err error) {
 // untagged responses of its UID FETCH, or nil when the server completed the
 // FETCH without it (a NIL body, or the message was expunged meanwhile).
 // Updates for other messages without a body, such as new flags, are ignored.
-// A body or literal of another message, and a body in a form this reader
-// cannot parse, fail the poll: skipping the message would lose it.
+// A body or literal of another message, a body in a form this reader cannot
+// parse, and a response whose UID it cannot read fail the poll: skipping the
+// message would lose it.
 func imapRequestedBody(lines []string, literals [][]byte, want string) ([]byte, error) {
 	type response struct {
 		text    string
@@ -619,8 +632,9 @@ func imapRequestedBody(lines []string, literals [][]byte, want string) ([]byte, 
 // message as long as its size comes in the same answer. A size of another
 // message or of none the reader can name, a size it cannot read, sizes that
 // disagree, also within one response, an answer that names this message but
-// not its size, a response the reader cannot split, and any literal fail the
-// poll: rejecting or reading on could lose a message.
+// not its size, a response the reader cannot split or whose UID it cannot
+// read, and any literal fail the poll: rejecting or reading on could lose a
+// message.
 func (c *imapReader) messageSize(want string) (size uint64, sized bool, err error) {
 	lines, literals, err := c.command("UID FETCH " + want + " (UID RFC822.SIZE)")
 	if errors.Is(err, errIMAPMessageLimit) || err == nil && len(literals) > 0 {
@@ -639,7 +653,10 @@ func (c *imapReader) messageSize(want string) (size uint64, sized bool, err erro
 		case e != nil:
 			return 0, false, e
 		}
-		uid := imapFetchUID(items)
+		uid, e := imapFetchUID(items)
+		if e != nil {
+			return 0, false, e
+		}
 		reported := false
 		for _, item := range items {
 			if item.name != "RFC822.SIZE" {
