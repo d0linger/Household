@@ -760,6 +760,79 @@ async function checkZoneCopy(page) {
   }
 }
 
+// Review of 12954f4, finding 5: an add without an answer within 20 s says in the page's language that it is
+// unconfirmed, keeps its key for an unchanged resend and asks before a changed input becomes another item.
+async function checkShoppingTimeout(page) {
+  const suffix = Date.now().toString(36), milk = 'Hafermilch ' + suffix, coffee = 'Kaffee ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Zeitüberschreitung ' + suffix, [{name: 'Start ' + suffix}]);
+  const context = await page.context().browser().newContext({viewport: desktop, colorScheme: 'light', serviceWorkers: 'block', storageState: await page.context().storageState()});
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort(); }
+    return route.continue();
+  });
+  await context.clock.install();
+  const view = await context.newPage();
+  view.on('pageerror', error => report.errors.push(String(error)));
+  const keys = [], adds = '/api/v1/m/shopping/items';
+  view.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === adds) keys.push(request.headers()['idempotency-key']); });
+  // The add reaches the server and is saved; the browser hears nothing until its 20 s limit has passed.
+  let release = () => {}, saved = () => {};
+  const lostAnswer = async route => {
+    const held = new Promise(resolve => { release = resolve; });
+    const answer = await route.fetch();
+    saved();
+    await held;
+    await route.fulfill({response: answer}).catch(() => {});
+  };
+  const input = view.locator('#shopping-quick-add [name=name]'), error = view.locator('#shopping-quick-add > .form-error');
+  const timeOut = async name => {
+    const onServer = new Promise(resolve => { saved = resolve; });
+    await view.route('**' + adds, lostAnswer);
+    await input.fill(name);
+    await view.locator('#shopping-add').click();
+    await onServer;
+    await context.clock.fastForward(20500);
+    const shown = await view.locator('#shopping-quick-add > .form-error:not([hidden])').waitFor({timeout: 10000}).then(() => true, () => false);
+    await view.unroute('**' + adds, lostAnswer);
+    release();
+    return shown;
+  };
+  const named = name => view.getByRole('button', {name: 'Erledigen: ' + name, exact: true});
+  try {
+    await view.goto(base + '/m/shopping/lists/' + fixture.list);
+    await named('Start ' + suffix).waitFor();
+    const shown = await timeOut(milk);
+    const text = shown ? (await error.innerText()).trim() : 'no visible message; the form\'s error boxes hold ' + JSON.stringify(await view.locator('#shopping-quick-add .form-error').allTextContents());
+    must(shown && text.startsWith('Nicht bestätigt: Der Artikel wurde vielleicht schon hinzugefügt.') && !/signal|abort/i.test(text), 'An add without an answer says in German, in the form\'s own message, that it is unconfirmed, without browser text: ' + text);
+    must(await input.inputValue() === milk && await error.evaluate(el => el === document.activeElement), 'The input stays and focus moves to the message');
+    await named(milk).waitFor();
+    must(true, 'A quiet reload shows that the unconfirmed item did arrive');
+    await view.locator('#shopping-add').click();
+    await view.waitForFunction(() => document.querySelector('#shopping-message')?.textContent.startsWith('Artikel hinzugefügt.'), undefined, {polling: 100});
+    const rows = (await api(view, 'GET', '/api/v1/shopping/lists/' + fixture.list + '/items')).json.records.filter(row => row.name === milk);
+    must(keys.length === 2 && keys[1] === keys[0] && rows.length === 1, 'Adding the same input again resends the same key and creates no second item');
+    must(await timeOut(coffee), 'A second add without an answer is unconfirmed as well');
+    await input.fill(coffee + ' entkoffeiniert');
+    const before = keys.length, dialog = view.locator('#confirm-dialog[open]');
+    await view.locator('#shopping-add').click();
+    const asked = await dialog.waitFor({timeout: 5000}).then(() => true, () => false);
+    must(asked && (await dialog.locator('#confirm-dialog-title').innerText()).trim() === 'Weiteren Artikel hinzufügen?' && (await dialog.locator('#confirm-dialog-description').innerText()).includes('„' + coffee + '“'), 'A changed input after an unclear add asks before it becomes another item' + (asked ? '' : ': no question, ' + (keys.length - before) + ' add sent at once'));
+    await axe(view, 'shopping add question after an unclear add, desktop de');
+    await dialog.locator('[data-close],[data-confirm-cancel]').click();
+    await dialog.waitFor({state: 'hidden'});
+    must(keys.length === before, 'Cancelling the question sends nothing');
+    await view.locator('#shopping-add').click();
+    await dialog.waitFor();
+    await dialog.locator('#confirm-delete').click();
+    await named(coffee + ' entkoffeiniert').waitFor();
+    must(keys.length === before + 1 && !keys.slice(0, before).includes(keys[before]), 'A confirmed changed input goes out once, with a new key');
+  } finally {
+    release();
+    await context.close();
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -767,6 +840,7 @@ const sections = {
   'shopping-layout': checkShoppingLayout,
   'shopping-conflict': checkShoppingConflict,
   'shopping-export': checkShoppingExport,
+  'shopping-timeout': checkShoppingTimeout,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
   'chores-series': checkChoresSeries,

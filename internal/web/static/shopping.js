@@ -51,12 +51,16 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     const successor=[...container.querySelectorAll('[data-shopping-check]')].find(el=>!el.disabled&&!el.closest('details:not([open])'));
     (successor||container.querySelector('[data-shopping-summary]')||refresh).focus();
   }
+  // No answer within 20 s, a lost connection or a gateway error leaves a write unclear (HouseholdPending.outcome);
+  // the error then carries the shared label, never the browser's own text ("signal is aborted without reason").
+  const unclearError = status => {const error = new Error(_householdText_shopping_js("Nicht bestätigt. Vielleicht schon gespeichert."));error.status = status;return error;};
   async function mutate(url, data, version, key) {
     // A write without an answer within 20 s is unclear (status 0), like a lost connection.
     const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 20000);
     try {
-      const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':key},body:JSON.stringify({data,version,generation}),signal:abort.signal});
+      const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':key},body:JSON.stringify({data,version,generation}),signal:abort.signal}).catch(() => {throw unclearError(0);});
       const result = await response.json().catch(() => null);
+      if(globalThis.HouseholdPending?.outcome({status:response.status})==='unclear')throw unclearError(response.status);
       if(!response.ok){const error = new Error(result?.error || _householdText_shopping_js("Änderung konnte nicht gespeichert werden."));error.status=response.status;throw error;}
       if(!result||typeof result!=='object'){const error = new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));error.status=0;throw error;}
       return result;
@@ -285,13 +289,21 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     form.addEventListener('submit',event=>{event.preventDefault();if(suggestion){askChoice();return;}void add('text');});
     async function add(choice){
       if(busy||!form.reportValidity())return;
-      const errorBox=form.querySelector('.form-error');errorBox.hidden=true;
+      // The form's own message, never a reference select's error box (those sit in the closed panels above it).
+      const errorBox=form.querySelector('.form-error:not(.reference-error)');errorBox.hidden=true;
       if([...form.querySelectorAll('[data-reference]')].some(select=>select.value&&select.dataset.referenceState!=='ready')){errorBox.textContent=_householdText_shopping_js("Gewählte Produktvariante oder Zuständigkeit wird noch geprüft. Auswahl zuerst laden oder erneut versuchen.");errorBox.hidden=false;errorBox.focus();return;}
       const before=JSON.stringify(formState()),data=formState();
       // "Erkannt hinzufügen" sends the recognised name and amount; the form keeps what was typed until the server confirms.
       if(choice==='recognised'&&suggestion)Object.assign(data,{name:suggestion.name,quantity:suggestion.quantity,unit_code:suggestion.unit_code});
-      const signature=JSON.stringify(data);if(!pending||pending.signature!==signature)pending={signature,key:crypto.randomUUID()};
-      const buttons=[addButton,applyButton,textButton];
+      const signature=JSON.stringify(data);
+      // After an unclear add the item may already exist: the same input goes out again with its key (the server
+      // saves it once); a changed input would be one more item and is asked for first.
+      if(pending?.unclear&&pending.signature!==signature){
+        const further=await window.HouseholdConfirm({title:_householdText_shopping_js("Weiteren Artikel hinzufügen?"),body:_householdText_shopping_js("„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.",pending.name),confirm:_householdText_shopping_js("Weiteren Artikel hinzufügen"),danger:false});
+        if(!further||busy)return;
+      }
+      if(!pending||pending.signature!==signature)pending={signature,key:crypto.randomUUID(),name:data.name};
+      const buttons=[addButton,applyButton,textButton];let unclear=false;
       busy=true;controller?.abort();++revision;loading=false;for(const button of buttons)button.disabled=true;
       try{
         await mutate(form.action,data,0,pending.key);pending=null;
@@ -300,8 +312,13 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         busy=false;await load(true);announce(unchanged?_householdText_shopping_js("Artikel hinzugefügt."):_householdText_shopping_js("Artikel hinzugefügt. Deine inzwischen geänderte Eingabe bleibt erhalten."));
         if(unchanged&&$('#shopping-entry').open)input.focus();
       }
-      catch(error){errorBox.textContent=error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten.");errorBox.hidden=false;errorBox.focus();}
-      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested)void load();schedule();}
+      catch(error){
+        unclear=globalThis.HouseholdPending?.outcome(error)==='unclear';if(unclear)pending.unclear=true;
+        errorBox.textContent=unclear?_householdText_shopping_js("Nicht bestätigt: Der Artikel wurde vielleicht schon hinzugefügt. Deine Eingaben bleiben erhalten; unverändert erneut hinzufügen legt ihn nicht doppelt an."):error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten.");
+        errorBox.hidden=false;errorBox.focus();
+      }
+      // An unclear add reloads quietly, so an item that did arrive shows up in the list.
+      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested)void load();else if(unclear)void load(false,true,true);schedule();}
     }
   }
   mode.addEventListener('change',()=>{completedOpen=!mode.checked;if(mode.checked){if($('#shopping-entry'))$('#shopping-entry').open=false;$('#shopping-filter-panel').open=false;}render();});

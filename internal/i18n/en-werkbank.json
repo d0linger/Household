@@ -104,6 +104,7 @@
   "Neuer Eintrag: %s": "New entry: %s",
   "Nicht angemeldet. Zum Übernehmen von Scans zuerst anmelden. ": "Not signed in. Sign in first to apply scans. ",
   "Nicht bestätigt. Vielleicht schon gespeichert.": "Not confirmed. It may already be saved.",
+  "Nicht bestätigt: Der Artikel wurde vielleicht schon hinzugefügt. Deine Eingaben bleiben erhalten; unverändert erneut hinzufügen legt ihn nicht doppelt an.": "Not confirmed: the item may already have been added. Your entries are kept; adding them again unchanged does not create a duplicate.",
   "Nicht gespeichert.": "Not saved.",
   "Nicht gespeichert. Denselben Vorgang unverändert erneut senden. ": "Not saved. Send the same operation again unchanged. ",
   "Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.": "Not saved. Sign in again, then complete the task once more.",
@@ -132,6 +133,8 @@
   "Weiter": "Next",
   "Weitere Vorschauzeilen laden?": "Load more preview rows?",
   "Weitere laden": "Load more",
+  "Weiteren Artikel hinzufügen": "Add another item",
+  "Weiteren Artikel hinzufügen?": "Add another item?",
   "Weiteren Upload zulassen?": "Allow another upload?",
   "Wird geprüft …": "Checking …",
   "Wird gestartet …": "Starting …",
@@ -147,5 +150,6 @@
   "berechnet: %s": "calculated: %s",
   "bis %s": "until %s",
   "seit %s": "since %s",
-  "„%s“ löschen?": "Delete “%s”?"
+  "„%s“ löschen?": "Delete “%s”?",
+  "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item."
 }
