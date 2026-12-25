@@ -16,6 +16,11 @@ import (
 	"household/internal/audit"
 	"household/internal/auth"
 	"household/internal/value"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pquerna/otp/totp"
 )
 
 // Account edges: stored session metadata, concurrent security changes of one
@@ -212,6 +217,7 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 		}
 	})
 
+
 	t.Run("notification actions stay in the household", func(t *testing.T) {
 		own := value.UUID()
 		if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.notifications(id,household_id,user_id,kind,title,dedupe_key)
@@ -273,6 +279,248 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 		f.app.pantryExtensionsContextAPI(recorder, request.WithContext(context.WithValue(f.ctx, identityKey, id)))
 		if recorder.Code != http.StatusUnauthorized {
 			t.Errorf("pantry context for an ended session: status %d %s, want 401 as on every other route", recorder.Code, recorder.Body)
+		}
+	})
+}
+
+// Passkey ceremonies lock the user row FOR UPDATE and re-authentication
+// share-locks it before it updates its session. Logout, password and
+// second-factor changes and operator recovery lock every session of the
+// account before the user. Each subtest holds a row the first change needs
+// once it took its first locks, queues the second change behind it and
+// releases the row. When the first change took the user row before its own
+// session, the two waited for each other and PostgreSQL ended one of them as
+// a deadlock (SQLSTATE 40P01, answered 409).
+func TestSecurityChangesLockTheSessionBeforeTheUser(t *testing.T) {
+	f := newIntegrationFixture(t)
+	identity := func(t *testing.T, token string) auth.Identity {
+		t.Helper()
+		id, err := f.app.Auth.Resolve(f.ctx, token, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	account := func(t *testing.T, name string) (user, first, second string) {
+		t.Helper()
+		user, first = policyAccount(t, f, name, "editor", "first device")
+		second, _, err := f.app.Auth.Login(f.ctx, name, integrationPassword, "", "127.0.0.1", "second device")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return user, first, second
+	}
+	addPasskey := func(t *testing.T, user, token string) *securityAuthenticator {
+		t.Helper()
+		id := identity(t, token)
+		device := newSecurityAuthenticator(t, user)
+		start, err := f.app.Auth.BeginPasskey(f.ctx, id, "register", token, "127.0.0.1", "First device key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = f.app.Auth.FinishPasskey(f.ctx, id, "register", token, "127.0.0.1", "test", start["challenge_id"].(string), device.register(t, securityChallenge(t, start))); err != nil {
+			t.Fatal(err)
+		}
+		return device
+	}
+	hold := func(t *testing.T, query string, args ...any) pgx.Tx {
+		t.Helper()
+		holder, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(f.ctx) })
+		if _, err = holder.Exec(f.ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+		return holder
+	}
+	waiting := func(t *testing.T) int {
+		t.Helper()
+		var n int
+		// pg_locks, unlike pg_stat_activity, shows other roles' waits.
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// overlap starts first and waits until it queues behind holder, starts
+	// second and waits until it queues as well (or finished without the held
+	// row), then releases the row and returns both results.
+	overlap := func(t *testing.T, holder pgx.Tx, first, second func() error) (error, error) {
+		t.Helper()
+		results := []chan error{make(chan error, 1), make(chan error, 1)}
+		await := func(want int, finished chan error) {
+			t.Helper()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				if waiting(t) == want || len(finished) > 0 {
+					return
+				}
+				if len(results[0]) > 0 {
+					t.Fatalf("the first change finished without waiting for the held row: %v", <-results[0])
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d transactions waiting, want %d", waiting(t), want)
+				}
+			}
+		}
+		go func() { results[0] <- first() }()
+		await(1, nil)
+		go func() { results[1] <- second() }()
+		await(2, results[1])
+		if err := holder.Rollback(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		errs := make([]error, 2)
+		for i, result := range results {
+			select {
+			case errs[i] = <-result:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("change %d did not finish", i+1)
+			}
+		}
+		return errs[0], errs[1]
+	}
+	deadlock := func(errs ...error) bool {
+		for _, err := range errs {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+				return true
+			}
+		}
+		return false
+	}
+	credentials := "SELECT id FROM core.passkey_credentials WHERE user_id=$1 FOR SHARE"
+
+	t.Run("adding a passkey while another device logs out", func(t *testing.T) {
+		user, leaving, adding := account(t, "lock-order-begin")
+		addPasskey(t, user, adding)
+		adder, leaver := identity(t, adding), identity(t, leaving)
+		begin, logout := overlap(t, hold(t, credentials, user),
+			func() error {
+				_, err := f.app.Auth.BeginPasskey(f.ctx, adder, "register", adding, "127.0.0.1", "Second device key")
+				return err
+			},
+			func() error { return f.app.Auth.Logout(f.ctx, leaver) })
+		if begin != nil || logout != nil {
+			t.Fatalf("starting a passkey: %v; logging out: %v; want both to succeed (deadlock: %v)", begin, logout, deadlock(begin, logout))
+		}
+	})
+
+	t.Run("passkey re-authentication while another device changes the password", func(t *testing.T) {
+		user, changing, confirming := account(t, "lock-order-reauth")
+		addPasskey(t, user, confirming)
+		confirmer, changer := identity(t, confirming), identity(t, changing)
+		begin, change := overlap(t, hold(t, credentials, user),
+			func() error {
+				_, err := f.app.Auth.BeginPasskey(f.ctx, confirmer, "reauth", confirming, "127.0.0.1", "")
+				return err
+			},
+			func() error {
+				return f.app.Auth.ChangePassword(f.ctx, changer, integrationPassword, "replacement passphrase for the lock order")
+			})
+		if begin != nil || change != nil {
+			t.Fatalf("starting a re-authentication: %v; changing the password: %v; want both to succeed (deadlock: %v)", begin, change, deadlock(begin, change))
+		}
+	})
+
+	t.Run("finishing a passkey re-authentication while another device signs out the others", func(t *testing.T) {
+		user, staying, confirming := account(t, "lock-order-finish")
+		device := addPasskey(t, user, confirming)
+		confirmer, stayer := identity(t, confirming), identity(t, staying)
+		start, err := f.app.Auth.BeginPasskey(f.ctx, confirmer, "reauth", confirming, "127.0.0.1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof := device.assert(t, securityChallenge(t, start), "http://localhost:8100", 0x05, 1)
+		finish, others := overlap(t, hold(t, credentials, user),
+			func() error {
+				_, _, err := f.app.Auth.FinishPasskey(f.ctx, confirmer, "reauth", confirming, "127.0.0.1", "test", start["challenge_id"].(string), proof)
+				return err
+			},
+			func() error { return f.app.Auth.RevokeOtherSessions(f.ctx, stayer) })
+		if finish != nil || others != nil {
+			t.Fatalf("finishing the re-authentication: %v; signing out the others: %v; want both to succeed (deadlock: %v)", finish, others, deadlock(finish, others))
+		}
+	})
+
+	t.Run("finishing a new passkey while another device logs out", func(t *testing.T) {
+		user, leaving, adding := account(t, "lock-order-register")
+		addPasskey(t, user, adding)
+		adder, leaver := identity(t, adding), identity(t, leaving)
+		start, err := f.app.Auth.BeginPasskey(f.ctx, adder, "register", adding, "127.0.0.1", "Second device key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		attestation := newSecurityAuthenticator(t, user).register(t, securityChallenge(t, start))
+		finish, logout := overlap(t, hold(t, credentials, user),
+			func() error {
+				_, _, err := f.app.Auth.FinishPasskey(f.ctx, adder, "register", adding, "127.0.0.1", "test", start["challenge_id"].(string), attestation)
+				return err
+			},
+			func() error { return f.app.Auth.Logout(f.ctx, leaver) })
+		if finish != nil || logout != nil {
+			t.Fatalf("finishing the passkey: %v; logging out: %v; want both to succeed (deadlock: %v)", finish, logout, deadlock(finish, logout))
+		}
+	})
+
+	// Re-authentication updates its own session. Share-locking it first and
+	// upgrading later deadlocked with a passkey ceremony of the same device
+	// that holds the session and waits for the user row.
+	t.Run("password re-authentication while the same device starts a passkey", func(t *testing.T) {
+		user, token := policyAccount(t, f, "lock-order-password", "editor", "only device")
+		id := identity(t, token)
+		secret, _, err := f.app.Auth.SetupTOTP(f.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, err := totp.GenerateCode(secret, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovery, err := f.app.Auth.EnableTOTP(f.ctx, id, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = identity(t, token)
+		confirm, begin := overlap(t, hold(t, "SELECT 1 FROM core.totp_credentials WHERE user_id=$1 FOR UPDATE", user),
+			func() error { return f.app.Auth.Reauthenticate(f.ctx, id, integrationPassword, recovery[0]) },
+			func() error {
+				_, err := f.app.Auth.BeginPasskey(f.ctx, id, "register", token, "127.0.0.1", "Same device key")
+				return err
+			})
+		if confirm != nil || begin != nil {
+			t.Fatalf("re-authenticating: %v; starting a passkey: %v; want both to succeed (deadlock: %v)", confirm, begin, deadlock(confirm, begin))
+		}
+	})
+
+	// Operator recovery ends every session of the account; it locks them
+	// before the user row like the account's own security changes.
+	t.Run("operator recovery while a device starts a passkey", func(t *testing.T) {
+		_, _, adding := account(t, "lock-order-recovery")
+		// The maintenance role's own pool: the fixture's owner pool is small
+		// and also serves the holder and the lock polling.
+		maintenance, err := pgxpool.NewWithConfig(f.ctx, f.owner.Config().Copy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer maintenance.Close()
+		operator, err := auth.New(maintenance, f.app.Cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		adder := identity(t, adding)
+		recovered, begin := overlap(t, hold(t, "SELECT id FROM core.sessions WHERE id=$1 FOR SHARE", adder.SessionID),
+			func() error {
+				return operator.RecoverPassword(f.ctx, "lock-order-recovery", "Recovered passphrase for the lock order")
+			},
+			func() error {
+				_, err := f.app.Auth.BeginPasskey(f.ctx, adder, "register", adding, "127.0.0.1", "Recovery device key")
+				return err
+			})
+		// The passkey step either finishes first or finds its session ended.
+		if recovered != nil || begin != nil && !errors.Is(begin, auth.ErrSession) {
+			t.Fatalf("recovering the account: %v; starting a passkey: %v; want recovery and no deadlock (deadlock: %v)", recovered, begin, deadlock(recovered, begin))
 		}
 	})
 }

@@ -55,6 +55,11 @@ func (s *Service) Reauthenticate(ctx context.Context, id Identity, password, cod
 		return err
 	}
 	defer rollback(ctx, tx)
+	// The session update below needs the update lock; taking it first, before
+	// the user row, never upgrades a share lock a passkey ceremony also holds.
+	if err = lockOwnSession(ctx, tx, id, true); err != nil {
+		return err
+	}
 	if err = LockSession(ctx, tx, id); err != nil {
 		return err
 	}

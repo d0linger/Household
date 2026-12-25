@@ -710,7 +710,10 @@ func (s *Service) verifyFactor(ctx context.Context, tx pgx.Tx, user, code string
 // updates a session other than its own (logout and single revokes, password
 // and second-factor changes, signing out the other sessions, removing a
 // passkey) takes these locks first. The order matches LockSession:
-// household, sessions (by id), then the user.
+// household, sessions (by id), then the user. Changes that lock the user
+// row first take their own session with lockOwnSession, and operator
+// recovery locks the sessions before the user too, so no transaction holds
+// the user row while it waits for a session.
 func lockAccountRows(ctx context.Context, tx pgx.Tx, id Identity, user bool) error {
 	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
 		return err
@@ -722,6 +725,26 @@ func lockAccountRows(ctx context.Context, tx pgx.Tx, id Identity, user bool) err
 		return nil
 	}
 	_, err := tx.Exec(ctx, "SELECT id FROM core.users WHERE id=$1 FOR NO KEY UPDATE", id.UserID)
+	return err
+}
+
+// lockOwnSession takes the household barrier and then the caller's own
+// session row, for a change that locks the user row (passkey ceremonies lock
+// it FOR UPDATE) or a second factor before LockSession validates the
+// session. Without it such a change held the user row while LockSession
+// waited for the session, and a change that had taken the sessions with
+// lockAccountRows waited for the user row: a deadlock. update locks the row
+// for the caller's own later session update instead of share-locking it and
+// upgrading. A missing session locks nothing; LockSession then reports it.
+func lockOwnSession(ctx context.Context, tx pgx.Tx, id Identity, update bool) error {
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
+		return err
+	}
+	query := "SELECT id FROM core.sessions WHERE id=$1 AND user_id=$2 FOR SHARE"
+	if update {
+		query = "SELECT id FROM core.sessions WHERE id=$1 AND user_id=$2 FOR NO KEY UPDATE"
+	}
+	_, err := tx.Exec(ctx, query, id.SessionID, id.UserID)
 	return err
 }
 
@@ -783,7 +806,14 @@ func (s *Service) RecoverPassword(ctx context.Context, username, password string
 		return err
 	}
 	var uid string
-	err = tx.QueryRow(ctx, "UPDATE core.users SET password_hash=$2,must_change_password=true,auth_version=auth_version+1,disabled_at=NULL WHERE username_key=lower($1) RETURNING id", username, string(hash)).Scan(&uid)
+	if err = tx.QueryRow(ctx, "SELECT id FROM core.users WHERE username_key=lower($1)", username).Scan(&uid); err != nil {
+		return err
+	}
+	// Sessions before the user row, as lockAccountRows takes them.
+	if _, err = tx.Exec(ctx, "SELECT id FROM core.sessions WHERE user_id=$1 ORDER BY id FOR NO KEY UPDATE", uid); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, "UPDATE core.users SET password_hash=$2,must_change_password=true,auth_version=auth_version+1,disabled_at=NULL WHERE id=$1 RETURNING id", uid, string(hash)).Scan(&uid)
 	if err != nil {
 		return err
 	}

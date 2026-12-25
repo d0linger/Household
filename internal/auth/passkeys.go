@@ -270,8 +270,9 @@ WHERE disabled_at IS NULL AND NOT must_change_password ORDER BY id LIMIT 101`)
 			return nil, e
 		}
 		defer rollback(ctx, tx)
-		// The household barrier serializes account mutation and credential ceremonies.
-		if _, e = tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); e != nil {
+		// The household barrier serializes account mutation and credential
+		// ceremonies; the own session is locked before the user row.
+		if e = lockOwnSession(ctx, tx, id, false); e != nil {
 			return nil, e
 		}
 		user, e := s.loadPasskeyUser(ctx, tx, id.UserID)
@@ -445,6 +446,13 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 			if !bytes.Equal(assertion.Response.UserHandle, []byte(uid)) {
 				return "", Identity{}, ErrCredentials
 			}
+		}
+	}
+	if purpose != "login" {
+		// The own session before the user row; a reauthentication updates
+		// its session below, so it takes the update lock now.
+		if err = lockOwnSession(ctx, tx, id, purpose == "reauth"); err != nil {
+			return "", Identity{}, err
 		}
 	}
 	user, err := s.loadPasskeyUser(ctx, tx, uid)
