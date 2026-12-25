@@ -4,6 +4,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 
 	"household/internal/audit"
 	"household/internal/auth"
+	"household/internal/secretbox"
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
@@ -217,6 +219,53 @@ func TestAccountSecurityEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("passkey challenges keep the start time the previous release checks", func(t *testing.T) {
+		// The previous release refuses a passkey sign-in whose challenge
+		// started before the account's last password change and reads the
+		// start from the stored challenge. A ceremony begun by this release
+		// and finished by that one after a rollback must carry it.
+		user, _ := policyAccount(t, f, "passkey-rollback", "editor", "setup")
+		// An hour back, so the comparison below cannot depend on the clocks.
+		if _, err := f.owner.Exec(f.ctx, "UPDATE core.users SET password_changed_at=now()-interval '1 hour' WHERE id=$1", user); err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now()
+		start, err := f.app.Auth.BeginPasskey(f.ctx, auth.Identity{}, "login", auth.RandomToken(), "127.0.0.1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := time.Now()
+		var rowID string
+		var payload []byte
+		var stored secretbox.Stored
+		if err = f.owner.QueryRow(f.ctx, "SELECT id,payload,encryption_format,encryption_key_id FROM core.auth_challenges WHERE token_hash=$1 AND purpose='passkey-login'",
+			auth.HashToken(start["challenge_id"].(string))).Scan(&rowID, &payload, &stored.Format, &stored.KeyID); err != nil {
+			t.Fatal(err)
+		}
+		var envelope map[string][]byte
+		if err = json.Unmarshal(payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		stored.Ciphertext = envelope["sealed"]
+		raw, err := f.app.Auth.OpenRecord(secretbox.Binding{Purpose: "passkey-login", RecordID: rowID}, stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous struct{ StartedAt time.Time } // the field the previous release reads
+		if err = json.Unmarshal(raw, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if previous.StartedAt.Before(before) || previous.StartedAt.After(after) {
+			t.Fatalf("stored challenge start = %v, want the time of BeginPasskey (%v to %v)", previous.StartedAt, before, after)
+		}
+		var changed time.Time
+		if err = f.owner.QueryRow(f.ctx, "SELECT password_changed_at FROM core.users WHERE id=$1", user).Scan(&changed); err != nil {
+			t.Fatal(err)
+		}
+		if changed.After(previous.StartedAt) {
+			t.Errorf("the previous release would refuse the sign-in: password changed %v, challenge started %v", changed, previous.StartedAt)
+		}
+	})
 
 	t.Run("notification actions stay in the household", func(t *testing.T) {
 		own := value.UUID()

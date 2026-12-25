@@ -51,6 +51,12 @@ type passkeyChallenge struct {
 	LoginVersions map[string]int64
 	Binding       []byte
 	Name          string
+	// StartedAt is not read here. The previous release refuses a passkey
+	// sign-in whose challenge started before the account's last password
+	// change and takes the start from this field, so a ceremony begun by
+	// this release can still finish after a rollback (a missing time would
+	// refuse every account).
+	StartedAt time.Time
 }
 
 func passkeyEngine(origin string) (*webauthn.WebAuthn, error) {
@@ -320,7 +326,7 @@ WHERE disabled_at IS NULL AND NOT must_change_password ORDER BY id LIMIT 101`)
 			return nil, e
 		}
 	}
-	state := passkeyChallenge{Session: *session, Identity: id, AuthVersion: id.AuthVersion, LoginVersions: loginVersions, Binding: HashToken(binding), Name: name}
+	state := passkeyChallenge{Session: *session, Identity: id, AuthVersion: id.AuthVersion, LoginVersions: loginVersions, Binding: HashToken(binding), Name: name, StartedAt: time.Now()}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, err
