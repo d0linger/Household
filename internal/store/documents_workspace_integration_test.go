@@ -325,3 +325,57 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 		t.Fatal("the legacy deadline was not cancelled with its stored date", err)
 	}
 }
+
+// Regression: values saved before document totals and dates took the finance
+// limits stay usable. An edit may keep a stored earlier total or date
+// unchanged, a changed one meets the limits, and a due-date filter, as saved
+// views hold it, accepts every date PostgreSQL can compare.
+func TestDocumentsNativeKeepEarlierFieldsAndFilters(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	d := documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Earlier invoice"))
+	rid := String(d["id"])
+	// The earlier rules accepted totals up to 9e15 minor units and any date.
+	if _, err := f.owner.Exec(f.ctx, `UPDATE documents.profiles SET fields='{"total_minor":5000000000000,"currency":"EUR","issued_on":"1850-06-01"}' WHERE document_id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	save := func(title string, fields Record) error {
+		detail, err := f.store.DocumentDetail(f.ctx, f.identity, rid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata := documentNativeMetadata(title)
+		metadata["fields"] = fields
+		_, err = f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "save", rid, Int(detail["version"]), metadata))
+		return err
+	}
+	if err := save("Earlier invoice renamed", Record{"total_minor": 5000000000000, "currency": "EUR", "issued_on": "1850-06-01"}); err != nil {
+		t.Errorf("an edit that keeps the stored total and date was refused: %v", err)
+	} else {
+		var title, total, issued string
+		if err = f.owner.QueryRow(f.ctx, `SELECT d.title,p.fields->>'total_minor',p.fields->>'issued_on' FROM documents.documents d JOIN documents.profiles p ON p.document_id=d.id WHERE d.id=$1`, rid).Scan(&title, &total, &issued); err != nil ||
+			title != "Earlier invoice renamed" || total != "5000000000000" || issued != "1850-06-01" {
+			t.Errorf("stored after the edit: %q %q %q %v", title, total, issued, err)
+		}
+	}
+	for _, changed := range []Record{
+		{"total_minor": 5000000000001, "currency": "EUR", "issued_on": "1850-06-01"},
+		{"total_minor": 5000000000000, "currency": "EUR", "issued_on": "1850-06-02"},
+	} {
+		var invalid Invalid
+		if err := save("Earlier invoice changed", changed); !errors.As(err, &invalid) {
+			t.Errorf("a changed value outside the finance limits (%v) was not refused: %v", changed, err)
+		}
+	}
+	for _, due := range []string{"2201-01-01", "0001-01-01"} {
+		if _, err := f.store.DocumentLibrary(f.ctx, f.identity, document.Filters{DueBefore: due}); err != nil {
+			t.Errorf("due-date filter %s: %v", due, err)
+		}
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, Record{"name": "Far deadlines", "filters": Record{"due_before": "2300-01-01"}})); err != nil {
+		t.Errorf("a view with a due date after 2200: %v", err)
+	}
+	var invalid Invalid
+	if _, err := f.store.DocumentLibrary(f.ctx, f.identity, document.Filters{DueBefore: "0000-01-01"}); !errors.As(err, &invalid) {
+		t.Errorf("due-date filter in year zero, which PostgreSQL refuses: %v, want a refusal", err)
+	}
+}

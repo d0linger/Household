@@ -48,7 +48,17 @@ func documentIndex(ctx context.Context, tx pgx.Tx, id auth.Identity, rid string,
 }
 
 func (s *Store) documentSave(ctx context.Context, tx pgx.Tx, id auth.Identity, in DocumentCommand, m document.Metadata) (Record, error) {
-	if err := m.Validate(); err != nil {
+	// An edit may keep stored values saved under earlier limits. Reading them
+	// before documentLock is safe: only this function writes the fields, and
+	// it bumps the version that documentLock then checks.
+	var stored map[string]json.RawMessage
+	if value.ValidUUID(in.ID) {
+		err := tx.QueryRow(ctx, `SELECT fields FROM documents.profiles WHERE household_id=$1 AND document_id=$2`, id.HouseholdID, in.ID).Scan(&stored)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if err := m.ValidateKeeping(stored); err != nil {
 		return nil, Invalid{err.Error()}
 	}
 	rid := in.ID

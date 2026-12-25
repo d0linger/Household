@@ -105,13 +105,61 @@ func TestMetadataBoundsMatchFinance(t *testing.T) {
 			}
 		})
 	}
+	// A due-date filter only selects documents; it accepts every date
+	// PostgreSQL can compare, as saved views from before the finance range
+	// hold them.
 	for _, tc := range []struct {
 		name, due string
 		valid     bool
-	}{{"supported deadline filter", "2200-12-31", true}, {"deadline filter after 2200", "2201-01-01", false}, {"deadline filter year one", "0001-01-01", false}} {
+	}{
+		{"supported deadline filter", "2200-12-31", true}, {"deadline filter after 2200", "2201-01-01", true},
+		{"deadline filter year one", "0001-01-01", true}, {"last deadline filter date", "9999-12-31", true},
+		{"deadline filter year zero, which PostgreSQL refuses", "0000-01-01", false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := (Filters{DueBefore: tc.due}).Validate(); (err == nil) != tc.valid {
 				t.Fatalf("Validate() = %v, want valid %t", err, tc.valid)
+			}
+		})
+	}
+}
+
+// An edit keeps a total or date saved before documents took the finance
+// limits, but only unchanged, under the same key, and within the rule it was
+// saved under.
+func TestMetadataKeepsStoredValuesFromEarlierLimits(t *testing.T) {
+	stored := map[string]json.RawMessage{"total_minor": json.RawMessage(`5000000000000`), "issued_on": json.RawMessage(`"1850-06-01"`), "starts_on": json.RawMessage(`"2300-01-01"`)}
+	for _, tc := range []struct {
+		name, kind, stored, fields string
+		valid                      bool
+	}{
+		{"kept total above the finance limit", "invoice", "", `{"total_minor":5000000000000,"currency":"EUR"}`, true},
+		{"kept date before 1900", "invoice", "", `{"issued_on":"1850-06-01"}`, true},
+		{"kept date after 2200", "contract", "", `{"starts_on":"2300-01-01"}`, true},
+		{"kept values with a changed type", "identity", "", `{"issued_on":"1850-06-01"}`, true},
+		{"changed total above the finance limit", "invoice", "", `{"total_minor":5000000000001}`, false},
+		{"changed date before 1900", "invoice", "", `{"issued_on":"1850-06-02"}`, false},
+		{"stored date under another key", "warranty", "", `{"purchased_on":"1850-06-01"}`, false},
+		{"kept total above the earlier limit", "invoice", `{"total_minor":9000000000000001}`, `{"total_minor":9000000000000001}`, false},
+		{"kept date that never parsed", "invoice", `{"issued_on":"2026-13-01"}`, `{"issued_on":"2026-13-01"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tc.fields), &fields); err != nil {
+				t.Fatal(err)
+			}
+			previous := stored
+			if tc.stored != "" {
+				if err := json.Unmarshal([]byte(tc.stored), &previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := Metadata{Title: "Earlier invoice", Type: tc.kind, Fields: fields}
+			if err := m.ValidateKeeping(previous); (err == nil) != tc.valid {
+				t.Fatalf("ValidateKeeping() = %v, want valid %t", err, tc.valid)
+			}
+			if tc.valid && m.Validate() == nil {
+				t.Fatal("Validate() accepted a value outside the finance limits without a stored one")
 			}
 		})
 	}

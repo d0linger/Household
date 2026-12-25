@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"household/internal/value"
@@ -17,6 +18,10 @@ var DeadlineKinds = []string{"return", "warranty", "expiry", "cancellation", "pa
 // maxTotalMinor is the finance module's exact amount limit (finance.MinorLimit,
 // pinned by a test), so a document total never exceeds what finance accepts.
 const maxTotalMinor int64 = 1_000_000_000_000
+
+// earlierMaxTotalMinor is the amount limit documents had before they took
+// finance's; an edit may keep a stored total up to it (see ValidateKeeping).
+const earlierMaxTotalMinor int64 = 9_000_000_000_000_000
 
 // storableText reports whether PostgreSQL can store s as text: valid UTF-8
 // without NUL. Other input would fail in the database (SQLSTATE 22021/22P05).
@@ -39,7 +44,17 @@ type Metadata struct {
 	Reviewed bool                       `json:"reviewed"`
 }
 
-func (m Metadata) Validate() error {
+// Validate checks the metadata of a new document: totals and dates stay
+// within the finance limits.
+func (m Metadata) Validate() error { return m.ValidateKeeping(nil) }
+
+// ValidateKeeping checks an edit of a document against its stored fields. A
+// total or date that keeps its stored value under the same key only has to
+// meet the rule it was saved under, before documents took the finance limits
+// (totals up to 9e15 minor units, any YYYY-MM-DD date), so such a document
+// stays editable without changing that value. New and changed values meet
+// the limits.
+func (m Metadata) ValidateKeeping(stored map[string]json.RawMessage) error {
 	if strings.TrimSpace(m.Title) == "" || utf8.RuneCountInString(m.Title) > 200 ||
 		utf8.RuneCountInString(m.Category) > 200 || utf8.RuneCountInString(m.Issuer) > 200 ||
 		utf8.RuneCountInString(m.Notes) > 10000 || !slices.Contains(Types, m.Type) || len(m.Fields) > 12 ||
@@ -75,7 +90,8 @@ func (m Metadata) Validate() error {
 		}
 		if kind == "money" || kind == "days" {
 			var v int64
-			if json.Unmarshal(raw, &v) != nil || v < 0 || v > maxTotalMinor || kind == "days" && v > 3660 {
+			if json.Unmarshal(raw, &v) != nil || v < 0 || kind == "days" && v > 3660 ||
+				v > maxTotalMinor && (v > earlierMaxTotalMinor || !kept(stored, key, v)) {
 				return errors.New("ganzzahligen Betrag beziehungsweise Frist prüfen")
 			}
 			continue
@@ -84,16 +100,37 @@ func (m Metadata) Validate() error {
 		if json.Unmarshal(raw, &v) != nil || utf8.RuneCountInString(v) > 200 || !storableText(v) {
 			return errors.New("zusatzfeld muss ein begrenzter Text sein")
 		}
-		if kind == "date" {
-			if !value.Date(v) {
-				return errors.New("datum zwischen 1900 und 2200 im Format JJJJ-MM-TT angeben")
-			}
+		if kind == "date" && !value.Date(v) && (!earlierDate(v) || !kept(stored, key, v)) {
+			return errors.New("datum zwischen 1900 und 2200 im Format JJJJ-MM-TT angeben")
 		}
 		if kind == "currency" && v != "EUR" {
 			return errors.New("währung muss EUR sein")
 		}
 	}
 	return nil
+}
+
+// kept reports whether stored holds v under key, compared as decoded values.
+func kept[T comparable](stored map[string]json.RawMessage, key string, v T) bool {
+	raw, ok := stored[key]
+	var previous T
+	return ok && json.Unmarshal(raw, &previous) == nil && previous == v
+}
+
+// earlierDate is the date rule of document fields before the finance range.
+func earlierDate(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+	return err == nil
+}
+
+// filterDate reports whether a due-date filter is a date PostgreSQL can
+// compare: any YYYY-MM-DD date from year 1 on (PostgreSQL refuses year 0). A
+// filter only selects documents and never becomes a stored date, so it keeps
+// the earlier rule instead of the finance range, and saved views from before
+// that range still run.
+func filterDate(s string) bool {
+	t, err := time.Parse(time.DateOnly, s)
+	return err == nil && t.Year() >= 1
 }
 
 type Filters struct {
@@ -112,7 +149,7 @@ func (f Filters) Validate() error {
 		!storableText(f.Search, f.Issuer, f.Category, f.Cursor) {
 		return errors.New("dokumentfilter prüfen")
 	}
-	if f.DueBefore != "" && !value.Date(f.DueBefore) {
+	if f.DueBefore != "" && !filterDate(f.DueBefore) {
 		return errors.New("fristenfilter prüfen")
 	}
 	return nil
