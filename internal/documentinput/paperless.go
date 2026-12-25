@@ -106,7 +106,7 @@ type paperlessDocument struct {
 // a large one its bytes; whenever its pass is cut short, the first pass also
 // gets what the poll has left after the second, the newest documents newest
 // first and the sweep in the order of its page, so the documents after such
-// an original still download.
+// an original still download while the poll has time left for them.
 // The poll returns its first failure, as a PartialError with the candidates
 // and cursor of the work it completed (a candidate, or a sweep page finished
 // or restarted), or else with the cursor it started from, in which a poll
