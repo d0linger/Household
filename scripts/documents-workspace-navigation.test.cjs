@@ -263,3 +263,41 @@ test('A preview whose answer cannot be read says so and is simply created again'
  assert.equal(ui.error,'Antwort konnte nicht gelesen werden.');assert.equal(ui.retryShown,false);assert.equal(ui.buttons('Geprüfte Änderung übernehmen').length,0);
  await ui.click('Vorschau erstellen');assert.equal(ui.error,null);assert.ok(ui.buttons('Geprüfte Änderung übernehmen').length);
 });
+const electricityRule={id:'rule-a',version:2,name:'Strom',contains_text:'Strom',document_type:'invoice',issuer:'Stadtwerke'};
+test('Clearing the selection asks before closing a changed batch form, unticks the rows and never does nothing silently',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'library',docs:[reviewedDocument('document-a',3),reviewedDocument('document-b',5)]});await ui.settle();
+ ui.check('select_document-a');ui.check('select_document-b');await ui.click('Metadaten im Stapel ändern');ui.check('change_issuer');
+ ui.answer(false);await ui.click('Auswahl leeren');
+ assert.deepEqual(ui.asked,['Ungespeicherte Angaben verwerfen?']);assert.equal(ui.status,'Auswahl und Stapeländerung bleiben erhalten.');
+ assert.ok(ui.field('select_document-a').checked&&ui.field('select_document-b').checked);assert.ok(ui.field('change_issuer').checked);assert.match(ui.text,/2 ausgewählt/);
+ ui.answer(true);await ui.click('Auswahl leeren');
+ assert.equal(ui.asked.length,2);assert.equal(ui.status,'Auswahl geleert.');
+ assert.equal(ui.field('select_document-a').checked,false);assert.equal(ui.field('select_document-b').checked,false);
+ assert.equal(ui.field('change_issuer'),undefined,'The batch form of the cleared selection is closed');assert.equal(ui.buttons('Auswahl leeren').length,0);
+ ui.check('select_document-b');await ui.click('Metadaten im Stapel ändern');ui.check('change_category');ui.type('category','Wohnen');await ui.click('Vorschau erstellen');
+ assert.deepEqual(server.commands.at(-1).data.items,[{id:'document-b',version:5}],'A new selection starts empty');
+});
+test('A rule editor replaces the open one, and a saved new rule cannot insert again even when a draft keeps the view',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'rules',docs:[reviewedDocument('document-a',3)],rules:[electricityRule]});await ui.settle();
+ await ui.click('Regel bearbeiten');ui.type('rule_name','Strom und Gas');
+ ui.answer(false);await ui.click('Neue Regel');
+ assert.deepEqual(ui.asked,['Ungespeicherte Angaben verwerfen?']);assert.equal(ui.buttons('Regel speichern').length,1);assert.equal(ui.field('rule_name').value,'Strom und Gas','Cancel keeps the open draft');
+ ui.answer(true);await ui.click('Neue Regel');
+ assert.equal(ui.buttons('Regel speichern').length,1,'Only one rule form is open');assert.equal(ui.field('rule_name').value,'');
+ ui.type('rule_name','Versicherung');ui.type('contains_text','Polizze');
+ ui.check('rule_select_document-a');await ui.click('Metadaten im Stapel ändern');ui.check('change_issuer');
+ ui.answer(false);await ui.click('Regel speichern');
+ assert.equal(server.inserts.rules,1);assert.equal(ui.buttons('Regel speichern').length,0,'The saved form is gone, so it cannot insert again');
+ assert.equal(ui.status,'Vorgang gespeichert. Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.');assert.ok(ui.field('change_issuer').checked,'The other draft stays');
+});
+test('A rule apply raises the versions of changed documents in the selection, also when a draft keeps the view',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'rules',docs:[reviewedDocument('document-a',3),reviewedDocument('document-b',8,{title:'Kaufvertrag'})],rules:[electricityRule]});await ui.settle();
+ ui.check('rule_select_document-a');ui.check('rule_select_document-b');
+ await ui.click('Neue Regel');ui.type('rule_name','Entwurf');
+ await ui.click('Für ausgewählte Dokumente prüfen');
+ ui.answer(false);await ui.click('Geprüfte Wirkung übernehmen');
+ assert.equal(server.docs.get('document-a').version,4);assert.equal(server.docs.get('document-b').version,8,'A document the rule did not change keeps its version');
+ assert.equal(ui.status,'Regel auf die ausdrücklich geprüfte Auswahl angewendet. Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.');
+ await ui.click('Für ausgewählte Dokumente prüfen');
+ assert.equal(ui.error,null);assert.deepEqual(server.commands.at(-1).data.items,[{id:'document-a',version:4},{id:'document-b',version:8}]);assert.equal(ui.field('rule_name').value,'Entwurf');
+});

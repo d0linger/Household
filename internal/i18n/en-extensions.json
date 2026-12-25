@@ -803,5 +803,8 @@
   "Übrig": "Remaining",
   "“ enthält → ": "” → ",
   "Der Ausgang des vorigen Vorgangs ist noch offen. Zuerst den unveränderten Vorgang wiederholen oder die Seite neu laden.": "The outcome of the previous operation is still unknown. First repeat the unchanged operation or reload the page.",
-  "Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden.": "The operation was accepted, but its response is unreadable. Retry without changes to load the result."
+  "Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden.": "The operation was accepted, but its response is unreadable. Retry without changes to load the result.",
+  "Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.": "View not reloaded. Unsaved details are kept.",
+  "Auswahl und Stapeländerung bleiben erhalten.": "The selection and the batch change are kept.",
+  "Auswahl geleert.": "Selection cleared."
 }
