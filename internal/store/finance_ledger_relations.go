@@ -234,21 +234,26 @@ type financeRefundTotal struct {
 // plus replacements of those refunds. A correction keeps its original's
 // refunds, and a corrected refund lives on as its replacement, so neither may
 // drop out of a guard or a capacity check. Callers hold the entry's row lock.
+//
+// Both walks follow the complete correction history: a cut-off walk would
+// miss a refund and allow what its capacity refuses. UNION over entry ids
+// ends each walk after the household's own entries, even on a cycle, and
+// every step is one lookup in an entry_relations index.
 func financeActiveRefunds(ctx context.Context, tx pgx.Tx, household, entryID string) (financeRefundTotal, error) {
 	var total financeRefundTotal
 	var currencies int64
 	var refunded string
-	err := tx.QueryRow(ctx, `WITH RECURSIVE predecessors(id,depth) AS(
- SELECT $2::uuid,0
+	err := tx.QueryRow(ctx, `WITH RECURSIVE predecessors(id) AS(
+ SELECT $2::uuid
  UNION
- SELECT r.original_entry_id,p.depth+1 FROM predecessors p JOIN expenses.entry_relations r
-  ON r.household_id=$1 AND r.entry_id=p.id AND r.relation='correction_of' WHERE p.depth<64),
-refunds(id,depth) AS(
- SELECT r.entry_id,0 FROM expenses.entry_relations r
+ SELECT r.original_entry_id FROM predecessors p JOIN expenses.entry_relations r
+  ON r.household_id=$1 AND r.entry_id=p.id AND r.relation='correction_of'),
+refunds(id) AS(
+ SELECT r.entry_id FROM expenses.entry_relations r
   WHERE r.household_id=$1 AND r.relation='refund_of' AND r.original_entry_id IN(SELECT id FROM predecessors)
  UNION
- SELECT r.entry_id,f.depth+1 FROM refunds f JOIN expenses.entry_relations r
-  ON r.household_id=$1 AND r.original_entry_id=f.id AND r.relation='correction_of' WHERE f.depth<64)
+ SELECT r.entry_id FROM refunds f JOIN expenses.entry_relations r
+  ON r.household_id=$1 AND r.original_entry_id=f.id AND r.relation='correction_of')
 SELECT count(*),count(DISTINCT coalesce(m.original_currency,'EUR')),coalesce(min(coalesce(m.original_currency,'EUR')),''),
  coalesce(sum(-coalesce(m.original_minor,e.amount_minor)),0)::text
 FROM expenses.entries e LEFT JOIN expenses.entry_finance m ON m.household_id=e.household_id AND m.entry_id=e.id
@@ -319,19 +324,21 @@ func financeCorrectionCoversRefunds(ctx context.Context, tx pgx.Tx, household, e
 // locks. That is the live booking of the expense's correction chain, since
 // refunds stay with an expense's replacements, reached from the first refund
 // of the refund's own correction chain. found is false for a refund that
-// refunds no expense.
+// refunds no expense. Like financeActiveRefunds, both walks follow the
+// complete correction history; a cut-off walk would report no expense and
+// skip the capacity check.
 func financeLockRefundedExpense(ctx context.Context, tx pgx.Tx, id auth.Identity, refund string) (expense string, found bool, err error) {
-	err = tx.QueryRow(ctx, `WITH RECURSIVE refunds(id,depth) AS(
- SELECT $2::uuid,0
+	err = tx.QueryRow(ctx, `WITH RECURSIVE refunds(id) AS(
+ SELECT $2::uuid
  UNION
- SELECT r.original_entry_id,f.depth+1 FROM refunds f JOIN expenses.entry_relations r
-  ON r.household_id=$1 AND r.entry_id=f.id AND r.relation='correction_of' WHERE f.depth<64),
-chain(id,depth) AS(
- SELECT r.original_entry_id,0 FROM expenses.entry_relations r
+ SELECT r.original_entry_id FROM refunds f JOIN expenses.entry_relations r
+  ON r.household_id=$1 AND r.entry_id=f.id AND r.relation='correction_of'),
+chain(id) AS(
+ SELECT r.original_entry_id FROM expenses.entry_relations r
   WHERE r.household_id=$1 AND r.relation='refund_of' AND r.entry_id IN(SELECT id FROM refunds)
  UNION
- SELECT r.entry_id,c.depth+1 FROM chain c JOIN expenses.entry_relations r
-  ON r.household_id=$1 AND r.original_entry_id=c.id AND r.relation='correction_of' WHERE c.depth<64)
+ SELECT r.entry_id FROM chain c JOIN expenses.entry_relations r
+  ON r.household_id=$1 AND r.original_entry_id=c.id AND r.relation='correction_of')
 SELECT e.id::text FROM expenses.entries e
 WHERE e.household_id=$1 AND e.id IN(SELECT id FROM chain) AND e.state='posted'
  AND NOT EXISTS(SELECT 1 FROM expenses.entries reversal WHERE reversal.household_id=e.household_id
