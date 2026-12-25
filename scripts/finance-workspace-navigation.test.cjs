@@ -42,3 +42,24 @@ test('Finance actual private clear retains only scope-required boolean and retry
  const retry=extract('async function prepareInitialAccount(epoch){','function clearAccountSelection(){');
  await assert.rejects(retry(S.epoch),/Kontofilter.*entfernt/);assert.equal(requests,0);assert.equal(S.initialAccount,'');
 });
+test('Finance downloads, new tabs and modified clicks keep the inputs without a discard question',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/finance-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.includes("root.addEventListener('click',event=>{const link=event.target.closest('.workspace-navigation a"));
+ assert.ok(line,'Finance navigation guard exists');
+ let handler,confirmations=0,prevented=0;const assigned=[],errors=[];
+ const S={dirty:true,pending:null},environment={S,navigationDecision,root:{addEventListener:(type,callback)=>{assert.equal(type,'click');handler=callback;},contains:()=>true},showError:error=>errors.push(error.message),location:{assign:url=>assigned.push(url)},HouseholdConfirm:()=>{confirmations++;return Promise.resolve(true);},_householdText_finance_workspace_js:text=>text};
+ vm.runInNewContext(line,environment);
+ const anchor=(href,{download=false,target=''}={})=>({href,target,hasAttribute:name=>name==='download'&&download});
+ const click=(a,modifiers={})=>handler({button:0,ctrlKey:false,metaKey:false,shiftKey:false,altKey:false,...modifiers,target:{closest:()=>a},preventDefault(){prevented++;}});
+ const other='https://household.invalid/m/expenses/workspace/reports';
+ const untouched=name=>assert.deepEqual({confirmations,prevented,dirty:S.dirty,assigned,errors},{confirmations:0,prevented:0,dirty:true,assigned:[],errors:[]},name);
+ for(const [name,a,modifiers] of [['download',anchor('https://household.invalid/api/v1/expenses/export.csv',{download:true})],['new tab target',anchor(other,{target:'_blank'})],['control click',anchor(other),{ctrlKey:true}],['command click',anchor(other),{metaKey:true}],['shift click',anchor(other),{shiftKey:true}],['alt click',anchor(other),{altKey:true}],['middle button',anchor(other),{button:1}]]){
+  click(a,modifiers);untouched(name);
+ }
+ // An unclear operation keeps this tab where it is; another tab opened beside it does not touch it.
+ S.pending={unknown:true};click(anchor(other),{ctrlKey:true});untouched('control click while an outcome is unclear');
+ click(anchor(other));
+ assert.deepEqual({confirmations,prevented,assigned,errors},{confirmations:0,prevented:1,assigned:[],errors:['Ungeklärten Vorgang zuerst prüfen.']},'A plain click while an outcome is unclear stays blocked');
+ S.pending=null;errors.length=0;prevented=0;
+ click(anchor(other));await new Promise(setImmediate);
+ assert.deepEqual({confirmations,prevented,dirty:S.dirty,assigned,errors},{confirmations:1,prevented:1,dirty:false,assigned:[other],errors:[]},'A confirmed plain navigation discards the inputs, then navigates');
+});
