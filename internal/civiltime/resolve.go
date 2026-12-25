@@ -22,7 +22,19 @@ func Resolve(date time.Time, clock string, location *time.Location) (time.Time, 
 	if err != nil || hour.Format("15:04") != clock {
 		return time.Time{}, "", errors.New("ungültige lokale Uhrzeit")
 	}
-	wall := time.Date(date.Year(), date.Month(), date.Day(), hour.Hour(), hour.Minute(), 0, 0, time.UTC)
+	return ResolveWall(time.Date(date.Year(), date.Month(), date.Day(), hour.Hour(), hour.Minute(), 0, 0, time.UTC), location)
+}
+
+// ResolveWall resolves the local wall time that the date and clock fields of
+// wall name, to the second, with the policy of Resolve. The location and the
+// fraction of a second of wall are ignored. A wall time with seconds is
+// resolved as a whole: a transition may fall inside a minute, so resolving
+// the minute and adding the seconds afterwards could apply the wrong policy.
+func ResolveWall(wall time.Time, location *time.Location) (time.Time, string, error) {
+	if location == nil {
+		return time.Time{}, "", errors.New("fehlende Zeitzone")
+	}
+	wall = time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, time.UTC)
 	offsets := make(map[int]struct{}, 4)
 	for delta := -72; delta <= 72; delta += 6 {
 		_, offset := wall.Add(time.Duration(delta) * time.Hour).In(location).Zone()

@@ -82,6 +82,12 @@ func TestChoreLegacySuccessorResolvesFoldsLikeTheWorkspace(t *testing.T) {
 		{"successor after 2200", "2200-12-31T09:00:00+01:00", "Europe/Berlin", 1, "2201-01-01T08:00:00Z"},
 		{"autumn fold after 2200 takes the earlier instant", "2201-10-24T02:30:00+02:00", "Europe/Berlin", 1, "2201-10-25T00:30:00Z"},
 		{"spring gap after 2200 moves forward", "2201-03-28T02:30:00+01:00", "Europe/Berlin", 1, "2201-03-29T01:30:00Z"},
+		// Monrovia moved from -0:44:30 to GMT on 1972-01-07, so that day's
+		// gap ends inside a minute: 00:44:40 is a valid wall time, although
+		// 00:44 is not.
+		{"seconds after a gap that ends inside a minute", "1972-01-06T01:29:10Z", "Africa/Monrovia", 1, "1972-01-07T00:44:40Z"},
+		{"seconds inside a gap that ends inside a minute", "1972-01-06T01:28:50Z", "Africa/Monrovia", 1, "1972-01-07T01:28:50Z"},
+		{"seconds in an autumn fold take the earlier instant", "2026-10-24T02:30:15+02:00", "Europe/Berlin", 1, "2026-10-25T00:30:15Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			due, err := time.Parse(time.RFC3339, tc.due)

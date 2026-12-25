@@ -388,20 +388,22 @@ func (s *Store) choreLegacySuccessor(ctx context.Context, tx pgx.Tx, id auth.Ide
 }
 
 // choreLegacySuccessorDue moves a legacy repeating chore by whole local days
-// and resolves the new wall time like the chores workspace: the earlier
-// instant in a fold and forward across a gap. PostgreSQL's AT TIME ZONE would
-// pick the later instant in a fold. The successor day is computed, not
-// entered, so the workspace's 1900–2200 input range does not apply to it.
+// and resolves the new wall time, seconds included, like the chores
+// workspace: the earlier instant in a fold and forward across a gap.
+// PostgreSQL's AT TIME ZONE would pick the later instant in a fold. The
+// successor day is computed, not entered, so the workspace's 1900–2200 input
+// range does not apply to it.
 func choreLegacySuccessorDue(due time.Time, zone string, days int) (time.Time, error) {
 	location, err := time.LoadLocation(zone)
 	if err != nil || days < 1 {
 		return time.Time{}, Invalid{"Zeitzone prüfen"}
 	}
 	local := due.In(location)
-	day := time.Date(local.Year(), local.Month(), local.Day()+days, 0, 0, 0, 0, time.UTC)
-	next, _, err := civiltime.Resolve(day, local.Format("15:04"), location)
+	wall := time.Date(local.Year(), local.Month(), local.Day()+days, local.Hour(), local.Minute(), local.Second(), 0, time.UTC)
+	next, _, err := civiltime.ResolveWall(wall, location)
 	if err != nil {
 		return time.Time{}, Invalid{err.Error()}
 	}
-	return next.Add(time.Duration(local.Second())*time.Second + time.Duration(local.Nanosecond())), nil
+	// Transitions fall on whole seconds, so the fraction cannot cross one.
+	return next.Add(time.Duration(local.Nanosecond())), nil
 }
