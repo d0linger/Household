@@ -1397,6 +1397,83 @@ func TestPaperlessKeepsWhatItCompletedWhenAnImportLookupFails(t *testing.T) {
 	}
 }
 
+// A failed import lookup in a later pass dropped what an earlier pass of the
+// poll had downloaded: the poll failed as a whole, and the next poll
+// downloaded the same originals again. The poll now returns them for the
+// worker's import checks, and its cursor moves the sweep only past a page
+// whose documents were all looked up and handled: every document that the
+// poll did not download comes with the next poll, and none is downloaded
+// twice.
+func TestPaperlessLeavesNothingBehindWhenALaterImportLookupFails(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		// pending lists the documents that the source has not imported; the
+		// lookup numbered failing fails in the first poll.
+		pending []int64
+		failing int
+		start   Cursor
+		// keys and page are what the first poll returns, then is the second
+		// poll's keys.
+		keys []string
+		page int
+		then []string
+	}{
+		"the sweep's, after the newest documents downloaded": {[]int64{3, 5, 36, 38}, 2, Cursor{Page: 1},
+			[]string{"36", "38"}, 1, []string{"3", "5"}},
+		"the newest documents', after the sweep finished its page": {[]int64{3, 5, 36, 38}, 2, Cursor{Page: 1, PaperlessSweepFirst: true},
+			[]string{"3", "5"}, 2, []string{"36", "38"}},
+		"the newest documents', after the sweep's share cut its page short": {[]int64{1, 2, 3, 4, 5, 6, 7, 36, 38}, 2, Cursor{Page: 1, PaperlessSweepFirst: true},
+			[]string{"1", "2", "3", "4", "5"}, 1, []string{"36", "38", "6", "7"}},
+		"the newest documents' second, after the sweep finished its page": {[]int64{3, 5, 31, 32, 33, 34, 35, 36, 37}, 3, Cursor{Page: 1},
+			[]string{"31", "32", "33", "34", "35", "3", "5"}, 2, []string{"36", "37"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 40, 64))
+			instance := testPaperlessInstance(t, cfg)
+			imported := map[string]bool{}
+			for id := int64(1); id <= 40; id++ {
+				imported[strconv.FormatInt(id, 10)] = !slices.Contains(test.pending, id)
+			}
+			start := test.start
+			start.PaperlessSource = instance
+			lookups := 0
+			rows, cursor, err := Paperless(t.Context(), cfg, start, func(keys []string) (map[string]bool, error) {
+				lookups++
+				if lookups == test.failing {
+					return nil, errors.New("import receipts unavailable")
+				}
+				known := map[string]bool{}
+				for _, key := range keys {
+					id, _ := paperlessKeyID(key, instance)
+					known[key] = imported[id]
+				}
+				return known, nil
+			})
+			keys := paperlessKeys(t, cfg, rows)
+			if !isPartial(err) || !slices.Equal(keys, test.keys) || cursor.Page != test.page || cursor.PaperlessSweepFirst == start.PaperlessSweepFirst {
+				t.Errorf("failing poll: keys=%q page=%d sweep first=%v err=%v", keys, cursor.Page, cursor.PaperlessSweepFirst, err)
+			}
+			// The worker stores what the poll returned, and its cursor.
+			for _, key := range keys {
+				imported[key] = true
+			}
+			if then, _ := inventory.poll(t, cfg, cursor, imported); !slices.Equal(then, test.then) {
+				t.Errorf("next poll: keys=%q", then)
+			}
+			for id := int64(1); id <= 40; id++ {
+				want := 0
+				if slices.Contains(test.pending, id) {
+					want = 1
+				}
+				if got := inventory.downloaded(id); got != want {
+					t.Errorf("document %d downloaded %d times, want %d", id, got, want)
+				}
+			}
+		})
+	}
+}
+
 // A listed document whose original answered 404 was rejected for good,
 // although Paperless may serve it later, for example once it has stored it.
 // It is skipped until the sweep has been through all tagged documents, then

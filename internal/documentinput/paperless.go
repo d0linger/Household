@@ -129,6 +129,8 @@ type paperlessDocument struct {
 // past originals that keep failing), or else with the cursor it started
 // from, bound to its instance, in which a poll that asked Paperless for
 // anything has handed the turn on and which remembers the failed originals.
+// The sweep leaves a page only once each document it lists was looked up and
+// handled, so a page whose lookup failed stays the sweep's page.
 //
 // A candidate's key names the document, the instance it was read from and
 // the document's revision, "<id>/<instance digest>/<revision>": ids of
