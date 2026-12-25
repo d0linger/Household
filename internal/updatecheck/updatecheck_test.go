@@ -103,3 +103,27 @@ func TestCheckRetriesSoonerAfterFailure(t *testing.T) {
 		t.Fatalf("lookups after a success = %d, want none before %v", calls.Load()-2, Interval)
 	}
 }
+
+// WatchUpdates checks on an hourly ticker, and a tick can reach Check a
+// little less than an hour after the previous lookup. A failed lookup is
+// still retried at that tick, not only at the one after it.
+func TestCheckRetriesAFailureAtTheNextHourlyTick(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	old := Endpoint
+	Endpoint = server.URL
+	t.Cleanup(func() { Endpoint = old })
+	checker := New(func() string { return strings.Repeat("a", 40) })
+	checker.Client = server.Client()
+	now := time.Now()
+	if result := checker.Check(context.Background(), now); !result.Failed {
+		t.Fatalf("result = %+v, want a failure", result)
+	}
+	if checker.Check(context.Background(), now.Add(time.Hour-time.Millisecond)); calls.Load() != 2 {
+		t.Fatalf("lookups by the next hourly tick = %d, want the retry", calls.Load())
+	}
+}

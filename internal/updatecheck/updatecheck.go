@@ -22,9 +22,13 @@ var Endpoint = "https://api.github.com/repos/d0linger/Household/commits/main"
 
 // Interval spaces the lookups; FailureInterval spaces the retries after a
 // failed one, so a short outage does not hide the result for a whole day.
+// The hourly refresh loop reaches Check a little more or less than an hour
+// after the previous lookup, as timer delivery varies, so a full hour would
+// sometimes skip a tick; 59 minutes retries at the next one, as the status
+// page says.
 const (
 	Interval        = 24 * time.Hour
-	FailureInterval = time.Hour
+	FailureInterval = 59 * time.Minute
 )
 
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)

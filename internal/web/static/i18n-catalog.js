@@ -4474,7 +4474,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Gib den Code aus deiner Authenticator-App oder einen Wiederherstellungscode ein.": "Enter the code from your authenticator app or a recovery code.",
   "Gib eine gültige Uhrzeit ein.": "Enter a valid time.",
   "Gib einen gültigen Benutzernamen oder eine E-Mail-Adresse und einen Anzeigenamen mit 1 bis 100 Zeichen ein.": "Enter a valid username or email address and a display name of 1 to 100 characters.",
-  "GitHub war nicht erreichbar; die Prüfung wird morgen wiederholt.": "GitHub could not be reached; the check is repeated tomorrow.",
+  "GitHub war nicht erreichbar; die Prüfung wird stündlich wiederholt.": "GitHub could not be reached; the check is repeated every hour.",
   "Gleich": "Equal",
   "Gleich aufteilen": "Split equally",
   "Gleich benannte Zutaten werden erst nach deiner Produktzuordnung zusammengefasst. Unbekannte Mengen bleiben offen.": "Ingredients with the same name are combined only after you assign products. Unknown quantities remain unresolved.",
