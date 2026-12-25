@@ -933,11 +933,14 @@ func TestPaperlessRemembersFailedOriginalsInTheOrderOfTheirFailure(t *testing.T)
 	}
 }
 
-// A sweep through a single page that starts over has not moved when nothing
-// was passed on its page: a poll that only asked again for an original that
-// keeps failing there completed no work and fails as a whole, so the worker
-// waits longer before each next poll instead of asking every minute.
-func TestPaperlessSweepOfOnePageIsNoWorkBesideAFailure(t *testing.T) {
+// A sweep through a single page that starts over only past an original that
+// keeps failing, which held the page before it was remembered, is where it
+// was: a poll that only asked again for that original completed no work and
+// fails as a whole, as it did while the original held the page, so the
+// worker waits longer before each next poll instead of asking every minute.
+// A single-page sweep that finished its page otherwise still counts beside a
+// failure.
+func TestPaperlessSweepOfOnePagePastAFailingOriginalIsNoWork(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
 	inventory.setFailing("download 2", true)
@@ -946,7 +949,12 @@ func TestPaperlessSweepOfOnePageIsNoWorkBesideAFailure(t *testing.T) {
 	want := start
 	want.PaperlessSweepFirst = false
 	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) || !slices.Equal(inventory.seen(), []string{"list id 1", "download 2", "list -id 1"}) {
-		t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+		t.Fatalf("past a failing original: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+	inventory.setFailing("list -id 1", true)
+	keys, cursor, err = inventory.pollFailing(t, inventory.timed(t, 48*time.Second, nil), cfg, Cursor{Page: 1, PaperlessSource: start.PaperlessSource}, map[string]bool{"1": true, "2": true, "3": true})
+	if !isPartial(err) || len(keys) != 0 || cursor.Page != 1 || !slices.Equal(inventory.seen(), []string{"list -id 1", "list id 1"}) {
+		t.Fatalf("beside a failing list: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 }
 

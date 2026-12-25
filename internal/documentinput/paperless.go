@@ -125,9 +125,10 @@ type paperlessDocument struct {
 // A failure to look up the source's imports ends the poll's requests. The
 // poll returns its first failure, as a PartialError with the candidates and
 // cursor of the work it completed (a candidate, or a sweep page finished or
-// restarted that moved the sweep), or else with the cursor it started from,
-// bound to its instance, in which a poll that asked Paperless for anything
-// has handed the turn on and which remembers the failed originals.
+// restarted, but not a sweep through a single page that starts over only
+// past originals that keep failing), or else with the cursor it started
+// from, bound to its instance, in which a poll that asked Paperless for
+// anything has handed the turn on and which remembers the failed originals.
 //
 // A candidate's key names the document, the instance it was read from and
 // the document's revision, "<id>/<instance digest>/<revision>": ids of
@@ -486,10 +487,15 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			next.restartPaperlessSweep()
 		}
 		// A sweep through a single page that starts over without passed
-		// documents is where it was, which is no work completed: a poll that
-		// only asked again for originals that keep failing there fails as a
-		// whole.
-		moved = moved || next.Page != page || len(hold.passed) > 0
+		// documents is where it was. When it finished the page only by
+		// leaving originals that keep failing, which held the page before
+		// they were remembered, the poll completed no work there: one that
+		// only asked again for such originals fails as a whole.
+		stayed := next.Page == page && len(hold.passed) == 0
+		waived := slices.ContainsFunc(items, func(item paperlessDocument) bool {
+			return failedBefore[item.ID] != 0 && slices.Contains(next.PaperlessFailed, item.ID)
+		})
+		moved = moved || !stayed || !waived
 	}
 	return finish()
 }
