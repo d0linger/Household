@@ -208,11 +208,12 @@ func (p *paperlessInventory) revision(id int64) string {
 	return "/" + strconv.FormatInt(p.modified[id].UnixMicro(), 10)
 }
 
-// setUnrevised lists the document id without the time of its last change.
-func (p *paperlessInventory) setUnrevised(id int64) {
+// setUnrevised lists the document id without the time of its last change,
+// or with it again.
+func (p *paperlessInventory) setUnrevised(id int64, unrevised bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.unrevised[id] = true
+	p.unrevised[id] = unrevised
 }
 
 func (p *paperlessInventory) setGone(id int64, gone bool) {
@@ -1815,7 +1816,7 @@ func TestPaperlessReportsADocumentListedWithoutARevision(t *testing.T) {
 func TestPaperlessDocumentWithoutARevisionFailsNoPoll(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
-	inventory.setUnrevised(12)
+	inventory.setUnrevised(12, true)
 	imported := map[string]bool{}
 	for id := 1; id <= 12; id++ {
 		imported[strconv.Itoa(id)] = true
@@ -1829,6 +1830,79 @@ func TestPaperlessDocumentWithoutARevisionFailsNoPoll(t *testing.T) {
 	keys, cursor, err := inventory.pollFailing(t, clock, cfg, Cursor{Page: 2}, imported)
 	if !isPartial(err) || !errors.Is(err, errPaperlessNoRevision) || len(keys) != 0 || cursor.Page != 2 || !cursor.PaperlessSweepFirst || !slices.Equal(inventory.seen(), []string{"list -id 1"}) {
 		t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+}
+
+// A poll reported a document listed without a revision only when it listed
+// the document, so with the document on the first of two pages the source
+// showed input_failed on the poll that read that page and ready on the next,
+// and each return to input_failed notified the approving admin anew (PR #51,
+// CodeRabbit review round 13). The report now holds from page to page until
+// a sweep through all tagged documents has ended without listing such a
+// document.
+func TestPaperlessKeepsReportingADocumentWithoutARevisionAcrossTheSweep(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+	inventory.setUnrevised(1, true)
+	imported := map[string]bool{}
+	for id := 1; id <= 12; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	cursor := Cursor{Page: 1}
+	for poll, want := range []struct {
+		page     int
+		reported bool
+	}{
+		{2, true},  // page 1 lists the document without a revision
+		{1, true},  // page 2 ends the sweep that listed it
+		{2, true},  // the next sweep lists it again
+		{1, true},  // and ends
+		{2, true},  // page 1 lists it with a revision now
+		{1, false}, // a sweep ended without listing a document without one
+	} {
+		if poll == 4 {
+			inventory.setUnrevised(1, false)
+		}
+		var err error
+		_, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+		reported := isPartial(err) && errors.Is(err, errPaperlessNoRevision)
+		if reported != want.reported || !reported && err != nil || cursor.Page != want.page {
+			t.Fatalf("poll %d: cursor=%+v err=%v, want page %d and reported=%v", poll+1, cursor, err, want.page, want.reported)
+		}
+	}
+}
+
+// What a poll listed without a revision counts also when the poll fails as a
+// whole, which ends no sweep, and when the worker takes back a sweep's move
+// into the next sweep, the sweep it ended has not ended.
+func TestPaperlessUnrevisedCountFollowsTheSweep(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+	instance := testPaperlessInstance(t, cfg)
+	imported := map[string]bool{}
+	for id := 1; id <= 12; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	// The newest documents list document 12 without a revision; the sweep's
+	// page fails, so the poll completes no work and fails as a whole.
+	inventory.setUnrevised(12, true)
+	inventory.setFailing("list id 2", true)
+	_, cursor, err := inventory.pollFailing(t, t.Context(), cfg, Cursor{Page: 2}, imported)
+	if err == nil || isPartial(err) || cursor.Page != 2 || cursor.PaperlessUnrevised != paperlessUnrevisedSweeps {
+		t.Fatalf("failed poll: cursor=%+v err=%v", cursor, err)
+	}
+	// The next poll ends the sweep on page 2 and counts one end off.
+	inventory.setUnrevised(12, false)
+	inventory.setFailing("list id 2", false)
+	_, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+	if !isPartial(err) || !errors.Is(err, errPaperlessNoRevision) || cursor.Page != 1 || cursor.PaperlessUnrevised != 1 {
+		t.Fatalf("poll that ends the sweep: cursor=%+v err=%v", cursor, err)
+	}
+	// The worker could not store an original of page 2: the sweep stays on
+	// the page, and its end is taken back with it.
+	cursor.RetryPaperless("11/" + instance + inventory.revision(11))
+	if cursor.Page != 2 || cursor.PaperlessUnrevised != paperlessUnrevisedSweeps {
+		t.Fatalf("after the move was taken back: cursor=%+v", cursor)
 	}
 }
 
@@ -1858,11 +1932,11 @@ func TestPaperlessInstanceNormalizesTheAddress(t *testing.T) {
 
 // The source's cursor column allows 4000 bytes of JSON text. A Paperless
 // cursor with all three document lists full, of rejected keys and of the
-// largest ids, stays below that.
+// largest ids, and with every other field set, stays below that.
 func TestPaperlessCursorFitsItsColumn(t *testing.T) {
 	t.Parallel()
 	instance := paperlessInstance(&url.URL{Scheme: "https", Host: "paperless.example"})
-	cursor := Cursor{Page: 10000, PaperlessSource: instance, PaperlessSweepFirst: true}
+	cursor := Cursor{Page: 10000, PaperlessSource: instance, PaperlessSweepFirst: true, PaperlessUnrevised: paperlessUnrevisedSweeps}
 	for i := range paperlessMemory + 5 {
 		key := strconv.FormatInt(math.MaxInt64-int64(i), 10) + "/" + instance
 		cursor.RejectPaperless(key)

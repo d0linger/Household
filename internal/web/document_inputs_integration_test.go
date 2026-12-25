@@ -500,6 +500,50 @@ func TestDocumentInputsWorkerReportsAPaperlessDocumentListedWithoutARevision(t *
 	}
 }
 
+// A Paperless poll reported a document listed without a revision only when
+// it listed the document, so with the document on the first of two pages the
+// source showed input_failed on the poll that read that page and ready on the
+// next, and each return to input_failed began a new notification event for
+// the approving admin (PR #51, CodeRabbit review round 13). The report now
+// holds from page to page until a sweep has ended without listing such a
+// document: the source stays input_failed, and the notification event stays
+// the first one.
+func TestDocumentInputsWorkerKeepsReportingAPaperlessDocumentWithoutARevision(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	for id := int64(1); id <= 12; id++ {
+		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id))
+	}
+	paperless.setUnrevised(1, true)
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	approve(0)
+	// The sweep reads page 1, ends on page 2 and reads page 1 again.
+	for poll, page := range []int{2, 1, 2} {
+		if poll > 0 {
+			// The next poll is due at once; nothing else of the source changes,
+			// so its notification event changes only with its status.
+			if _, err := f.owner.Exec(f.ctx, `UPDATE documents.integration_sources SET next_poll_at=clock_timestamp() WHERE adapter='paperless'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", poll+1, err)
+		}
+		source := f.intakeSource(t, "paperless")
+		var epoch int64
+		var active bool
+		if err := f.owner.QueryRow(f.ctx, `SELECT e.epoch,e.active FROM documents.notification_import_events e JOIN documents.integration_sources s ON s.household_id=e.household_id AND s.id=e.id WHERE s.adapter='paperless'`).Scan(&epoch, &active); err != nil {
+			t.Fatal("poll", poll+1, err)
+		}
+		if source.Status != "input_failed" || source.Cursor.Page != page || epoch != 1 || !active {
+			t.Fatalf("after poll %d: source=%+v notification epoch=%d active=%v", poll+1, source, epoch, active)
+		}
+	}
+	if documents := len(f.intakeTitles(t)); documents != 12 {
+		t.Fatalf("%d documents imported, want 12", documents)
+	}
+}
+
 // intakeLog collects the lines a worker logs.
 type intakeLog struct {
 	mu   sync.Mutex
@@ -529,7 +573,8 @@ func (l *intakeLog) lines(msg string) []string {
 // their name, original and the time of their last change, the scoped list in
 // id order with page_size and page as Paperless serves them, and original
 // downloads, which it counts. A gone document is listed, but its original
-// answers 404; a broken one's original answers with a server error. A test
+// answers 404; a broken one's original answers with a server error; an
+// unrevised one is listed without the time of its last change. A test
 // can have each download run a function before its original is sent. A slow
 // instance sends the headers of each list and original at once and the body
 // after the delay; a broken original then breaks off instead.
@@ -540,6 +585,7 @@ type intakePaperless struct {
 	modified    map[int64]time.Time
 	gone        map[int64]bool
 	broken      map[int64]bool
+	unrevised   map[int64]bool
 	downloads   map[int64]int
 	downloading func(id int64)
 	slow        time.Duration
@@ -548,7 +594,7 @@ type intakePaperless struct {
 
 func startIntakePaperless(t *testing.T) *intakePaperless {
 	t.Helper()
-	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, modified: map[int64]time.Time{}, gone: map[int64]bool{}, broken: map[int64]bool{}, downloads: map[int64]int{}}
+	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, modified: map[int64]time.Time{}, gone: map[int64]bool{}, broken: map[int64]bool{}, unrevised: map[int64]bool{}, downloads: map[int64]int{}}
 	p.server = httptest.NewTLSServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.server.Close)
 	return p
@@ -604,6 +650,12 @@ func (p *intakePaperless) setBroken(id int64, broken bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.broken[id] = broken
+}
+
+func (p *intakePaperless) setUnrevised(id int64, unrevised bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.unrevised[id] = unrevised
 }
 
 // onDownload has each later download run hook before its original is sent.
@@ -692,7 +744,11 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 	end := min(start+10, len(ids))
 	results := []map[string]any{}
 	for _, id := range ids[start:end] {
-		results = append(results, map[string]any{"id": id, "title": "Document", "original_file_name": p.names[id], "modified": p.modified[id].Format(time.RFC3339Nano)})
+		document := map[string]any{"id": id, "title": "Document", "original_file_name": p.names[id], "modified": p.modified[id].Format(time.RFC3339Nano)}
+		if p.unrevised[id] {
+			delete(document, "modified")
+		}
+		results = append(results, document)
 	}
 	var next any
 	if end < len(ids) {

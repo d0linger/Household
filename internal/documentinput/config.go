@@ -119,6 +119,14 @@ type Cursor struct {
 	// whole, so neither pass can hold back the other for longer than one
 	// poll.
 	PaperlessSweepFirst bool `json:"paperless_sweep_first,omitempty"`
+	// PaperlessUnrevised counts the ends of sweeps through all tagged
+	// documents until which each Paperless poll reports documents listed
+	// without a revision (errPaperlessNoRevision): a poll that lists one sets
+	// it to 2, and each end of a sweep takes 1 off. So the report holds from
+	// the poll that lists such a document, whatever page the sweep reads
+	// after it, until a sweep has ended without listing one, and the source
+	// does not pass through ready in between.
+	PaperlessUnrevised int `json:"paperless_unrevised,omitempty"`
 	// sweepHold is what the poll that returned the cursor replaced when it
 	// moved the Paperless sweep past its page, so that RetryPaperless can
 	// take the move back. It is not stored with the cursor.

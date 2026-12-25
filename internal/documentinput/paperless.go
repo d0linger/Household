@@ -38,12 +38,14 @@ var errPaperlessNoTime = errors.New("paperless poll ran out of time before the d
 
 // errPaperlessNoRevision reports that Paperless listed a document without a
 // time of its last change in RFC 3339 form. Its key names no revision, so a
-// later change of its original would pass unnoticed: the poll reports that,
-// so that the source does not show itself ready, but it fails no poll. A poll
-// whose only failure it is returns its work as a partial poll, also when it
-// made none, so intake goes on as after a poll that succeeded, and such a
-// document is still imported once. A poll that fails for another reason
-// reports that failure.
+// later change of its original would pass unnoticed: every poll reports that,
+// from the poll that lists such a document until a sweep through all tagged
+// documents has listed none (PaperlessUnrevised), so that the source does not
+// show itself ready in between, but it fails no poll. A poll whose only
+// failure it is returns its work as a partial poll, also when it made none,
+// so intake goes on as after a poll that succeeded, and such a document is
+// still imported once. A poll that fails for another reason reports that
+// failure.
 var errPaperlessNoRevision = errors.New("paperless listed a document without a readable modification time, so a later change of its original is not imported")
 
 // paperlessFileLimit bounds one original download.
@@ -85,6 +87,12 @@ const paperlessMemory = 50
 // paperlessPageLimit is the last page the sweep reads. A sweep that gets
 // there starts over, as one does that has been through all tagged documents.
 const paperlessPageLimit = 10000
+
+// paperlessUnrevisedSweeps is what a poll that lists a document without a
+// revision sets PaperlessUnrevised to: the end of the sweep in which it was
+// listed and the end of the next one, which lists it again while it lacks a
+// revision and is tagged.
+const paperlessUnrevisedSweeps = 2
 
 // Imported reports which of keys the source has imported. A nil Imported
 // reports none.
@@ -271,7 +279,8 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		failedBefore[id] = i + 1
 	}
 	var failure error
-	// unrevised reports whether a list named a document without a revision.
+	// unrevised reports whether a list of this poll named a document without
+	// a revision.
 	unrevised := false
 	// moved reports whether the sweep finished or restarted a page.
 	moved := false
@@ -292,8 +301,10 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			keys[i] = paperlessKey(item, instance)
 			if _, ok := paperlessRevision(item); !ok {
 				// Also when it was imported: its later changes are not
-				// noticed.
+				// noticed. The source reports it until a sweep through all
+				// tagged documents has listed none.
 				unrevised = true
+				next.PaperlessUnrevised = paperlessUnrevisedSweeps
 			}
 		}
 		known := map[string]bool{}
@@ -385,7 +396,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	// finish returns the poll's result with its first failure, if any.
 	finish := func() ([]Candidate, Cursor, error) {
 		switch {
-		case failure == nil && unrevised:
+		case failure == nil && next.PaperlessUnrevised > 0:
 			// The poll's work stands, also when it made none.
 			return out, next, &PartialError{Err: errPaperlessNoRevision}
 		case failure == nil:
@@ -394,6 +405,11 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			return out, next, &PartialError{Err: failure}
 		default:
 			kept.PaperlessFailed = next.PaperlessFailed
+			if unrevised {
+				// The poll moves no sweep, so its cursor keeps no end of one,
+				// but it keeps what the poll listed.
+				kept.PaperlessUnrevised = paperlessUnrevisedSweeps
+			}
 			return nil, kept, failure
 		}
 	}
@@ -523,7 +539,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	if read && pageComplete {
 		// The worker may yet not store an original that the page lists; it
 		// then takes this move back (RetryPaperless).
-		hold := &paperlessHold{page: page, passed: slices.Clone(next.PaperlessPassed)}
+		hold := &paperlessHold{page: page, passed: slices.Clone(next.PaperlessPassed), unrevised: next.PaperlessUnrevised}
 		for _, item := range items {
 			hold.listed = append(hold.listed, item.ID)
 		}
@@ -535,6 +551,9 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			// goes. The next one starts over and tries the passed documents
 			// again.
 			next.restartPaperlessSweep()
+			// A document listed without a revision in the sweep that ended
+			// is reported until the next sweep ends without listing one.
+			next.PaperlessUnrevised = max(next.PaperlessUnrevised-1, 0)
 		}
 		// A sweep through a single page that starts over without passed
 		// documents is where it was. When it finished the page only by
@@ -619,9 +638,11 @@ func (c *Cursor) bindPaperless(instance string) {
 	case "":
 		c.PaperlessSource = instance
 		c.PaperlessRejected, c.PaperlessPassed, c.PaperlessFailed = nil, nil, nil
+		c.PaperlessUnrevised = 0
 	default:
 		c.PaperlessSource = instance
 		c.PaperlessRejected, c.PaperlessFailed = nil, nil
+		c.PaperlessUnrevised = 0
 		c.restartPaperlessSweep()
 	}
 }
@@ -654,12 +675,13 @@ func (c *Cursor) PassPaperless(key string) {
 }
 
 // paperlessHold is what a poll replaced when it moved the sweep past the
-// page it read: that page, the documents it lists and the passed documents
-// before the move.
+// page it read: that page, the documents it lists, the passed documents
+// before the move and PaperlessUnrevised before an end of the sweep.
 type paperlessHold struct {
-	page   int
-	listed []int64
-	passed []int64
+	page      int
+	listed    []int64
+	passed    []int64
+	unrevised int
 }
 
 // RetryPaperless is for a Paperless original, named by key, that the worker
@@ -669,13 +691,14 @@ type paperlessHold struct {
 // them. When the poll that returned the cursor moved the sweep past a page
 // that lists it, RetryPaperless takes the move back: the sweep stays on that
 // page, with the documents it passed before the move, and downloads the
-// original again too.
+// original again too; a sweep that the move ended has not ended.
 func (c *Cursor) RetryPaperless(key string) {
 	id, err := strconv.ParseInt(PaperlessDocumentKey(key), 10, 64)
 	if err != nil || c.sweepHold == nil || !slices.Contains(c.sweepHold.listed, id) {
 		return
 	}
 	c.Page, c.PaperlessPassed = c.sweepHold.page, c.sweepHold.passed
+	c.PaperlessUnrevised = c.sweepHold.unrevised
 	c.sweepHold = nil
 }
 
