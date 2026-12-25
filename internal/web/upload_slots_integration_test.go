@@ -330,6 +330,131 @@ func recipeImportPreview(t *testing.T, f *integrationFixture, native bool, wrap 
 	return request
 }
 
+// memberForm returns a multipart request to path as the session of token,
+// with fields in the body. Its CSRF token comes in a header when header is
+// set, and otherwise inside the body, as a native form sends it.
+func memberForm(t *testing.T, f *integrationFixture, token, path string, header bool, fields [][2]string, wrap func(io.Reader) io.Reader) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if !header {
+		fields = append([][2]string{{"csrf", f.app.Auth.CSRF(token, "session")}}, fields...)
+	}
+	for _, field := range fields {
+		if err := form.WriteField(field[0], field[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodPost, path, wrap(&body))
+	request.Host = server.Host
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: token})
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	if header {
+		request.Header.Set("X-CSRF-Token", f.app.Auth.CSRF(token, "session"))
+	}
+	return request
+}
+
+// require parsed the forms of all members under the same four form slots, and
+// a native upload waits for one of them before its write check, so four
+// stalled forms of a reader, native ones or ones whose token comes in a
+// header, made the native uploads of every member who may write wait (PR
+// #51, CodeRabbit review round 12, first raised on 91342d3). Members who
+// cannot write now parse their forms under slots of their own, which still
+// bound them: a fifth form of the reader waits before its body is read.
+func TestReaderFormsDoNotHoldTheFormSlotsOfWriters(t *testing.T) {
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	reader := readerSession(t, f, "form-slot-reader")
+	for _, tc := range []struct {
+		name   string
+		header bool
+		path   string
+	}{
+		{"native forms", false, "/api/v1/documents/" + value.UUID() + "/original"},
+		{"forms with the token in a header", true, "/settings/modules/slot-check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Reader form slots, " + tc.name})
+			release := make(chan struct{})
+			var once sync.Once
+			releaseStalled := func() { once.Do(func() { close(release) }) }
+			// pending counts every request of the subtest still being served.
+			var pending sync.WaitGroup
+			defer func() {
+				releaseStalled()
+				pending.Wait()
+			}()
+			for i := 0; i < cap(formParses); i++ {
+				body := &stalledBody{read: make(chan struct{}), release: release}
+				request := memberForm(t, f, reader, tc.path, tc.header, nil, func(io.Reader) io.Reader { return body })
+				pending.Add(1)
+				go func() {
+					defer pending.Done()
+					f.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), request)
+				}()
+				select {
+				case <-body.read:
+				case <-time.After(30 * time.Second):
+					t.Fatal("a form of the reader was not parsed")
+				}
+			}
+			// The native upload of a member who may write still finishes.
+			upload := nativeUpload(t, f, generation, store.String(document["id"]), "writer.pdf", []byte("%PDF-1.4\nwriter upload\n"), func(body io.Reader) io.Reader { return body })
+			response := httptest.NewRecorder()
+			done := make(chan struct{})
+			pending.Add(1)
+			go func() {
+				defer pending.Done()
+				defer close(done)
+				f.server.Config.Handler.ServeHTTP(response, upload)
+			}()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the native upload of a member who may write waited for the form slots of the reader's stalled forms")
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatal("native upload beside the reader's stalled forms:", response.Code, response.Body.String())
+			}
+			// A fifth form of the reader waits for a slot before its body is
+			// read.
+			read := make(chan struct{})
+			fifth := memberForm(t, f, reader, tc.path, tc.header, nil, func(body io.Reader) io.Reader { return &firstRead{Reader: body, read: read} })
+			answered := make(chan struct{})
+			pending.Add(1)
+			go func() {
+				defer pending.Done()
+				defer close(answered)
+				f.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), fifth)
+			}()
+			select {
+			case <-read:
+				t.Fatal("the body of a fifth form of the reader was read while four of its forms held their slots")
+			case <-time.After(2 * time.Second):
+			}
+			releaseStalled()
+			select {
+			case <-answered:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the fifth form of the reader was not answered after its slots were free")
+			}
+			pending.Wait()
+			if len(formParses) != 0 || len(readerParses) != 0 || len(uploadParses) != 0 {
+				t.Fatalf("slots still taken: %d form, %d reader, %d upload", len(formParses), len(readerParses), len(uploadParses))
+			}
+		})
+	}
+}
+
 // The recipe import page sends its CSRF token in a header, so require left the
 // body alone and the handler parsed it under no slot: concurrent imports of a
 // member who may write held any number of parsed bodies at once (PR #51,

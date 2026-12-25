@@ -751,6 +751,14 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 			}
 		}()
 		if r.Method != "GET" && r.Method != "HEAD" {
+			// Members who cannot write parse their forms under slots of their
+			// own: their stalled bodies must not hold the form slots of members
+			// who may write, whose native uploads wait for one before their
+			// write check.
+			forms := formParses
+			if !id.CanWrite() {
+				forms = readerParses
+			}
 			// The CSV import serves only members who may write. Any other
 			// member is refused before the body is read, and every import
 			// body, whether its token comes inside it or in a header, is read
@@ -775,10 +783,10 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 				// holds an import slot; an upload handler takes an upload slot
 				// of its own after its write check.
 				if multipartForm(r) && slot == nil {
-					if !waitParseSlot(r.Context(), formParses) {
+					if !waitParseSlot(r.Context(), forms) {
 						return
 					}
-					slot = formParses
+					slot = forms
 				}
 				if err = r.ParseMultipartForm(2 << 20); err != nil && r.MultipartForm == nil {
 					if err = r.ParseForm(); err != nil {
@@ -798,10 +806,10 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 			// slot here, unless its handler takes a parse slot of its own
 			// after its write check.
 			if slot == nil && r.MultipartForm == nil && multipartForm(r) && !ownParseSlot(r) {
-				if !waitParseSlot(r.Context(), formParses) {
+				if !waitParseSlot(r.Context(), forms) {
 					return
 				}
-				slot = formParses
+				slot = forms
 			}
 		}
 		next(w, r)

@@ -76,11 +76,14 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 // A parsed multipart body stays in memory, up to the 12 MiB request limit, or
 // in temporary files until its handler returns, so bodies are parsed under
 // slots. require parses a native form, whose CSRF token is inside the body,
-// under one of formParses before it knows whether the user may write. A
+// under a form slot before the handler checks whether the user may write. A
 // handler parses a multipart body whose token came in a header on its first
-// form access, so require holds one of formParses for such a body until the
-// handler returns, unless the handler takes a parse slot of its own after its
-// write check (ownParseSlot). The CSV import serves only members who may
+// form access, so require holds a form slot for such a body until the handler
+// returns, unless the handler takes a parse slot of its own after its write
+// check (ownParseSlot). The form slots of members who may write are
+// formParses, those of every other member readerParses, so stalled forms of
+// members who cannot write never hold the form slots that a native upload
+// needs before its write check. The CSV import serves only members who may
 // write: require refuses the import of any other member unread and reads every
 // other import body, whether its token comes inside it or in a header, under
 // one of importParses, so neither stalled forms elsewhere nor the imports of
@@ -93,6 +96,7 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 // require already parsed takes no second slot.
 var (
 	formParses   = make(chan struct{}, 4)
+	readerParses = make(chan struct{}, 4)
 	importParses = make(chan struct{}, 4)
 	uploadParses = make(chan struct{}, 4)
 	recipeParses = make(chan struct{}, 4)
