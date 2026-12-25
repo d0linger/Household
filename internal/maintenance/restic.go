@@ -105,7 +105,10 @@ func workDirectory() string {
 // repositories this one command uses, never the whole service environment.
 func resticEnvironment(target config.BackupTarget, source *config.BackupTarget) []string {
 	env := []string{"RESTIC_CACHE_DIR=" + resticCacheDirectory(), "RESTIC_PROGRESS_FPS=0.01"}
-	for _, name := range []string{"PATH", "HOME", "TMPDIR", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"} {
+	// restic resolves its proxy like Go's http.ProxyFromEnvironment, which reads
+	// both spellings; each one that is set is passed on unchanged.
+	for _, name := range []string{"PATH", "HOME", "TMPDIR", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}

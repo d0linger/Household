@@ -361,7 +361,10 @@ SELECT (SELECT count(*) FROM core.financial_requirement_sets WHERE household_id=
         if($taskDockerArguments[$taskIndex] -eq '--mount' -and $taskDockerArguments[$taskIndex+1] -like '*target=/run/secrets/target_url*'){$taskIndex++;continue}
         $taskAutoArguments.Add($taskDockerArguments[$taskIndex])
       }
-      $taskAutoArguments[5]=$taskAutoEnvironment
+      # Swap the value after --env-file, wherever the base arguments place it.
+      $taskEnvironmentIndex=$taskAutoArguments.IndexOf('--env-file')+1
+      if($taskEnvironmentIndex -lt 1 -or $taskAutoArguments[$taskEnvironmentIndex] -ne $taskEnvironment){throw 'Fixture environment argument not found'}
+      $taskAutoArguments[$taskEnvironmentIndex]=$taskAutoEnvironment
       $taskAutoArguments.AddRange([string[]]@('--env-file',$taskAutoSecrets,'-e','HOUSEHOLD_RESTORE_DATABASE_URL=','-e','HOUSEHOLD_RESTORE_DATABASE_URL_FILE=',$BackupImage))
       & docker @taskAutoArguments restore-check $taskSnapshot
       if($LASTEXITCODE -ne 0){throw 'Automatic restore-check without an explicit target failed'}

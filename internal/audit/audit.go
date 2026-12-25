@@ -154,6 +154,40 @@ func Event(ctx context.Context, tx pgx.Tx, module, entity, resource, action stri
 	return err
 }
 
+// commitWait bounds a commit that the caller's cancellation no longer cuts
+// short.
+const commitWait = 5 * time.Second
+
+// CommitDetached commits tx without letting the cancellation of ctx (a closed
+// request, a stopping worker) cut the commit short, waiting at most five
+// seconds. A commit cut short sends a cancel request that can arrive after the
+// server finished the commit, so the caller sees an error for a committed
+// transaction.
+func CommitDetached(ctx context.Context, tx pgx.Tx) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitWait)
+	defer cancel()
+	return tx.Commit(ctx)
+}
+
+// CommitFailed reports whether err, returned by a commit, proves that the
+// transaction did not commit: the server rejected the commit with an error,
+// or the transaction had already failed (pgx.ErrTxCommitRollback). After any
+// other error, such as a lost connection, an expired deadline or a FATAL
+// report that ends the session, it may have committed. Files written for it
+// must then stay; the orphan file scan removes them a day later when no row
+// refers to them.
+func CommitFailed(err error) bool {
+	var server *pgconn.PgError
+	if errors.As(err, &server) {
+		severity := server.SeverityUnlocalized
+		if severity == "" {
+			severity = server.Severity
+		}
+		return severity == "ERROR"
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback)
+}
+
 func rollback(tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

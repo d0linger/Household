@@ -36,12 +36,12 @@ func (w *Worker) thumbnail(ctx context.Context, job, lease string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.Open(key)
+	file, err := openSourceFile(root, key)
 	if err != nil {
 		return err
 	}
 	cfg, _, err := image.DecodeConfig(file)
-	if err != nil || int64(cfg.Width)*int64(cfg.Height) > 20000000 {
+	if err != nil || !sourceImageFits(cfg) {
 		_ = file.Close()
 		return errors.New("invalid source image")
 	}
@@ -147,9 +147,40 @@ func (w *Worker) thumbnail(ctx context.Context, job, lease string) error {
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", job, lease); err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
+	// The thumbnail stays once its derivative row may be committed.
+	err = audit.CommitDetached(ctx, tx)
+	retained = tag.RowsAffected() == 1 && (err == nil || !audit.CommitFailed(err))
+	return err
+}
+
+// sourceFileLimit bounds a stored file that the worker decodes or hands to a
+// local tool; uploads and imported originals are at most 10 MiB.
+const sourceFileLimit = 10 << 20
+
+// errInvalidSourceFile reports a stored source that is not a regular file of
+// 1 byte to 10 MiB.
+var errInvalidSourceFile = errors.New("invalid stored source file")
+
+// openSourceFile opens the stored file key. Anything but a regular file of 1
+// byte to sourceFileLimit is refused before a decoder or tool reads it.
+func openSourceFile(root *os.Root, key string) (*os.File, error) {
+	file, err := root.Open(key)
+	if err != nil {
+		return nil, err
 	}
-	retained = tag.RowsAffected() == 1
-	return nil
+	info, err := file.Stat()
+	if err == nil && (!info.Mode().IsRegular() || info.Size() < 1 || info.Size() > sourceFileLimit) {
+		err = errInvalidSourceFile
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// sourceImageFits reports whether an image of cfg can be previewed: at least
+// one pixel in each direction and at most 20 megapixels.
+func sourceImageFits(cfg image.Config) bool {
+	return cfg.Width >= 1 && cfg.Height >= 1 && int64(cfg.Width)*int64(cfg.Height) <= 20000000
 }

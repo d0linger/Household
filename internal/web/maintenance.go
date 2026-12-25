@@ -26,7 +26,27 @@ type maintenanceState struct {
 	// pause is visible, admitted reaching zero means nothing can still write.
 	admitted atomic.Int64
 	job      atomic.Value // string
-	since    atomic.Int64
+	// generation changes when a pause starts and again when it ends. A live
+	// restore may replace the database during the pause, so a result read
+	// from the database counts only in the generation it was read in.
+	generation atomic.Int64
+}
+
+// startPause pauses the app for the live restore job. The generation changes
+// before the pause becomes visible, so work that reads the database from now
+// on cannot publish a result for the database being replaced.
+func (s *Server) startPause(job string) {
+	s.maintenance.job.Store(job)
+	s.maintenance.generation.Add(1)
+	s.maintenance.active.Store(true)
+}
+
+// endPause resumes the app after a live restore. The generation changes
+// before the pause ends, so a result read before or during the pause never
+// counts for the database that the restore may have put in place.
+func (s *Server) endPause() {
+	s.maintenance.generation.Add(1)
+	s.maintenance.active.Store(false)
 }
 
 // Paused reports whether a live restore holds the app.
@@ -136,9 +156,7 @@ func (s *Server) CheckRestoreOnce(ctx context.Context) {
 		case errors.Is(err, pgx.ErrNoRows):
 			return
 		case err == nil:
-			s.maintenance.job.Store(id)
-			s.maintenance.since.Store(time.Now().Unix())
-			s.maintenance.active.Store(true)
+			s.startPause(id)
 			s.Log.Warn("live restore: starting paused", "job", id)
 			s.drainForRestore(ctx, id)
 			return
@@ -175,9 +193,7 @@ func (s *Server) checkRestore(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		s.maintenance.job.Store(id)
-		s.maintenance.since.Store(time.Now().Unix())
-		s.maintenance.active.Store(true)
+		s.startPause(id)
 		s.Log.Warn("live restore: pausing the app", "job", id)
 		s.drainForRestore(ctx, id)
 		return
@@ -197,7 +213,7 @@ func (s *Server) checkRestore(ctx context.Context) {
 		// Connections opened before the switch may point at the replaced
 		// database's ended sessions; start the resumed app with fresh ones.
 		s.Pool.Reset()
-		s.maintenance.active.Store(false)
+		s.endPause()
 		s.Log.Warn("live restore: resuming the app", "job", id, "state", state)
 	case state == "awaiting_drain":
 		// Not confirmed yet, or confirmed before a restart of this process:

@@ -1,4 +1,8 @@
 version: 2
+# Dependabot cannot see the CI tools that the workflows install by version:
+# golangci-lint, gosec, govulncheck, actionlint and gitleaks (go install) and
+# Trivy (release archive with a pinned SHA-256). Review them by hand with the
+# dependency audit in docs/dependencies.md.
 updates:
   - package-ecosystem: gomod
     target-branch: dev
@@ -6,12 +10,19 @@ updates:
     schedule: {interval: weekly, day: monday}
     open-pull-requests-limit: 5
     commit-message: {prefix: gomod}
+    # The golang.org/x modules require each other; separate PRs conflict in go.sum.
+    groups:
+      golang-x:
+        patterns: ['golang.org/x/*']
   - package-ecosystem: npm
     target-branch: dev
     directory: /
     schedule: {interval: weekly, day: monday}
     open-pull-requests-limit: 5
     commit-message: {prefix: npm}
+    groups:
+      browser-tooling:
+        patterns: [playwright, '@axe-core/playwright']
   - package-ecosystem: github-actions
     target-branch: dev
     directory: /
@@ -24,3 +35,16 @@ updates:
     schedule: {interval: weekly, day: monday}
     open-pull-requests-limit: 5
     commit-message: {prefix: docker}
+  # PostgreSQL in the Compose files. The same digest is pinned in CI workflow
+  # services and scripts, which Dependabot does not update, so its digest PRs stay
+  # red (scripts/quality-tools.test.cjs) until every copy moves in the same change.
+  # A new PostgreSQL major cannot open an existing data directory.
+  - package-ecosystem: docker-compose
+    target-branch: dev
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    open-pull-requests-limit: 5
+    commit-message: {prefix: docker}
+    ignore:
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
