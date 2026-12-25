@@ -119,7 +119,17 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	// is recorded, without the growing delay of a failed poll.
 	var partial *documentinput.PartialError
 	if err != nil && !errors.As(err, &partial) {
-		_, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source)
+		if adapter == "paperless" {
+			// A failed poll keeps its cursor, except that a Paperless poll
+			// hands on the turn of its two passes: the cursor it returns is
+			// the one it started from with the turn handed on, so that a
+			// failure that used up the poll in one pass cannot keep the other
+			// from going first.
+			cursorBytes, _ := json.Marshal(next)
+			_, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source, cursorBytes)
+		} else {
+			_, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+make_interval(secs=>least(3600,60*(failures+1))) WHERE id=$1`, source)
+		}
 	} else {
 		if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "upload-quota/"+household); e != nil {
 			return e

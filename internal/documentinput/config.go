@@ -108,8 +108,9 @@ type Cursor struct {
 	PaperlessSource string `json:"paperless_source,omitempty"`
 	// PaperlessSweepFirst reports whether the next Paperless poll serves the
 	// sweep before the newest documents. Each poll that asks Paperless for
-	// anything hands the turn to the other pass unless it fails as a whole,
-	// so neither pass can hold back the other for longer than one poll.
+	// anything hands the turn to the other pass, also one that fails as a
+	// whole, so neither pass can hold back the other for longer than one
+	// poll.
 	PaperlessSweepFirst bool `json:"paperless_sweep_first,omitempty"`
 	// sweepHold is what the poll that returned the cursor replaced when it
 	// moved the Paperless sweep past its page, so that RetryPaperless can

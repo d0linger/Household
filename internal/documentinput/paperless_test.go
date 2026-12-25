@@ -74,7 +74,8 @@ func TestPaperlessRejectsAnOversizedDocumentAndKeepsThePage(t *testing.T) {
 }
 
 // A download that breaks off is a transport failure, not an oversized
-// document: the poll fails and keeps its page, so the document is retried.
+// document: the poll fails and keeps its page, so the document is retried. It
+// hands on only the turn of its passes.
 func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 	t.Parallel()
 	cfg := paperlessTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +91,7 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 	})
 	start := Cursor{Page: 2}
 	rows, cursor, err := Paperless(t.Context(), cfg, start, nil)
-	if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+	if want := (Cursor{Page: 2, PaperlessSweepFirst: true}); err == nil || rows != nil || !reflect.DeepEqual(cursor, want) {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
 }
@@ -698,10 +699,10 @@ func TestPaperlessPassesTakeTurnsWithASlowPaperless(t *testing.T) {
 		// One new document on each of the sweep's first two pages.
 		imported[strconv.Itoa(id)] = id != 5 && id != 15
 	}
-	// Each list takes 13 of the worker's 48 seconds, each download 6.
+	// Each list takes 12 of the worker's 48 seconds, each download 6.
 	slow := func(request string) time.Duration {
 		if strings.HasPrefix(request, "list ") {
-			return 13 * time.Second
+			return 12 * time.Second
 		}
 		return 6 * time.Second
 	}
@@ -724,6 +725,68 @@ func TestPaperlessPassesTakeTurnsWithASlowPaperless(t *testing.T) {
 		if !slices.Equal(keys, want.keys) || cursor.Page != want.page || !slices.Equal(inventory.seen(), want.requests) {
 			t.Fatalf("poll %d: keys=%q cursor=%+v requests=%q", poll+1, keys, cursor, inventory.seen())
 		}
+	}
+}
+
+// A poll that failed as a whole kept the cursor it started from, turn
+// included. An original that kept failing could use up the time of the pass
+// that went first before the other pass downloaded anything: the same pass
+// went first again with every poll, which came up to an hour apart, and the
+// other pass's documents waited for as long as the original failed. A poll
+// now hands on the turn also then, so the other pass goes first in the next
+// poll and its document arrives, whichever pass the failing original is in.
+func TestPaperlessPollThatFailsAsAWholeHandsOnTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// failing keeps failing; the other pass delivers delivered in the
+		// second poll.
+		failing, delivered string
+		sweepFirst         bool
+		first, second      []string
+		page               int
+	}{
+		{"failing on the sweep's page", "5", "101", true,
+			[]string{"list id 1", "download 5", "list -id 1"},
+			[]string{"list -id 1", "download 101", "list id 1", "download 5"}, 1},
+		{"failing among the newest documents", "101", "5", false,
+			[]string{"list -id 1", "download 101", "list id 1"},
+			[]string{"list id 1", "download 5", "list -id 1", "download 101"}, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 20, 64))
+			inventory.add(101, 64)
+			imported := map[string]bool{}
+			for id := 1; id <= 20; id++ {
+				imported[strconv.Itoa(id)] = id != 5
+			}
+			inventory.setFailing("download "+test.failing, true)
+			// Each list takes 7 of the worker's 48 seconds, the failing
+			// download runs into the 15-second request limit and the others
+			// take 8.
+			slow := func(request string) time.Duration {
+				switch {
+				case strings.HasPrefix(request, "list "):
+					return 7 * time.Second
+				case request == "download "+test.failing:
+					return 15 * time.Second
+				}
+				return 8 * time.Second
+			}
+			start := Cursor{Page: 1, PaperlessSweepFirst: test.sweepFirst}
+			keys, cursor, err := inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, start, imported)
+			want := start
+			want.PaperlessSweepFirst = !test.sweepFirst
+			if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) || !slices.Equal(inventory.seen(), test.first) {
+				t.Fatalf("poll 1: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+			}
+			keys, cursor, err = inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, cursor, imported)
+			if !isPartial(err) || !slices.Equal(keys, []string{test.delivered}) || cursor.Page != test.page || cursor.PaperlessSweepFirst != test.sweepFirst ||
+				!slices.Equal(inventory.seen(), test.second) {
+				t.Fatalf("poll 2: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+			}
+		})
 	}
 }
 
@@ -991,7 +1054,8 @@ func TestPaperlessKeepsWhatItDownloadedWhenTheSweepFails(t *testing.T) {
 
 // A poll whose failing newest original used up its time must not return what
 // it holds as a poll that succeeded: the failure comes with it. Without
-// completed work the failure keeps the cursor the poll started from.
+// completed work the failure comes with the cursor the poll started from, in
+// which only the turn of its passes is handed on.
 func TestPaperlessReturnsAFailureThatUsedUpItsTime(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
@@ -1010,7 +1074,7 @@ func TestPaperlessReturnsAFailureThatUsedUpItsTime(t *testing.T) {
 	clock = inventory.timed(t, 40*time.Second, slow)
 	start := Cursor{Page: 1}
 	keys, cursor, err = inventory.pollFailing(t, clock, cfg, start, map[string]bool{"1": true})
-	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, start) {
+	if want := (Cursor{Page: 1, PaperlessSweepFirst: true}); err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) {
 		t.Fatalf("without work: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 }

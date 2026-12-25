@@ -834,6 +834,46 @@ func TestDocumentInputsWorkerGivesScarceRoomToThePaperlessPassWhoseTurnItIs(t *t
 	}
 }
 
+// A Paperless poll that failed as a whole kept its cursor, the turn of its two
+// passes included, so an original that kept failing in the pass that went
+// first could keep the other pass from ever going first. The worker now stores
+// the cursor such a poll returns, the one it started from with the turn handed
+// on: the sweep stays on its page, and the delay still grows with each failure
+// in a row.
+func TestDocumentInputsWorkerHandsOnThePaperlessTurnAfterAFailedPoll(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	for id := int64(1); id <= 3; id++ {
+		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id))
+	}
+	paperless.setBroken(2, true)
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	for poll, want := range []struct {
+		failures   int
+		sweepFirst bool
+		delay      float64
+	}{
+		{1, true, 60},   // 1 and 3 are stored, so the next poll comes after the usual minute
+		{2, false, 120}, // only 2 was new: the poll failed as a whole
+		{3, true, 180},
+	} {
+		approve(int64(poll)) // a new approval version schedules the poll at once
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", poll+1, err)
+		}
+		var due float64
+		if err := f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM next_poll_at-clock_timestamp())::float8 FROM documents.integration_sources WHERE adapter='paperless'`).Scan(&due); err != nil {
+			t.Fatal(err)
+		}
+		source, documents := f.intakeSource(t, "paperless"), len(f.intakeTitles(t))
+		if source.Status != "input_failed" || source.Failures != want.failures || source.Cursor.Page != 1 || source.Cursor.PaperlessSweepFirst != want.sweepFirst ||
+			due <= want.delay-30 || due > want.delay || documents != 2 || paperless.requested(1) != 1 || paperless.requested(2) != poll+1 || paperless.requested(3) != 1 {
+			t.Fatalf("after poll %d: source=%+v next poll in %.1f s documents=%d requests of 1=%d, of 2=%d and of 3=%d",
+				poll+1, source, due, documents, paperless.requested(1), paperless.requested(2), paperless.requested(3))
+		}
+	}
+}
+
 // intakePaperlessPolls runs n more polls of the source, each scheduled at once
 // by a new approval version after version.
 func (f *integrationFixture) intakePaperlessPolls(t *testing.T, w *worker.Worker, approve func(int64), version *int64, n int) {
