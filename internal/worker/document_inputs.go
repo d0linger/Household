@@ -139,8 +139,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		return e
 	}
 	// A poll that failed after it completed work returns that work with a
-	// PartialError: it is stored like a poll that succeeded, and the failure
-	// is recorded, without the growing delay of a failed poll.
+	// PartialError, as does a poll whose only failure fails no poll, such as
+	// a Paperless document listed without a revision: it is stored like a
+	// poll that succeeded, and the failure is recorded, without the growing
+	// delay of a failed poll.
 	var partial *documentinput.PartialError
 	if err != nil && !errors.As(err, &partial) {
 		if adapter == "paperless" {
@@ -329,6 +331,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		}
 		e = audit.CommitDetached(ctx, tx)
 		keep = e == nil || !audit.CommitFailed(e)
+		if e == nil && partial != nil {
+			// The source shows the failure; the log tells its reason.
+			w.Log.Warn("document input poll partly failed", "source_id", source, "error", partial.Err)
+		}
 		return e
 	}
 	if e != nil {
@@ -338,7 +344,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 	if e != nil {
 		return e
 	}
-	return tx.Commit(ctx)
+	if e = tx.Commit(ctx); e == nil {
+		w.Log.Warn("document input poll failed", "source_id", source, "error", err)
+	}
+	return e
 }
 
 func documentInputMedia(raw []byte) (string, error) {

@@ -448,6 +448,83 @@ func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testin
 	}
 }
 
+// A Paperless document listed without a readable time of its last change has
+// an import key without a revision, so a later change of its original would
+// pass unnoticed while the source showed ready (PR #51, CodeRabbit review
+// round 12). The source now shows input_failed and the log tells why, while
+// intake goes on: such a document is imported once and not downloaded again,
+// and the next poll still comes after the usual minute.
+func TestDocumentInputsWorkerReportsAPaperlessDocumentListedWithoutARevision(t *testing.T) {
+	f := newIntegrationFixture(t)
+	var mu sync.Mutex
+	downloads := map[string]int{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/documents/":
+			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Receipt","original_file_name":"receipt.pdf","modified":"2026-12-01T10:00:00+01:00"},{"id":44,"title":"Revisionless","original_file_name":"revisionless.pdf"}]}`)
+		case "/api/documents/42/download/", "/api/documents/44/download/":
+			mu.Lock()
+			downloads[r.URL.Path]++
+			mu.Unlock()
+			_, _ = io.WriteString(w, "%PDF-1.4\npaperless original "+r.URL.Path+"\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	w, approve := f.intakeWorker(t, "paperless", documentinput.Config{PaperlessURL: server.URL, PaperlessToken: "paperless-test-token", PaperlessTag: 17, RootCAs: roots})
+	logs := &intakeLog{}
+	w.Log = slog.New(slog.NewTextHandler(logs, nil))
+	for poll := range 2 {
+		approve(int64(poll)) // a new approval version schedules the poll at once
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", poll+1, err)
+		}
+		var due float64
+		if err := f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM next_poll_at-clock_timestamp())::float8 FROM documents.integration_sources WHERE adapter='paperless'`).Scan(&due); err != nil {
+			t.Fatal(err)
+		}
+		source, documents := f.intakeSource(t, "paperless"), len(f.intakeTitles(t))
+		reported := logs.lines("document input poll partly failed")
+		if source.Status != "input_failed" || source.Failures != poll+1 || due <= 0 || due > 60 || documents != 2 ||
+			len(reported) != poll+1 || !strings.Contains(reported[poll], "without a readable modification time") {
+			t.Fatalf("after poll %d: source=%+v next poll in %.1f s documents=%d reported %q", poll+1, source, due, documents, reported)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if downloads["/api/documents/42/download/"] != 1 || downloads["/api/documents/44/download/"] != 1 {
+		t.Fatalf("downloads %v, want one of each original", downloads)
+	}
+}
+
+// intakeLog collects the lines a worker logs.
+type intakeLog struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *intakeLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+// lines returns the logged lines with the message msg.
+func (l *intakeLog) lines(msg string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var found []string
+	for _, line := range strings.Split(l.text.String(), "\n") {
+		if strings.Contains(line, `msg="`+msg+`"`) {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
 // intakePaperless is a fake Paperless instance: tagged documents by id with
 // their name, original and the time of their last change, the scoped list in
 // id order with page_size and page as Paperless serves them, and original
@@ -900,7 +977,8 @@ func TestDocumentInputsWorkerGivesScarceRoomToThePaperlessPassWhoseTurnItIs(t *t
 // first could keep the other pass from ever going first. The worker now stores
 // the cursor such a poll returns, the one it started from with the turn handed
 // on: the sweep stays on its page, and the delay still grows with each failure
-// in a row.
+// in a row. The log tells the reason of each failure, which the source does
+// not show (PR #51, CodeRabbit review round 12).
 func TestDocumentInputsWorkerHandsOnThePaperlessTurnAfterAFailedPoll(t *testing.T) {
 	f := newIntegrationFixture(t)
 	paperless := startIntakePaperless(t)
@@ -909,14 +987,17 @@ func TestDocumentInputsWorkerHandsOnThePaperlessTurnAfterAFailedPoll(t *testing.
 	}
 	paperless.setBroken(2, true)
 	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	logs := &intakeLog{}
+	w.Log = slog.New(slog.NewTextHandler(logs, nil))
 	for poll, want := range []struct {
-		failures   int
-		sweepFirst bool
-		delay      float64
+		failures       int
+		sweepFirst     bool
+		delay          float64
+		partly, failed int
 	}{
-		{1, true, 60},   // 1 and 3 are stored, so the next poll comes after the usual minute
-		{2, false, 120}, // only 2 was new: the poll failed as a whole
-		{3, true, 180},
+		{1, true, 60, 1, 0},   // 1 and 3 are stored, so the next poll comes after the usual minute
+		{2, false, 120, 1, 1}, // only 2 was new: the poll failed as a whole
+		{3, true, 180, 1, 2},
 	} {
 		approve(int64(poll)) // a new approval version schedules the poll at once
 		if err := w.Tick(f.ctx); err != nil {
@@ -931,6 +1012,9 @@ func TestDocumentInputsWorkerHandsOnThePaperlessTurnAfterAFailedPoll(t *testing.
 			due <= want.delay-30 || due > want.delay || documents != 2 || paperless.requested(1) != 1 || paperless.requested(2) != poll+1 || paperless.requested(3) != 1 {
 			t.Fatalf("after poll %d: source=%+v next poll in %.1f s documents=%d requests of 1=%d, of 2=%d and of 3=%d",
 				poll+1, source, due, documents, paperless.requested(1), paperless.requested(2), paperless.requested(3))
+		}
+		if partly, failed := logs.lines("document input poll partly failed"), logs.lines("document input poll failed"); len(partly) != want.partly || len(failed) != want.failed {
+			t.Fatalf("after poll %d: logged partial failures %q and failures %q", poll+1, partly, failed)
 		}
 	}
 }
