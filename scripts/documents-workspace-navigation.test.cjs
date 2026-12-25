@@ -1,6 +1,11 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const {returnPane,reviewHref,sameDocumentAnchor}=require('../internal/web/static/documents-workspace.js');
+const {returnPane,reviewHref,sameDocumentAnchor,viewChoice}=require('../internal/web/static/documents-workspace.js');
+test('A view whose saved search was shortened says so before and after it is opened',()=>{
+ const shortened=viewChoice({name:'Steuer',search_shortened:true}),plain=viewChoice({name:'Steuer',search_shortened:false});
+ assert.equal(shortened.label,'Steuer · Suche gekürzt');assert.match(shortened.notice,/länger als 100 Zeichen/);assert.match(shortened.notice,/Ansicht speichern/);
+ assert.deepEqual(plain,{label:'Steuer',notice:''});assert.deepEqual(viewChoice({name:'Alt'}),{label:'Alt',notice:''});
+});
 test('Document return destinations are a closed page-only set',()=>{
  for(const pane of ['inbox','library','deadlines','processing','duplicates'])assert.equal(returnPane(pane),pane);
  for(const pane of ['https://other.invalid','../settings','rules','integrations','review','',null,undefined])assert.equal(returnPane(pane),'library');

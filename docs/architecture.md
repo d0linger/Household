@@ -60,7 +60,7 @@ Generic record forms show and read date-time fields (meter readings, chore occur
 
 Server-rendered `html/template` pages work with locally embedded CSS/JS/SVG/PNG. JavaScript adds dialogs, PATCH/actions, timers, capture/ingredient previews, install/update affordances and offline review. Desktop uses a sidebar. Mobile shows all enabled modules up to five; with more, it shows four plus a More dialog. Settings remains reachable with no enabled modules.
 
-The service worker precaches only fingerprinted public assets and a neutral offline fallback. It never caches authenticated HTML, JSON, or files. IndexedDB drafts require explicit per-device opt-in and carry user, household, module generation, payload format, resource version and idempotency key. Replay fetches fresh bootstrap/CSRF state and requires a separate review action. Stale actors/generations cannot replay. Logout clears local storage and revokes the server session.
+The service worker precaches only fingerprinted public assets and a neutral offline fallback. It never caches authenticated HTML, JSON, or files. IndexedDB drafts require explicit per-device opt-in and carry user, household, module generation, payload format, resource version and idempotency key. Each queued change keeps its own idempotency key; a later offline save of the same edit form replaces its earlier queued save, because both carry the same resource version and only one could apply. Replay fetches fresh bootstrap/CSRF state and requires a separate review action, oldest change first. Stale actors/generations cannot replay. Logout clears local storage and revokes the server session.
 
 ## Limits and selected exclusions
 
