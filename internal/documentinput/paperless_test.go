@@ -690,7 +690,9 @@ func TestPaperlessNewestDocumentsLeaveTheSweepTime(t *testing.T) {
 // sweep stayed on its page however long it took. The newest documents and the
 // sweep now take turns going first, so each gets the poll's time first at
 // least every other poll: the sweep finishes a page with one new document in
-// two polls, and the newest documents still arrive.
+// two polls, and the newest documents still arrive. In the third poll the
+// sweep could download nothing after a list as slow as the newest one, so it
+// does not list, and the newest documents get the time.
 func TestPaperlessPassesTakeTurnsWithASlowPaperless(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 40, 64))
@@ -714,7 +716,7 @@ func TestPaperlessPassesTakeTurnsWithASlowPaperless(t *testing.T) {
 	}{
 		{[]string{"101"}, 1, []string{"list -id 1", "download 101", "list id 1"}},
 		{[]string{"5"}, 2, []string{"list id 1", "download 5", "list -id 1"}},
-		{[]string{"102"}, 2, []string{"list -id 1", "download 102", "list id 2"}},
+		{[]string{"102", "103"}, 2, []string{"list -id 1", "download 102", "download 103"}},
 		{[]string{"15"}, 3, []string{"list id 2", "download 15", "list -id 1"}},
 	} {
 		// A new document arrives before every poll.
@@ -725,6 +727,85 @@ func TestPaperlessPassesTakeTurnsWithASlowPaperless(t *testing.T) {
 		if !slices.Equal(keys, want.keys) || cursor.Page != want.page || !slices.Equal(inventory.seen(), want.requests) {
 			t.Fatalf("poll %d: keys=%q cursor=%+v requests=%q", poll+1, keys, cursor, inventory.seen())
 		}
+	}
+}
+
+// With lists that took more than 14 of the worker's 48 seconds, the pass that
+// went first had less than its 35 seconds left for a download after its list,
+// the other pass less than 20 after its own, and the poll returned no
+// download as a poll that succeeded: the worker marked the source ready, and
+// every poll did the same, whichever pass went first. The pass whose turn it
+// is now makes one download after any list within the request timeout. When
+// the limits cut it short and the other pass could download nothing after a
+// list as slow, the other pass does not list and the first pass gets the time.
+// Each pass downloads in its turn, and a sweep with nothing to download still
+// moves on with every poll.
+func TestPaperlessEachPassDownloadsInItsTurnWithSlowLists(t *testing.T) {
+	t.Parallel()
+	type poll struct {
+		keys     []string
+		page     int
+		requests []string
+	}
+	for name, test := range map[string]struct {
+		// pending lists the sweep's documents not imported yet, beside the
+		// new documents 101 to 100+news; each download takes download.
+		pending  []int
+		news     int64
+		download time.Duration
+		polls    []poll
+	}{
+		"slow downloads": {[]int{3, 7, 13}, 3, 14500 * time.Millisecond, []poll{
+			{[]string{"101"}, 1, []string{"list -id 1", "download 101"}},
+			{[]string{"3"}, 1, []string{"list id 1", "download 3"}},
+			{[]string{"102"}, 1, []string{"list -id 1", "download 102"}},
+			{[]string{"7"}, 2, []string{"list id 1", "download 7"}},
+			{[]string{"103"}, 2, []string{"list -id 1", "download 103"}},
+			{[]string{"13"}, 3, []string{"list id 2", "download 13"}},
+		}},
+		"quick downloads": {[]int{3, 7, 13}, 3, 4 * time.Second, []poll{
+			{[]string{"101", "103", "102"}, 1, []string{"list -id 1", "download 101", "download 103", "download 102"}},
+			{[]string{"3", "7"}, 2, []string{"list id 1", "download 3", "download 7"}},
+			{nil, 2, []string{"list -id 1", "list id 2"}},
+			{[]string{"13"}, 3, []string{"list id 2", "download 13", "list -id 1"}},
+		}},
+		"only the sweep's documents pending": {[]int{3}, 0, 4 * time.Second, []poll{
+			{nil, 1, []string{"list -id 1", "list id 1"}},
+			{[]string{"3"}, 2, []string{"list id 1", "download 3", "list -id 1"}},
+		}},
+		"nothing pending": {nil, 0, 4 * time.Second, []poll{
+			{nil, 2, []string{"list -id 1", "list id 1"}},
+			{nil, 3, []string{"list id 2", "list -id 1"}},
+			{nil, 4, []string{"list -id 1", "list id 3"}},
+			{nil, 1, []string{"list id 4", "list -id 1"}},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 40, 64))
+			imported := map[string]bool{}
+			for id := 1; id <= 40; id++ {
+				imported[strconv.Itoa(id)] = !slices.Contains(test.pending, id)
+			}
+			for id := int64(101); id <= 100+test.news; id++ {
+				inventory.add(id, 64)
+			}
+			// Each list takes 14.5 of the worker's 48 seconds.
+			slow := func(request string) time.Duration {
+				if strings.HasPrefix(request, "list ") {
+					return 14500 * time.Millisecond
+				}
+				return test.download
+			}
+			cursor := Cursor{Page: 1}
+			for i, want := range test.polls {
+				keys, next, err := inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, cursor, imported)
+				if err != nil || !slices.Equal(keys, want.keys) || next.Page != want.page || next.PaperlessSweepFirst == cursor.PaperlessSweepFirst || !slices.Equal(inventory.seen(), want.requests) {
+					t.Fatalf("poll %d: keys=%q cursor=%+v err=%v requests=%q", i+1, keys, next, err, inventory.seen())
+				}
+				cursor = next
+			}
+		})
 	}
 }
 
