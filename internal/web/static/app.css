@@ -462,10 +462,17 @@ body:has(main .editorial-kicker) .shell-kicker{visibility:hidden}
  .shopping-board .shopping-controls{display:flex;align-items:center;justify-content:space-between;gap:6px}
  .shopping-board .shopping-controls>details[open]{flex:1;min-width:0}
 }
-.sidebar .logo,.topbar .logo{--brand-slash:var(--nav-selected)}
+.sidebar .logo,.topbar .logo{--brand-accent:var(--nav-selected)}
+/* brand-mark.js picks one of four marks. Without it, Leaf roof shows. */
+.logo use{display:none}
+:root:not([data-brand-mark]) .logo [data-mark="leaf"],
+[data-brand-mark="leaf"] .logo [data-mark="leaf"],
+[data-brand-mark="nested"] .logo [data-mark="nested"],
+[data-brand-mark="cat"] .logo [data-mark="cat"],
+[data-brand-mark="pair"] .logo [data-mark="pair"]{display:inline}
 .brand:has(.logo),.topbar .mobile-brand:has(.logo){min-width:44px;min-height:44px}
 
-/* Give the standalone monogram a different scale at each point of entry. */
+/* Give the standalone mark a different scale at each point of entry. */
 .auth-card > .brand,
 .sidebar > .brand {
   width: fit-content;
