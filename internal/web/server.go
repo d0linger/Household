@@ -38,6 +38,7 @@ import (
 	"household/internal/value"
 	"household/internal/webpush"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -799,6 +800,17 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, p Page) {
 		s.Log.Error("render response", "request_id", trace(r), "error", err)
 	}
 }
+
+// rollbackRequest ends a request transaction after its handler, also after
+// the client disconnected. It gives up after three seconds; pgx then closes
+// the connection instead of returning it, so a stalled connection cannot
+// keep the handler waiting.
+func rollbackRequest(r *http.Request, tx pgx.Tx) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	defer cancel()
+	_ = tx.Rollback(ctx)
+}
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := 500, "Vorgang fehlgeschlagen; bitte erneut versuchen"
 	var invalid store.Invalid

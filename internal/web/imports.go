@@ -264,7 +264,7 @@ func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(r.Context())) }()
+	defer rollbackRequest(r, tx)
 	batch := value.UUID()
 	financeSources := []store.FinanceResourceRef{}
 	if m.ID == "expenses" && e.ID == "entry_lines" {
