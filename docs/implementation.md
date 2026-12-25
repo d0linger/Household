@@ -2666,3 +2666,75 @@ Validation on this branch:
 - [ ] The integration and browser suites as a whole, and the browser checks named above other than the main one, ran on the audit branch before the merge into `dev`, not again on this merge. CI runs the complete suites on the pull request.
 
 Recorded and not changed here: the offline queue review formats dates in Europe/Vienna, which equals the database default, and no code path changes a household's zone. Generic saves format times with RFC 3339 and drop fractions of a second. The recipe picker shows raw unit codes. Two deliberately identical offline creates from one page share one key and are queued once, and nothing confirms the conflict review after it closes. An entry whose send was interrupted, for example by closing the tab, keeps its sending mark. It can still be reviewed, sent or discarded, but a later save of its form queues a separate entry instead of replacing it. 41 other browser scripts do not yet use the `wcag21a` axe tag.
+
+## Frontend integrity, batch 2: review fixes (2026-12-25)
+
+Fixes from the review of the second frontend batch on `fix/frontend-integrity`, after merging the first batch's review fixes (e509dbd). Each item names the test that failed on the previous code. The documents tests run the whole shipped `documents-workspace.js` in a Node vm against a fake documents server with exact-version locks, version raises and Idempotency-Key replays (`scripts/documents-workspace-navigation.test.cjs`).
+
+Documents workspace:
+
+- [x] After a lost answer, the next command replaced the uncertain one under a new Idempotency-Key, so both could be applied. `send()` now refuses new commands while one is uncertain, as planning and reservations already do. A lost preview stores nothing and locks nothing. The pending command carries its success steps, so a confirmed repeat finishes like a first success, and a repeated scan request sends exactly the pages it sent first. On the previous code the three new tests failed: a second save went out under a new key, a lost preview kept the retry, and a repeated scan request sent the changed page list.
+- [x] A 2xx answer that could not be read counted as full success. A first 4xx that could not be read said "Unverändert wiederholen" with the retry hidden. An accepted command with an unreadable answer now stays pending with the retry offered, and its repeat loads the stored result. A refusal names its status, and a preview says that its answer could not be read. On the previous code the three new tests failed: a new document opened `/m/documents/workspace/review?from=library` without an id, a 422 said "Antwort unlesbar. Unverändert wiederholen.", and a preview failed with "rows is not iterable".
+- [x] While any form was dirty, a reload started by the user did nothing: "Auswahl leeren", a rule save and a rule apply returned silently. Every reload now asks before it discards drafts; if they are kept, it says that the view was not reloaded.
+  - "Auswahl leeren" asks before it closes a changed batch form, and it unticks the rows.
+  - A new rule editor replaces the open one, and a saved new rule closes its form, so it cannot insert again.
+  - A rule apply raises the selected versions of the documents it changed.
+
+  On the previous code the three new tests failed: nothing asked before clearing the selection or replacing the editor, and no notice said that the view was not reloaded. A probe of the reported sequences on the previous script found three defects. It stored the rule "Versicherung" twice. After a rule apply, the next preview sent version 3 and was refused with "Dokument wurde inzwischen geändert.". After "Auswahl leeren", the rows stayed ticked and the batch form stayed open.
+- [x] A deadline, scan or metadata draft kept through the discard question kept the old document version, so saving it was refused with 409. The workspace now adopts the version from each saved command's answer. A saved deadline form closes and a processed scan form resets. The notification editor saves on the document version. When processing raised the version meanwhile, the conflict panel offers to keep the drafts on the version it shows. On the previous code the three new tests failed. A repeated scan request was refused with "Dokument wurde inzwischen geändert." instead of "Reihenfolge zuerst prüfen.". The keep button was missing, and the notification save was refused with 409. A probe of the reported trigger on the previous script sent a deadline with version 5 while the server had version 6, and no deadline was stored.
+
+Shopping:
+
+- [x] An aborted list load showed "Liste konnte nicht geladen werden." and doubled the poll delay, because the body read turned the AbortError into an unreadable answer. The read now rethrows an AbortError. A new test runs the real `load()`; on the previous code it announced the load error and raised the delay to 30 seconds.
+- [x] Checkout showed stored values raw:
+  - the planned quantity;
+  - the best-before and use-by dates;
+  - the pack size;
+  - the reviewed base amount;
+  - the purchase date of a completed checkout.
+
+  They now use the page-language quantity and civil-date helpers. The new localization test failed on the previous code with "Plan: 2.500000 Stück" and "Mindesthaltbar bis: 2026-12-24".
+
+Recipes and cooking:
+
+- [x] Recipe readouts showed stored amounts raw and named one serving "1 Portionen":
+  - the cooking source panel;
+  - the open cooking sessions ("1.000000 Portionen · Schritt 1 von 3");
+  - the version summary, which also showed the unit code "piece";
+  - the reading view, which showed German amounts with a decimal point and "1 Portionen", also in its server-rendered facts.
+
+  Display-only helpers now show amounts, units and servings in the page language, with one serving in the singular. Form and command values are unchanged. On the previous code the new localization test failed on every one of these readouts in German and in English. `TestRecipeFactsNameOneServingInTheSingular` failed for "1" and for "1.000000".
+
+Durations:
+
+- [x] `HouseholdI18n.duration` keeps only the two largest units, but the meters contract promised covered, estimated and total time without hidden extrapolation. The meters snapshot therefore hid remainders ("2 Tage" for 176399 seconds). It showed coverage only as a floored percentage and did not show the period length. `duration()` now has an opt-in exact form that names every non-zero unit, and the default output is unchanged.
+  - The meters readouts use the exact form.
+  - The period row names its exact length.
+  - The floored percentage stands next to the exact covered time.
+  - `docs/meters-module-contract.md` now describes exactly this.
+
+  The cooking step timer button starts exactly the stored duration, so it uses the exact form too: 5430 seconds read "1 Stunde 30 Minuten 30 Sekunden". On the previous code the new localization test failed at the exact option. With only the option added, it failed at the meters snapshot, and with the meters fixed it failed at the button label ("1 Stunde 30 Minuten").
+
+Tests:
+
+- [x] The reservation cancel-focus test used a stand-in `freeze()` and a preset `needsRefresh`, and the refused-retry test used a no-op `freeze()`. Both tests now load the shipped `freeze()` and `perform()`, and the conflict is a 409 answer to the confirmed review. Four mutations of `reservations.js` passed the old tests and fail the new ones:
+  - the review button is no longer disabled after a conflict;
+  - refresh is disabled as well;
+  - confirm stays enabled while the outcome is uncertain;
+  - a 409 no longer asks for a refresh.
+
+Validation on this branch:
+
+- [x] Each fix ran its new tests before and after the change, and `npm test` after it: 572, 575, 578, 581, 582, 583, 584, 585 and 585 tests pass. `check-localization` is clear after every catalog change, and `TestRecipeFactsNameOneServingInTheSingular` passes in `go test ./internal/web`.
+- [x] Browser checks against a server built from fb57a50, with isolated test PostgreSQL on 127.0.0.1:55439 and the app on 127.0.0.1:8105 (a scratch preload pointed the checks' port guard at 8105; b940552 changes only a browser check):
+  - The shopping checkout (38 checks), cooking (150) and meters workspace (122) checks passed with no errors and no external requests.
+  - The recipe workspace check expected the raw "125.000001" in the history preview, which finding 6 now shows as "125,000001" on this German page. b940552 updates that expectation, and the check then passed 109 checks on a fresh fixture.
+- [ ] The complete documents workspace browser check did not pass here. It stopped at "Actual local PDF processing failed", because this machine has no `pdfinfo` and the local extract job failed. A scratch copy of the check passed 123 checks, including the deadline, download, batch, rule, link and duplicate flows. That copy skips only the two PDF preview assertions and searches by title instead of the extracted text.
+- [ ] Not run here: the documents notifications, documents navigation and warm-midnight browser checks. They need the owned notification fixture, which is bound to localhost:8101 and to a fixture container checked with `docker inspect`. The browser workflow runs the documents notifications check on every pull request; no workflow runs the other two.
+
+Recorded and not changed here:
+- The documents `get()` helper still turns an unreadable 2xx answer into `{error}`.
+- A preview whose answer was lost or cannot be read offers no retry; it is simply created again.
+- Edits typed after an uncertain attempt are replaced by the follow-up of the confirmed original command.
+- `cooking-stock.js` shows actual servings raw ("1.000000 tatsächliche Portionen"), and its browser check pins that text.
+- The step timer labels in the recipe views keep the two-unit duration form.
