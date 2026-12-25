@@ -448,3 +448,16 @@ test('A kept type change names nothing when the other member left the dropped fi
  assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
  assert.deepEqual([ui.field('document_type').value,ui.field('notes').value],['warranty','Von B']);
 });
+test('After the user’s own review save without a reload, kept drafts treat the saved values as stored',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');ui.type('source','Kaufbeleg');ui.check('confirmed');
+ // The deadline draft keeps the page open after the review save (the user stays when the browser asks before leaving).
+ ui.type('title','Stromrechnung März');await ui.click('Prüfung speichern');
+ assert.equal(server.docs.get('document-a').title,'Stromrechnung März');
+ // Member B then sets the title back.
+ Object.assign(server.docs.get('document-a'),{version:7,title:'Stromrechnung document-a'});
+ await ui.click('Frist speichern');assert.equal(ui.error,'Dokument wurde inzwischen geändert.');
+ await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.field('title').value,'Stromrechnung document-a','The saved title is no unsaved edit, so the newer stored title is shown');
+ assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
+});
