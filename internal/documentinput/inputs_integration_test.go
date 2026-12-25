@@ -64,7 +64,7 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 				t.Error("missing explicit scope")
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Original receipt","original_file_name":"receipt.pdf"}]}`)
+			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Original receipt","original_file_name":"receipt.pdf","modified":"2026-12-01T10:00:00.123456+01:00"}]}`)
 		case "/api/documents/42/download/":
 			if r.URL.Query().Get("original") != "true" {
 				t.Error("archive rendition requested")
@@ -79,7 +79,7 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 	roots.AddCert(server.Certificate())
 	cfg := Config{PaperlessURL: server.URL, PaperlessToken: "private-test-token", PaperlessTag: 17, RootCAs: roots}
 	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{}, nil)
-	if err != nil || len(rows) != 1 || rows[0].Key != "42/"+cursor.PaperlessSource || len(cursor.PaperlessSource) != 32 || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
+	if err != nil || len(rows) != 1 || rows[0].Key != "42/"+cursor.PaperlessSource+"/1796115600123456" || len(cursor.PaperlessSource) != 32 || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
 		t.Fatal(rows, cursor, err)
 	}
 	untrusted := cfg

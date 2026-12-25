@@ -411,7 +411,7 @@ func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testin
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/documents/":
-			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Receipt","original_file_name":"receipt.pdf"},{"id":43,"title":"Note","original_file_name":"note.txt"}]}`)
+			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Receipt","original_file_name":"receipt.pdf","modified":"2026-12-01T10:00:00+01:00"},{"id":43,"title":"Note","original_file_name":"note.txt","modified":"2026-12-01T10:00:00+01:00"}]}`)
 		case "/api/documents/42/download/", "/api/documents/43/download/":
 			mu.Lock()
 			downloads[r.URL.Path]++

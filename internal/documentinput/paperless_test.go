@@ -44,7 +44,7 @@ func TestPaperlessRejectsAnOversizedDocumentAndKeepsThePage(t *testing.T) {
 	cfg := paperlessTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/documents/":
-			_, _ = io.WriteString(w, `{"next":"https://paperless.invalid/api/documents/?page=3","results":[{"id":41,"original_file_name":"first.pdf"},{"id":42,"original_file_name":"streamed.pdf"},{"id":43,"original_file_name":"declared.pdf"},{"id":44,"original_file_name":"last.pdf"}]}`)
+			_, _ = io.WriteString(w, `{"next":"https://paperless.invalid/api/documents/?page=3","results":[{"id":41,"original_file_name":"first.pdf","modified":"2026-12-01T10:00:00+01:00"},{"id":42,"original_file_name":"streamed.pdf","modified":"2026-12-01T10:00:00+01:00"},{"id":43,"original_file_name":"declared.pdf","modified":"2026-12-01T10:00:00+01:00"},{"id":44,"original_file_name":"last.pdf","modified":"2026-12-01T10:00:00+01:00"}]}`)
 		case "/api/documents/41/download/", "/api/documents/44/download/":
 			_, _ = w.Write(original)
 		case "/api/documents/42/download/":
@@ -82,7 +82,7 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 	cfg := paperlessTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/documents/":
-			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":41,"original_file_name":"first.pdf"}]}`)
+			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":41,"original_file_name":"first.pdf","modified":"2026-12-01T10:00:00+01:00"}]}`)
 		case "/api/documents/41/download/":
 			w.Header().Set("Content-Length", "4096")
 			_, _ = io.WriteString(w, "%PDF-1.4\ncut short")
@@ -109,6 +109,7 @@ type paperlessInventory struct {
 	mu        sync.Mutex
 	documents map[int64]int
 	modified  map[int64]time.Time
+	unrevised map[int64]bool
 	downloads map[int64]int
 	gone      map[int64]bool
 	failing   map[string]bool
@@ -172,7 +173,7 @@ func (p *paperlessInventory) record(request string) {
 
 func newPaperlessInventory(t *testing.T, sizes map[int64]int) (*paperlessInventory, Config) {
 	t.Helper()
-	inventory := &paperlessInventory{documents: map[int64]int{}, modified: map[int64]time.Time{}, downloads: map[int64]int{}, gone: map[int64]bool{}, failing: map[string]bool{}}
+	inventory := &paperlessInventory{documents: map[int64]int{}, modified: map[int64]time.Time{}, unrevised: map[int64]bool{}, downloads: map[int64]int{}, gone: map[int64]bool{}, failing: map[string]bool{}}
 	for id, size := range sizes {
 		inventory.add(id, size)
 	}
@@ -205,6 +206,13 @@ func (p *paperlessInventory) revision(id int64) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return "/" + strconv.FormatInt(p.modified[id].UnixMicro(), 10)
+}
+
+// setUnrevised lists the document id without the time of its last change.
+func (p *paperlessInventory) setUnrevised(id int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.unrevised[id] = true
 }
 
 func (p *paperlessInventory) setGone(id int64, gone bool) {
@@ -295,7 +303,11 @@ func (p *paperlessInventory) serve(w http.ResponseWriter, r *http.Request) {
 	end := min(start+10, len(ids))
 	results := []map[string]any{}
 	for _, id := range ids[start:end] {
-		results = append(results, map[string]any{"id": id, "title": "Document " + strconv.FormatInt(id, 10), "original_file_name": strconv.FormatInt(id, 10) + ".pdf", "modified": p.modified[id].Format(time.RFC3339Nano)})
+		document := map[string]any{"id": id, "title": "Document " + strconv.FormatInt(id, 10), "original_file_name": strconv.FormatInt(id, 10) + ".pdf", "modified": p.modified[id].Format(time.RFC3339Nano)}
+		if p.unrevised[id] {
+			delete(document, "modified")
+		}
+		results = append(results, document)
 	}
 	var next *string
 	if end < len(ids) {
@@ -1718,7 +1730,8 @@ func TestPaperlessKeysNameTheInstance(t *testing.T) {
 // A key names the revision by the time of the document's last change in
 // microseconds since 1970, so the same time in another zone names the same
 // revision. A document listed without that time in RFC 3339 form keeps the
-// key without a revision, and the list does not fail for it.
+// key without a revision; since round 12 of the PR #51 review the poll
+// reports that as a partial poll, with the same candidates.
 func TestPaperlessKeysNameTheRevision(t *testing.T) {
 	t.Parallel()
 	modified := []string{`"2026-12-01T10:00:00.123456+01:00"`, `"2026-12-01T09:00:00.123456Z"`, `"2026-12-01T10:00:00+01:00"`, `null`, `""`, `"2026-12-01 09:00:00"`, `1764579600`, `{"at":"2026-12-01"}`}
@@ -1746,8 +1759,76 @@ func TestPaperlessKeysNameTheRevision(t *testing.T) {
 	for id := len(modified) - 4; id <= len(modified)+1; id++ {
 		want = append(want, strconv.Itoa(id)+"/"+instance)
 	}
-	if err != nil || !slices.Equal(candidateKeys(rows), want) {
+	var partial *PartialError
+	if !errors.As(err, &partial) || !errors.Is(err, errPaperlessNoRevision) || !slices.Equal(candidateKeys(rows), want) {
 		t.Fatalf("keys=%q err=%v, want %q", candidateKeys(rows), err, want)
+	}
+}
+
+// A document that Paperless lists without a readable time of its last change
+// has a key without a revision, so a later change of its original would pass
+// unnoticed, and the source showed ready (PR #51, CodeRabbit review round
+// 12). The poll now reports that as a failure while its other work stands:
+// such a document that was imported is not downloaded again, a new one is,
+// and the sweep moves on.
+func TestPaperlessReportsADocumentListedWithoutARevision(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var downloads []string
+	cfg := paperlessTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/documents/":
+			_, _ = io.WriteString(w, `{"next":"https://paperless.invalid/api/documents/?page=2","results":[{"id":1,"original_file_name":"1.pdf"},{"id":2,"original_file_name":"2.pdf","modified":"2026-12-01T10:00:00.123456+01:00"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/download/"):
+			mu.Lock()
+			downloads = append(downloads, r.URL.Path)
+			mu.Unlock()
+			_, _ = io.WriteString(w, "%PDF-1.4\noriginal\n")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	instance := testPaperlessInstance(t, cfg)
+	imported := func([]string) (map[string]bool, error) {
+		return map[string]bool{"1/" + instance: true}, nil
+	}
+	rows, cursor, err := Paperless(t.Context(), cfg, Cursor{Page: 1}, imported)
+	want := []string{"2/" + instance + "/" + strconv.FormatInt(time.Date(2026, 12, 1, 9, 0, 0, 123456000, time.UTC).UnixMicro(), 10)}
+	var partial *PartialError
+	if !errors.As(err, &partial) || !errors.Is(err, errPaperlessNoRevision) || !slices.Equal(candidateKeys(rows), want) || cursor.Page != 2 {
+		t.Fatalf("keys=%q cursor=%+v err=%v, want keys %q on page 2", candidateKeys(rows), cursor, err, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(downloads, []string{"/api/documents/2/download/"}) {
+		t.Fatalf("downloads %q", downloads)
+	}
+}
+
+// A document listed without a revision set the failure of the poll, so a
+// poll that downloaded nothing and whose sweep did not move, here because
+// the slow list of the newest documents left no time for the sweep, failed
+// as a whole: the worker kept its cursor and waited the growing delay of
+// failed polls, up to an hour, before the next poll (PR #51, found while
+// fixing CodeRabbit review round 12). Such a document now fails no poll: the
+// poll is partial, with the cursor it reached.
+func TestPaperlessDocumentWithoutARevisionFailsNoPoll(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+	inventory.setUnrevised(12)
+	imported := map[string]bool{}
+	for id := 1; id <= 12; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	clock := inventory.timed(t, 40*time.Second, func(request string) time.Duration {
+		if request == "list -id 1" {
+			return 25 * time.Second
+		}
+		return 0
+	})
+	keys, cursor, err := inventory.pollFailing(t, clock, cfg, Cursor{Page: 2}, imported)
+	if !isPartial(err) || !errors.Is(err, errPaperlessNoRevision) || len(keys) != 0 || cursor.Page != 2 || !cursor.PaperlessSweepFirst || !slices.Equal(inventory.seen(), []string{"list -id 1"}) {
+		t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 }
 

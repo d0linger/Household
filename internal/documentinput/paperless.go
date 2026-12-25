@@ -36,6 +36,16 @@ var errPaperlessNotFound = errors.New("paperless resource not found")
 // originals wait; a sweep that started over keeps its new start.
 var errPaperlessNoTime = errors.New("paperless poll ran out of time before the download due in its turn")
 
+// errPaperlessNoRevision reports that Paperless listed a document without a
+// time of its last change in RFC 3339 form. Its key names no revision, so a
+// later change of its original would pass unnoticed: the poll reports that,
+// so that the source does not show itself ready, but it fails no poll. A poll
+// whose only failure it is returns its work as a partial poll, also when it
+// made none, so intake goes on as after a poll that succeeded, and such a
+// document is still imported once. A poll that fails for another reason
+// reports that failure.
+var errPaperlessNoRevision = errors.New("paperless listed a document without a readable modification time, so a later change of its original is not imported")
+
 // paperlessFileLimit bounds one original download.
 const paperlessFileLimit = 10 << 20
 
@@ -261,6 +271,8 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		failedBefore[id] = i + 1
 	}
 	var failure error
+	// unrevised reports whether a list named a document without a revision.
+	unrevised := false
 	// moved reports whether the sweep finished or restarted a page.
 	moved := false
 	downloads := 0
@@ -278,6 +290,11 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		keys := make([]string, len(items))
 		for i, item := range items {
 			keys[i] = paperlessKey(item, instance)
+			if _, ok := paperlessRevision(item); !ok {
+				// Also when it was imported: its later changes are not
+				// noticed.
+				unrevised = true
+			}
 		}
 		known := map[string]bool{}
 		if imported != nil && len(keys) > 0 {
@@ -368,6 +385,9 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	// finish returns the poll's result with its first failure, if any.
 	finish := func() ([]Candidate, Cursor, error) {
 		switch {
+		case failure == nil && unrevised:
+			// The poll's work stands, also when it made none.
+			return out, next, &PartialError{Err: errPaperlessNoRevision}
 		case failure == nil:
 			return out, next, nil
 		case len(out) > 0 || moved:
@@ -538,18 +558,29 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 // then downloaded once more and, being identical, is kept with a receipt for
 // the new key. The same time in another zone gives the same revision. A
 // document listed without a time of its last change in RFC 3339 form has the
-// key "<id>/<instance digest>", and a later change of it is not noticed.
+// key "<id>/<instance digest>", and a later change of it is not noticed; the
+// poll reports such a document (errPaperlessNoRevision).
 func paperlessKey(item paperlessDocument, instance string) string {
 	key := strconv.FormatInt(item.ID, 10) + "/" + instance
+	if revision, ok := paperlessRevision(item); ok {
+		return key + "/" + strconv.FormatInt(revision, 10)
+	}
+	return key
+}
+
+// paperlessRevision returns the time of the document's last change in
+// microseconds since 1970, and whether the list gave that time in RFC 3339
+// form.
+func paperlessRevision(item paperlessDocument) (int64, bool) {
 	var modified string
 	if json.Unmarshal(item.Modified, &modified) != nil {
-		return key
+		return 0, false
 	}
 	at, err := time.Parse(time.RFC3339Nano, modified)
 	if err != nil {
-		return key
+		return 0, false
 	}
-	return key + "/" + strconv.FormatInt(at.UnixMicro(), 10)
+	return at.UnixMicro(), true
 }
 
 // paperlessRejection is the number by which a cursor remembers that the
