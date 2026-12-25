@@ -88,6 +88,20 @@ func (s *Server) recipeImportPreviewCreate(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	// require parsed a native form under a form slot. A multipart body whose
+	// token came in a header is parsed here, under a recipe import slot that
+	// is free again only after the body's temporary files are removed.
+	if r.MultipartForm == nil && multipartForm(r) {
+		if !waitParseSlot(r.Context(), recipeParses) {
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+			<-recipeParses
+		}()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

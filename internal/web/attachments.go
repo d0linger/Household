@@ -81,14 +81,17 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 // any other member unread and reads every other import body, whether its
 // token comes inside it or in a header, under one of importParses, so neither
 // stalled forms elsewhere nor the imports of readers hold the capacity of CSV
-// previews. An upload handler takes one of
-// uploadParses only after its write check, also for a native form, so form
-// traffic of users who cannot upload never holds the capacity of authorized
-// uploads.
+// previews. An upload handler takes one of uploadParses only after its write
+// check, also for a native form, so form traffic of users who cannot upload
+// never holds the capacity of authorized uploads. The recipe import page sends
+// its token in a header, so the recipe import handler parses such a body
+// itself, under one of recipeParses after its write check; a native form that
+// require already parsed takes no second slot.
 var (
 	formParses   = make(chan struct{}, 4)
 	importParses = make(chan struct{}, 4)
 	uploadParses = make(chan struct{}, 4)
+	recipeParses = make(chan struct{}, 4)
 )
 
 // waitParseSlot takes a slot of pool. It reports false, without a slot, when

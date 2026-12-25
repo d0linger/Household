@@ -283,3 +283,127 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 		}
 	})
 }
+
+// recipeImportPreview returns a recipe import preview request with one
+// household-v1 file as the session of f. The recipe import page sends its
+// CSRF token in a header; a native form sends it inside the body.
+func recipeImportPreview(t *testing.T, f *integrationFixture, native bool, wrap func(io.Reader) io.Reader) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	var err error
+	if native {
+		err = form.WriteField("csrf", f.app.Auth.CSRF(f.token, "session"))
+	}
+	if err == nil {
+		err = form.WriteField("profile", "household-v1")
+	}
+	var part io.Writer
+	if err == nil {
+		part, err = form.CreateFormFile("file", "recipes.json")
+	}
+	if err == nil {
+		_, err = part.Write([]byte(`{"format":"household-recipe","version":1,"recipes":[{"title":"Slot soup","servings":"1","ingredients":[],"steps":[]}]}`))
+	}
+	if err == nil {
+		err = form.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/api/v1/recipe-imports/previews", wrap(&body))
+	request.Host = server.Host
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: f.token})
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	if !native {
+		request.Header.Set("X-CSRF-Token", f.app.Auth.CSRF(f.token, "session"))
+	}
+	return request
+}
+
+// The recipe import page sends its CSRF token in a header, so require left the
+// body alone and the handler parsed it under no slot: concurrent imports of a
+// member who may write held any number of parsed bodies at once (PR #51,
+// CodeRabbit review round 9). The handler now parses such a body under one of
+// four recipe import slots, taken after its write check and free again when it
+// returns; a native form, which require parsed under a form slot, takes none.
+func TestRecipeImportParsesUnderSlotsOfItsOwn(t *testing.T) {
+	f := newIntegrationFixture(t)
+	if state := f.app.Store.States()["recipes"]; state.State != "enabled" {
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "recipes", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := 0
+	defer func() {
+		for ; held > 0; held-- {
+			<-recipeParses
+		}
+	}()
+	for ; held < cap(recipeParses); held++ {
+		recipeParses <- struct{}{}
+	}
+
+	t.Run("a native form parsed by require takes no recipe slot", func(t *testing.T) {
+		request := recipeImportPreview(t, f, true, func(body io.Reader) io.Reader { return body })
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.server.Config.Handler.ServeHTTP(response, request)
+		}()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			<-recipeParses
+			held--
+			<-done
+			t.Fatal("a native form that require parsed waited for a recipe slot")
+		}
+		// The recipe API takes exactly one file and one profile, so it refuses
+		// the native form for its CSRF field; what counts here is that the form
+		// was answered without a recipe slot.
+		if response.Code != http.StatusUnprocessableEntity || len(recipeParses) != held || len(formParses) != 0 {
+			t.Fatalf("native form: status %d; %d recipe slots taken, want %d; %d form slots taken, want 0", response.Code, len(recipeParses), held, len(formParses))
+		}
+	})
+
+	t.Run("an import with its token in a header waits for a recipe slot", func(t *testing.T) {
+		read := make(chan struct{})
+		request := recipeImportPreview(t, f, false, func(body io.Reader) io.Reader {
+			return &firstRead{Reader: body, read: read}
+		})
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.server.Config.Handler.ServeHTTP(response, request)
+		}()
+		select {
+		case <-read:
+			<-done
+			t.Fatal("the recipe import read its body before a recipe slot was free")
+		case <-done:
+			t.Fatal("the recipe import did not wait for a recipe slot:", response.Code, response.Body.String())
+		case <-time.After(time.Second):
+		}
+		<-recipeParses
+		held--
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the recipe import did not finish after a recipe slot freed")
+		}
+		if response.Code != http.StatusCreated {
+			t.Fatal("recipe import after a recipe slot freed:", response.Code, response.Body.String())
+		}
+		if len(recipeParses) != held || len(formParses) != 0 {
+			t.Fatalf("the recipe import kept a slot: %d recipe slots taken, want %d; %d form slots taken, want 0", len(recipeParses), held, len(formParses))
+		}
+	})
+}
