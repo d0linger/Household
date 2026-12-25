@@ -4,6 +4,7 @@ package web
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -451,16 +452,21 @@ func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testin
 // their name, original and the time of their last change, the scoped list in
 // id order with page_size and page as Paperless serves them, and original
 // downloads, which it counts. A gone document is listed, but its original
-// answers 404; a broken one's original answers with a server error.
+// answers 404; a broken one's original answers with a server error. A test
+// can have each download run a function before its original is sent. A slow
+// instance sends the headers of each list and original at once and the body
+// after the delay; a broken original then breaks off instead.
 type intakePaperless struct {
-	mu        sync.Mutex
-	names     map[int64]string
-	originals map[int64]string
-	modified  map[int64]time.Time
-	gone      map[int64]bool
-	broken    map[int64]bool
-	downloads map[int64]int
-	server    *httptest.Server
+	mu          sync.Mutex
+	names       map[int64]string
+	originals   map[int64]string
+	modified    map[int64]time.Time
+	gone        map[int64]bool
+	broken      map[int64]bool
+	downloads   map[int64]int
+	downloading func(id int64)
+	slow        time.Duration
+	server      *httptest.Server
 }
 
 func startIntakePaperless(t *testing.T) *intakePaperless {
@@ -523,6 +529,35 @@ func (p *intakePaperless) setBroken(id int64, broken bool) {
 	p.broken[id] = broken
 }
 
+// onDownload has each later download run hook before its original is sent.
+func (p *intakePaperless) onDownload(hook func(id int64)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.downloading = hook
+}
+
+// setSlow has each later list and original send its body delay after its
+// headers, within the poll's request timeout and after the response header
+// timeout.
+func (p *intakePaperless) setSlow(delay time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slow = delay
+}
+
+// pace sends the headers of a slow instance's answer and waits until its body
+// is due.
+func (p *intakePaperless) pace(w http.ResponseWriter) {
+	if p.slow <= 0 {
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	time.Sleep(p.slow)
+}
+
 func (p *intakePaperless) requested(id int64) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -542,8 +577,18 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if p.broken[id] {
+		if p.broken[id] && p.slow <= 0 {
 			http.Error(w, "original unavailable", http.StatusInternalServerError)
+			return
+		}
+		if p.downloading != nil {
+			p.downloading(id)
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(original)))
+		p.pace(w)
+		if p.broken[id] {
+			// Less than the declared length: the download breaks off.
+			_, _ = io.WriteString(w, original[:len(original)/2])
 			return
 		}
 		_, _ = io.WriteString(w, original)
@@ -576,6 +621,7 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 	if end < len(ids) {
 		next = "https://paperless.invalid/api/documents/?page=" + strconv.Itoa(page+1)
 	}
+	p.pace(w)
 	_ = json.NewEncoder(w).Encode(map[string]any{"next": next, "results": results})
 }
 
@@ -1175,5 +1221,133 @@ func TestDocumentInputsWorkerVerifiesLegacyReceiptsAfterAMove(t *testing.T) {
 	}
 	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
 		t.Fatalf("receipts %v, want %v", got, receipts)
+	}
+}
+
+// A look-up of the source's imports that ran into the poll's deadline lost
+// the poll: the worker returned on the expired context before its store. A
+// poll that failed this way kept neither the turn of its two passes nor the
+// originals whose download failed, and one that had downloaded originals did
+// not keep them, so every poll with an equally slow look-up could download and
+// lose them again (PR #51, CodeRabbit review round 11). The store of a
+// Paperless poll now gets time of its own. Each database session ends a
+// statement after 10 seconds, so only a look-up that starts less than 10
+// seconds before the poll's 48-second deadline runs into it. Paperless sends
+// each list and original 13 seconds after the request, within the 15-second
+// request timeout, so the second pass lists 26 seconds into the poll, with
+// its 20-second reserve left, and looks up its documents 39 seconds into it.
+// A table lock, taken during the first pass's download and ended a second
+// and a half after the deadline, makes that look-up wait. In the first poll
+// the original breaks off, so the poll fails as a whole; in the second it
+// comes, so the poll is partial.
+func TestDocumentInputsWorkerStoresAPaperlessPollWhoseLookupRanOutOfTime(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	paperless.add(1, "doc-01.pdf", "%PDF-1.4\npaperless original 1\n")
+	paperless.setBroken(1, true)
+	paperless.setSlow(13 * time.Second)
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	// lock takes the import receipts from every other session until the
+	// lock's transaction ends; its session does not end it for being idle.
+	lock := func() (pgx.Tx, error) {
+		tx, err := f.owner.Begin(f.ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.Exec(f.ctx, `SET LOCAL idle_in_transaction_session_timeout = 0`); err != nil {
+			_ = tx.Rollback(f.ctx)
+			return nil, err
+		}
+		if _, err = tx.Exec(f.ctx, `LOCK TABLE documents.import_receipts IN ACCESS EXCLUSIVE MODE`); err != nil {
+			_ = tx.Rollback(f.ctx)
+			return nil, err
+		}
+		return tx, nil
+	}
+	// watched reports whether a session waited for the import receipts.
+	type watched struct {
+		waited bool
+		err    error
+	}
+	// poll runs a poll of the source at version. The poll's first download
+	// takes the lock, which ends a second and a half after the poll's
+	// deadline: the poll's 48 seconds start with the job's 60-second lease.
+	poll := func(version int64) (watched, error) {
+		t.Helper()
+		held := make(chan watched, 1)
+		var once sync.Once
+		paperless.onDownload(func(int64) {
+			once.Do(func() {
+				tx, err := lock()
+				if err != nil {
+					held <- watched{err: err}
+					return
+				}
+				go func() {
+					var result watched
+					defer func() {
+						_ = tx.Rollback(context.WithoutCancel(f.ctx))
+						held <- result
+					}()
+					var wait float64
+					if result.err = f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM lease_until - interval '10.5 seconds' - clock_timestamp()) FROM core.jobs WHERE kind='document_input' AND state='running'`).Scan(&wait); result.err != nil {
+						return
+					}
+					for until := time.Now().Add(time.Duration(wait * float64(time.Second))); time.Now().Before(until); time.Sleep(min(50*time.Millisecond, time.Until(until))) {
+						if !result.waited {
+							var waiting int
+							if result.err = f.owner.QueryRow(f.ctx, `SELECT count(*) FROM pg_locks WHERE relation='documents.import_receipts'::regclass AND NOT granted`).Scan(&waiting); result.err != nil {
+								return
+							}
+							result.waited = waiting > 0
+						}
+					}
+				}()
+			})
+		})
+		approve(version)
+		tickErr := w.Tick(f.ctx)
+		select {
+		case lookup := <-held:
+			return lookup, tickErr
+		case <-time.After(60 * time.Second):
+			t.Fatal("the poll's first download did not come, or its lock did not end")
+			return watched{}, tickErr
+		}
+	}
+	// The first poll: the newest pass's download breaks off, and the sweep's
+	// look-up runs into the deadline. The poll fails as a whole: the sweep
+	// goes first in the next poll, and the original is remembered.
+	lookup, tickErr := poll(0)
+	if lookup.err != nil || !lookup.waited {
+		t.Fatalf("the first poll's look-up did not wait for the lock: waited=%v err=%v", lookup.waited, lookup.err)
+	}
+	if tickErr != nil {
+		t.Error("first poll:", tickErr)
+	}
+	source := f.intakeSource(t, "paperless")
+	if source.Status != "input_failed" || source.Failures != 1 || source.Cursor.Page != 1 || !source.Cursor.PaperlessSweepFirst || !slices.Equal(source.Cursor.PaperlessFailed, []int64{1}) {
+		t.Errorf("after the first poll: source=%+v", source)
+	}
+	// The second poll: the original comes in the first pass, and the second
+	// pass's look-up runs into the deadline. The poll is partial: the
+	// original is stored with a receipt, and the failure counts.
+	paperless.setBroken(1, false)
+	lookup, tickErr = poll(1)
+	if lookup.err != nil || !lookup.waited {
+		t.Fatalf("the second poll's look-up did not wait for the lock: waited=%v err=%v", lookup.waited, lookup.err)
+	}
+	if tickErr != nil {
+		t.Error("second poll:", tickErr)
+	}
+	if got, want := f.intakeTitles(t), []string{"doc-01.pdf | doc-01.pdf"}; !slices.Equal(got, want) {
+		t.Errorf("second poll imported %q, want %q", got, want)
+	}
+	source = f.intakeSource(t, "paperless")
+	if source.Status != "input_failed" || source.Failures != 2 || source.Cursor.Page != 1 || source.Cursor.PaperlessSweepFirst || len(source.Cursor.PaperlessFailed) != 0 {
+		t.Errorf("after the second poll: source=%+v", source)
+	}
+	if got := paperless.requested(1); got != 2 {
+		t.Errorf("the original was asked for %d times, want 2", got)
 	}
 }

@@ -38,8 +38,15 @@ func (w *Worker) scheduleDocumentInputs(ctx context.Context) error {
 	return err
 }
 
+// documentInputStoreTime is the least time that the store of a Paperless poll
+// gets after the poll: with the poll's 48 seconds it stays within the job's
+// 60-second lease, which the store's transaction checks, and leaves the
+// cleanup of a failed job its time.
+const documentInputStoreTime = 6 * time.Second
+
 func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr error) {
-	ctx, cancel := context.WithTimeout(audit.WithSystem(ctx, "worker"), 48*time.Second)
+	parent := audit.WithSystem(ctx, "worker")
+	ctx, cancel := context.WithTimeout(parent, 48*time.Second)
 	defer cancel()
 	var source, household, adapter, actor string
 	var generation, version int64
@@ -87,7 +94,24 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			return w.importedDocumentKeys(ctx, source, keys)
 		})
 	}
-	if ctx.Err() != nil {
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	if adapter == "paperless" {
+		// A Paperless poll returns what it completed, with its cursor, also
+		// when a look-up of the source's imports ran into the poll's
+		// deadline: as a partial poll, or as a failure that hands on the
+		// turn of its two passes. Its store therefore gets the rest of the
+		// poll's time and at least documentInputStoreTime, instead of ending
+		// with the poll's time.
+		storeUntil, _ := ctx.Deadline()
+		if least := time.Now().Add(documentInputStoreTime); storeUntil.Before(least) {
+			storeUntil = least
+		}
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(parent, storeUntil)
+		defer stop()
+	} else if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	tx, e := audit.Begin(ctx, w.Pool)
