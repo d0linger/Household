@@ -58,6 +58,12 @@ type Store struct {
 	Gate           sync.RWMutex
 	// gatePending counts module changes waiting for or holding Gate.
 	gatePending atomic.Int32
+	// FuelContracts, when set, reports whether the database contract is
+	// still known to hold. While it reports false, Fuel projection and
+	// capture housekeeping do nothing; they ask again right before they
+	// commit derived segments or publish a recognized proposal, because a
+	// build or a recognition can outlast the verdict.
+	FuelContracts func() bool
 }
 type Mutation struct {
 	Data              map[string]json.RawMessage `json:"data"`

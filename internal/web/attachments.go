@@ -561,6 +561,12 @@ func (s *Server) openDownload(r *http.Request) (file *os.File, name, kind string
 	if err != nil {
 		return nil, "", "", err
 	}
+	// Only the Core lookup above names the owning module: a Fuel file follows
+	// the Fuel routes and is not served while the database contract is not
+	// known to hold.
+	if mid == "fuel" && !s.contractsPassed() {
+		return nil, "", "", errFuelContract
+	}
 	m, ok := s.Store.Module(mid)
 	if !ok {
 		return nil, "", "", store.ErrNotFound
@@ -641,6 +647,12 @@ func (s *Server) capturePage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	// A Fuel capture shows a vehicle and its recognized text: like a Fuel
+	// download, it waits for the database contract.
+	if mid == "fuel" && !s.contractsPassed() {
+		s.fail(w, r, errFuelContract)
 		return
 	}
 	m, known := s.Store.Module(mid)

@@ -466,9 +466,21 @@ func fuelSegmentPersist(ctx context.Context, tx pgx.Tx, household string, versio
 	return nil
 }
 
+// fuelContractHeld reports whether FuelContracts holds Fuel background work
+// back. The worker sets the hook to the verdict of the background contract
+// inspection; fuel.module_ready() itself costs too much to evaluate per tick.
+func (s *Store) fuelContractHeld() bool {
+	return s.FuelContracts != nil && !s.FuelContracts()
+}
+
 // Housekeeping advances bounded private projections only. It never invents an
 // actor session, performs a business mutation, or publishes a partial version.
+// While the database contract is not known to hold it neither invalidates nor
+// schedules nor builds anything.
 func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
+	if s.fuelContractHeld() {
+		return nil
+	}
 	if limit <= 0 || limit > 8 {
 		limit = 1
 	}
@@ -510,6 +522,9 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
 }
 
 func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error) {
+	if s.fuelContractHeld() {
+		return false, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -634,6 +649,12 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
  DELETE FROM fuel.consumption_segments cache USING old WHERE cache.id=old.id`, household, vehicle, target, fuelSegmentAlgorithm)
 	if err != nil {
 		return false, err
+	}
+	if s.fuelContractHeld() {
+		// The verdict was withdrawn while the segments were built: the deferred
+		// rollback commits nothing and leaves the job queued, without counting
+		// a failed attempt, for a tick with a current pass.
+		return false, nil
 	}
 	return true, tx.Commit(ctx)
 }
