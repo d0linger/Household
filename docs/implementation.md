@@ -2804,3 +2804,15 @@ Validation of round 8 so far:
 What changes for existing installations: nothing in the stored data. A member who may not write gets the refusal of a CSV import before its file is read, also for a module or entity that does not exist (403 instead of 404). A fifth parallel CSV import waits for an import slot, also one whose token comes in a header. At most twelve multipart bodies, each within the 12 MiB request limit, are held at once: four native forms, four CSV imports and four uploads.
 
 New known limits: four stalled CSV imports of members who may write still make a fifth import wait, as four stalled uploads do for uploads; the server's 30-second read timeout ends each stall.
+
+Round 9 (incremental review of 0ac631f) raised one inline finding and one architecture finding, each checked against the code first:
+
+- [x] Recipe imports (inline): the recipe import page sends its CSRF token in a header, so `require` left the multipart body alone and the handler parsed it under no slot. Concurrent imports of a member who may write could hold any number of parsed bodies at once, each within the 3 MiB the handler allows. The handler now parses such a body under one of four recipe import slots of its own (`recipeParses`), taken after its write check and held until it returns; the slot is free again only after the body's temporary files are removed. A native form that `require` already parsed under a form slot takes no second slot. `TestRecipeImportParsesUnderSlotsOfItsOwn` holds all four recipe slots: an import with its token in a header was read at once on the previous code and now waits for a slot, then finishes and frees it; a native form is answered without a recipe slot.
+- [ ] Paperless (architecture): the same as round 8's look-up finding. Its fix follows with the round-8 Paperless fixes.
+
+Validation of round 9 so far:
+
+- [x] gofmt, `go vet` in both tag sets, gosec with the CI tags and without (0 issues in `internal/web`) and the quick validation pass (8894 translations, 6742 messages, 567 node tests, 125 migration checksums, golangci-lint 2.15.0 with 0 issues in both tag sets, and `go vet` with the unit tests in the Go 1.27.5 Linux image).
+- [x] Against isolated PostgreSQL 18, `TestRecipeImportParsesUnderSlotsOfItsOwn` failed on the previous code in its header subtest, where the import read its body at once, and passes now; `TestNativeCSVImportParsesUnderSlotsOfItsOwn` still passes.
+
+What changes for existing installations: nothing in the stored data. A fifth parallel recipe import from a file waits for a recipe import slot.
