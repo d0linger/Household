@@ -136,3 +136,20 @@ test('Fuel chart coordinates quantize only the picture and retain exact source r
  assert.deepEqual(V.chartPoints([{per_100:'0.00',below_precision:true}],'per_100'),[]);
  assert.equal(V.chartPoints([{energy_kwh:'0'}],'energy_kwh')[0].value,'0');
 });
+
+test('OCR odometer candidates show a decimal reading with the page decimal separator',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8');
+ const context={};vm.createContext(context);
+ vm.runInContext(source.slice(0,source.search(/\(\(\)\s*=>\s*\{/))+'\nthis.result=fuelCaptureCandidateText',context);
+ const text=context.result;
+ // 123.456 is 123456 km grouped and 123.456 km as a decimal. On a German page
+ // the decimal candidate must not look like the grouped one.
+ assert.equal(text('odometer','123456',V),'123456');
+ assert.equal(text('odometer','123.456',V),'123,456');
+ assert.equal(text('total_minor','123456',V),V.minorToMajor('123456'));
+ assert.equal(text('quantity_unit','l',V),'l');
+ assert.equal(text('odometer',undefined,V),null);
+ globalThis.HouseholdI18n={language:()=>'en',t:source=>source};
+ try{assert.equal(text('odometer','123.456',V),'123.456');}finally{delete globalThis.HouseholdI18n;}
+});
