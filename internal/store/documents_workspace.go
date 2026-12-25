@@ -84,12 +84,16 @@ func (s *Store) DocumentContext(ctx context.Context, id auth.Identity) (Record, 
 		return nil, err
 	}
 	defer q.close()
-	// A view saved while views allowed longer searches than the library is
-	// listed with the first value.SearchLimit characters of its search and
-	// marked search_shortened, so selecting it searches instead of failing and
-	// the workspace says that it shortened the search. Only saving the view
-	// again stores the shorter search.
-	views, err := energyRows(q.ctx, q.tx, 100, `SELECT to_jsonb(v) || jsonb_build_object('filters', CASE WHEN char_length(v.filters->>'search') > $3
+	// A view saved while views allowed longer searches than the library keeps
+	// its stored filters in the listing. applied_filters carries them with the
+	// search cut to its first value.SearchLimit characters, and
+	// search_shortened marks the cut, so selecting the view searches instead
+	// of failing and the workspace says that it shortened the search. A
+	// workspace opened before applied_filters existed applies the stored
+	// filters, which the library refuses as it did before, instead of
+	// searching with a shorter term without notice. Only saving the view again
+	// stores the shorter search.
+	views, err := energyRows(q.ctx, q.tx, 100, `SELECT to_jsonb(v) || jsonb_build_object('applied_filters', CASE WHEN char_length(v.filters->>'search') > $3
  THEN jsonb_set(v.filters, '{search}', to_jsonb(left(v.filters->>'search', $3))) ELSE v.filters END,
  'search_shortened', coalesce(char_length(v.filters->>'search') > $3, false))
  FROM documents.saved_views v WHERE household_id=$1 AND user_id=$2 ORDER BY name,id LIMIT 101`, id.HouseholdID, id.UserID, value.SearchLimit)

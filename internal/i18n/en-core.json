@@ -46,6 +46,8 @@
   "Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.": "This entry has since been replaced or discarded and will not be sent. Reload the pending changes.",
   "Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.": "This entry is being sent or discarded elsewhere right now. Reload the pending changes once that has finished.",
   "Dieser Browser kann wartende Änderungen nicht sicher übertragen. Bitte aktualisiere ihn. Verwerfen ist weiterhin möglich.": "This browser cannot send pending changes safely. Please update it. Discarding is still possible.",
+  "Dieser Browser kann Änderungen nicht sicher offline vormerken. Bitte aktualisiere ihn. Deine Formulareingaben bleiben erhalten.": "This browser cannot keep changes offline safely. Please update it. Your form entries are kept.",
+  "Der Server hat nicht innerhalb von %s Sekunden geantwortet.": "The server did not answer within %s seconds.",
   "%s nach oben": "Move %s up",
   "%s nach unten": "Move %s down",
   "%s verschieben": "Move %s",

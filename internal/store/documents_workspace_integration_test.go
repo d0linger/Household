@@ -329,9 +329,12 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 
 // Saved views took searches of up to 200 characters while the library takes
 // value.SearchLimit, so selecting such a view failed every time. Saving uses
-// the library rule now, and a view saved before is listed with the part of its
-// search that the library accepts and marked as shortened, so the workspace
-// can say so instead of searching with the shorter term silently.
+// the library rule now. A view saved before keeps its stored filters in the
+// listing, and its applied filters hold the part of its search that the
+// library accepts, marked as shortened, so the workspace can say so instead
+// of searching with the shorter term silently. The household quota of 100
+// views and 100 rules refuses only new ones: a view saved under the user's
+// own existing name and an updated rule need no room.
 func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	f := newRecipeExpansionFixture(t)
 	long := strings.Repeat("ä", value.SearchLimit+1)
@@ -347,21 +350,33 @@ func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	searches, shortened := map[string]string{}, map[string]bool{}
+	searches, storedSearches, shortened := map[string]string{}, map[string]string{}, map[string]bool{}
+	var appliedBefore map[string]any
 	for _, view := range context["views"].([]Record) {
+		name := String(view["name"])
+		applied, _ := view["applied_filters"].(map[string]any)
 		filters, _ := view["filters"].(map[string]any)
-		search, _ := filters["search"].(string)
-		searches[String(view["name"])] = search
-		shortened[String(view["name"])], _ = view["search_shortened"].(bool)
-		if String(view["name"]) == "Saved before" && filters["document_type"] != "invoice" {
-			t.Fatal("listing the view changed its other filters", filters)
+		searches[name], _ = applied["search"].(string)
+		storedSearches[name], _ = filters["search"].(string)
+		shortened[name], _ = view["search_shortened"].(bool)
+		if name == "Saved before" {
+			appliedBefore = applied
+			if filters["document_type"] != "invoice" {
+				t.Fatal("listing the view changed its stored filters", filters)
+			}
 		}
 	}
-	if searches["At the limit"] != long[:len(long)-len("ä")] {
-		t.Fatal("a search at the limit was changed", len([]rune(searches["At the limit"])))
+	// A workspace opened before applied_filters existed reads filters. It gets
+	// the stored search, which the library refuses as it did before, and not
+	// a shorter search without notice.
+	if storedSearches["Saved before"] != old {
+		t.Fatalf("the older view lists a stored search of %d characters, want %d", len([]rune(storedSearches["Saved before"])), len([]rune(old)))
 	}
-	if searches["Saved before"] != old[:value.SearchLimit*len("ö")] {
-		t.Fatalf("the older view lists %d characters, want %d", len([]rune(searches["Saved before"])), value.SearchLimit)
+	if searches["At the limit"] != long[:len(long)-len("ä")] || storedSearches["At the limit"] != searches["At the limit"] {
+		t.Fatal("a search at the limit was changed", len([]rune(searches["At the limit"])), len([]rune(storedSearches["At the limit"])))
+	}
+	if searches["Saved before"] != old[:value.SearchLimit*len("ö")] || appliedBefore["document_type"] != "invoice" {
+		t.Fatalf("the older view applies %d characters and %v, want %d and its other filters", len([]rune(searches["Saved before"])), appliedBefore, value.SearchLimit)
 	}
 	if !shortened["Saved before"] || shortened["At the limit"] {
 		t.Fatal("the listing does not mark exactly the view whose search it shortened", shortened)
@@ -375,8 +390,31 @@ func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, adopted)); err != nil {
 		t.Fatal("saving a view under its existing name in a household with 100 views was refused:", err)
 	}
-	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", value.UUID(), 0, Record{"name": "One too many", "filters": Record{}})); err == nil {
-		t.Fatal("a view under a new name was saved in a household with 100 views")
+	quota := func(err error) bool {
+		var invalid Invalid
+		return errors.As(err, &invalid) && invalid.Message == "Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", value.UUID(), 0, Record{"name": "One too many", "filters": Record{}})); !quota(err) {
+		t.Fatal("a view under a new name was saved in a household with 100 views:", err)
+	}
+	// Only the user's own views count as existing names: another member's view
+	// of the same name does not make room for this user's new view.
+	uid, member := value.UUID(), value.UUID()
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.users(id,username,display_name,password_hash,must_change_password)
+ SELECT $1,$2,'Second viewer',password_hash,false FROM core.users WHERE id=$3`, uid, "document-viewer-"+uid, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.memberships(id,household_id,user_id,role) VALUES($1,$2,$3,'editor')`, member, f.identity.HouseholdID, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `DELETE FROM documents.saved_views WHERE household_id=$1 AND user_id=$2 AND name='Filler 98'`, f.identity.HouseholdID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) VALUES($1,$2,'Shared name','{}'::jsonb)`, f.identity.HouseholdID, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, Record{"name": "Shared name", "filters": Record{}})); !quota(err) {
+		t.Fatal("another member's view of the same name made room for a new view in a household with 100 views:", err)
 	}
 	var count int
 	var stored string
@@ -385,5 +423,25 @@ func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
 	}
 	if count != 100 || stored != searches["Saved before"] {
 		t.Fatalf("the household holds %d views and the adopted view searches %d characters, want 100 and %d", count, len([]rune(stored)), value.SearchLimit)
+	}
+	// A rule is updated by its id, also when the household holds 100 rules;
+	// only a new rule needs room.
+	rule := documentNativeWrite(t, f, "rule_save", "", 0, Record{"name": "Kept rule", "contains_text": "Rechnung", "document_type": "invoice", "issuer": "", "category": "", "enabled": true})
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.rules(household_id,name,contains_text,document_type,created_by) SELECT $1,'Filler rule '||g,'Filler '||g,'other',$2 FROM generate_series(1,99) g`, f.identity.HouseholdID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "rule_save", String(rule["id"]), 1, Record{"name": "Kept rule", "contains_text": "Rechnung 2027", "document_type": "invoice", "issuer": "", "category": "", "enabled": true})); err != nil {
+		t.Fatal("updating a rule in a household with 100 rules was refused:", err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "rule_save", "", 0, Record{"name": "One rule too many", "contains_text": "Neu", "document_type": "other", "issuer": "", "category": "", "enabled": true})); !quota(err) {
+		t.Fatal("a new rule was saved in a household with 100 rules:", err)
+	}
+	var rules int
+	var contains string
+	if err := f.owner.QueryRow(f.ctx, `SELECT count(*), max(contains_text) FILTER (WHERE id=$2) FROM documents.rules WHERE household_id=$1`, f.identity.HouseholdID, String(rule["id"])).Scan(&rules, &contains); err != nil {
+		t.Fatal(err)
+	}
+	if rules != 100 || contains != "Rechnung 2027" {
+		t.Fatalf("the household holds %d rules and the updated rule matches %q, want 100 and %q", rules, contains, "Rechnung 2027")
 	}
 }

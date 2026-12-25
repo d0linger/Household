@@ -166,6 +166,48 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
   must((await queueEntries()).length===0,'Parallel review check leaves no pending changes');
   await first.close();
  }
+ // A send that gets no answer ends after its time limit: the entry stays queued with Send and Discard back, and its lock is released, so another review can discard it.
+ {
+  const stamp=Date.now(),reviewed='Ohne Antwort '+stamp,silent=await context.newPage(),other=await context.newPage(),held=[];
+  for(const tab of [silent,other])tab.on('pageerror',error=>report.errors.push(String(error)));
+  await page.goto(itemURL);must((await queueEntries()).length===0,'Unanswered send check starts without pending changes');const before=await editForm.locator('[name=name]').inputValue();
+  await context.setOffline(true);await editForm.locator('[name=name]').fill(reviewed);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();const [queued]=await waitForQueue(1);await context.setOffline(false);
+  const isEntry=url=>url.pathname===queued.url;
+  // The silent tab's PATCH gets no answer until the check ends. Its clock is fake, so the time limit passes at once.
+  await silent.route(isEntry,async route=>{if(route.request().method()!=='PATCH')return route.continue().catch(()=>{});await new Promise(resolve=>held.push(resolve));await route.abort('failed').catch(()=>{});});
+  await silent.clock.install();
+  for(const tab of [silent,other]){await tab.goto(base+'/settings');await tab.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await tab.locator('.queue-entry').filter({hasText:reviewed}).waitFor();}
+  const entry=silent.locator('.queue-entry').filter({hasText:reviewed}),send=entry.getByRole('button',{name:'Geprüft übertragen',exact:true}),discard=entry.getByRole('button',{name:'Verwerfen',exact:true});
+  const sent=silent.waitForRequest(request=>request.method()==='PATCH'&&isEntry(new URL(request.url())));await send.click();await sent;
+  await silent.clock.fastForward(40000);
+  must(await send.isDisabled()&&await discard.isDisabled()&&(await queueEntries()).some(item=>item.name===reviewed),'A send without an answer keeps its entry locked while it waits');
+  await silent.clock.fastForward(6000);
+  for(let attempt=0;attempt<100&&await send.isDisabled();attempt++)await silent.waitForTimeout(50);
+  must(await send.isEnabled()&&await discard.isEnabled()&&(await silent.locator('#toast').textContent())==='Der Server hat nicht innerhalb von 45 Sekunden geantwortet. · Eintrag bleibt zur Prüfung erhalten.'&&(await queueEntries()).some(item=>item.name===reviewed),'A send without an answer ends after 45 seconds, keeps the entry and returns Send and Discard');
+  const otherEntry=other.locator('.queue-entry').filter({hasText:reviewed});await otherEntry.getByRole('button',{name:'Verwerfen',exact:true}).click();
+  for(let attempt=0;attempt<100&&await otherEntry.count();attempt++)await other.waitForTimeout(50);
+  must(!(await otherEntry.count())&&(await queueEntries()).length===0,'The ended send releases the entry, so another review can discard it');
+  for(const open of held.splice(0))open();
+  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===before,'The unanswered send saved nothing');
+  await silent.close();await other.close();
+ }
+ // A browser without Web Locks queues nothing, so it never holds work it cannot send safely; an entry queued earlier stays discardable there.
+ {
+  const stamp=Date.now(),refused='Ohne Sperren '+stamp,earlier='Vorher vorgemerkt '+stamp,plain=await context.newPage(),plainForm=plain.locator('form[data-method=PATCH]');
+  plain.on('pageerror',error=>report.errors.push(String(error)));
+  await plain.addInitScript(()=>{delete Navigator.prototype.locks;});
+  await page.goto(itemURL);await plain.goto(itemURL);must(await plain.evaluate(()=>!('locks' in navigator))&&(await queueEntries()).length===0,'The check browser has no Web Locks and starts without pending changes');
+  const toast=plain.locator('#toast'),refusal='Dieser Browser kann Änderungen nicht sicher offline vormerken. Bitte aktualisiere ihn. Deine Formulareingaben bleiben erhalten.';
+  await context.setOffline(true);await plainForm.locator('[name=name]').fill(refused);await plainForm.getByRole('button',{name:'Änderungen speichern'}).click();
+  for(let attempt=0;attempt<100&&(await toast.textContent())!==refusal;attempt++)await plain.waitForTimeout(50);
+  must((await toast.textContent())===refusal&&(await queueEntries()).length===0&&await plainForm.locator('[name=name]').inputValue()===refused,'A browser without Web Locks refuses to queue a change and keeps the form entries');
+  await editForm.locator('[name=name]').fill(earlier);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();await waitForQueue(1);await context.setOffline(false);
+  await plain.goto(base+'/settings');await plain.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();const entry=plain.locator('.queue-entry').filter({hasText:earlier});await entry.waitFor();
+  must(await entry.getByRole('button',{name:'Geprüft übertragen',exact:true}).count()===0&&await entry.getByText('Dieser Browser kann wartende Änderungen nicht sicher übertragen. Bitte aktualisiere ihn. Verwerfen ist weiterhin möglich.',{exact:true}).count()===1,'A browser without Web Locks offers no send for an entry queued earlier and says why');
+  await entry.getByRole('button',{name:'Verwerfen',exact:true}).click();for(let attempt=0;attempt<100&&await entry.count();attempt++)await plain.waitForTimeout(50);
+  must(!(await entry.count())&&(await queueEntries()).length===0,'A browser without Web Locks can still discard an entry queued earlier');
+  await plain.close();
+ }
  if(process.env.HOUSEHOLD_LOAD_CHECK==='1'){report.load=await require('./load-check.cjs')(page,bootstrap);must(true,'Bounded 1000-row concurrent workload meets recorded local latency budgets');}
  await require('./browser-public-cache.cjs')(page);must(true,'Service worker caches exactly eight anonymous locale shells, hashed public assets and one bounded language preference');
  await context.setOffline(true);await page.goto(base+'/unavailable-while-offline');await page.getByRole('heading',{name:'Du bist offline'}).waitFor();await shot('09-offline-shell-mobile');await context.setOffline(false);

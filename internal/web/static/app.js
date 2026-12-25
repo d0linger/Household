@@ -269,9 +269,19 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     }
     return key;
   }
+  // Sending and discarding one entry are serialized across tabs and reviews by
+  // a Web Lock that a send holds from its claim until it ends. A discard or a
+  // second send while one runs is refused rather than queued, and the lock of a
+  // closed or crashed tab is released, so an interrupted entry stays sendable
+  // and discardable. A browser without Web Locks (every current browser has
+  // them) queues nothing and its reviews offer no send, so it never holds work
+  // it cannot send safely; an entry queued earlier stays discardable there.
+  const entryLocks = Boolean(navigator.locks?.request), entryBusy = Symbol('busy');
+  const withEntry = (key, work) => entryLocks ? navigator.locks.request('household-offline-entry:' + key, {ifAvailable: true}, lock => lock ? work() : entryBusy) : work();
   async function queueMutation(url, method, body, key, draft) {
     if (financialMutation(url)) throw new Error((_householdText_app_js('Ausgaben werden nicht auf diesem Gerät vorgemerkt. Verbindung wiederherstellen und den unveränderten Vorgang erneut prüfen. Deine Formulareingaben bleiben erhalten.')));
     if (!user || localStorage.getItem('household-offline-owner') !== user) throw new Error((_householdText_app_js('Offline-Speicherung ist auf diesem Gerät nicht aktiviert.')));
+    if (!entryLocks) throw new Error((_householdText_app_js('Dieser Browser kann Änderungen nicht sicher offline vormerken. Bitte aktualisiere ihn. Deine Formulareingaben bleiben erhalten.')));
     const fingerprint = mutationFingerprint(url, method, body), db = await dbPromise, replaced = [];
     // One read-write transaction checks and adds atomically; add never replaces an entry.
     const outcome = await new Promise((resolve, reject) => {
@@ -331,14 +341,6 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       tx.oncomplete = () => resolve(queued); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
     });
   }
-  // Sending and discarding one entry are serialized across tabs and reviews by
-  // a Web Lock that a send holds from its claim until it ends. A discard or a
-  // second send while one runs is refused rather than queued, and the lock of a
-  // closed or crashed tab is released, so an interrupted entry stays sendable
-  // and discardable. Without Web Locks (every current browser has them) reviews
-  // offer no send, so no send runs while an entry is discarded.
-  const entryLocks = Boolean(navigator.locks?.request), entryBusy = Symbol('busy');
-  const withEntry = (key, work) => entryLocks ? navigator.locks.request('household-offline-entry:' + key, {ifAvailable: true}, lock => lock ? work() : entryBusy) : work();
   const savedKey = 'household-saved';
   const rememberSaved = () => {try {sessionStorage.setItem(savedKey, JSON.stringify({user, path: location.pathname, until: Date.now() + 10000}));} catch {}};
   // A queued create starts the next draft from the rendered defaults, as a reload does online.
@@ -346,11 +348,22 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if (method !== 'POST' || !/^\/api\/v1\/m\/[^/]+\/[^/]+$/.test(url)) return;
     form.reset(); all('[data-time]', form).forEach(localTime);
   }
-  async function request(url, method, body, key) {
-    const response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body)});
-    const result = await response.json().catch(() => ({error:(_householdText_app_js('Unerwartete Serverantwort'))}));
-    if (!response.ok) {const error = new Error(result.error || (_householdText_app_js('Vorgang fehlgeschlagen'))); error.status = response.status; throw error;}
-    return result;
+  // A reviewed send ends after sendLimit without an answer, so it releases the
+  // entry's Web Lock and leaves the entry queued under its key: sending it
+  // again repeats nothing, because the server answers a known key with its
+  // first result. The server stops writing after 30 seconds, so the limit never
+  // cuts off an answer that is still coming.
+  const sendLimit = 45000;
+  async function request(url, method, body, key, limit = 0) {
+    const controller = limit ? new AbortController() : null, timer = controller ? setTimeout(() => controller.abort(), limit) : 0;
+    try {
+      let response;
+      try {response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body),...(controller ? {signal: controller.signal} : {})});}
+      catch (error) {if (controller?.signal.aborted) throw new Error((_householdText_app_js('Der Server hat nicht innerhalb von %s Sekunden geantwortet.', limit / 1000))); throw error;}
+      const result = await response.json().catch(() => ({error:(_householdText_app_js('Unerwartete Serverantwort'))}));
+      if (!response.ok) {const error = new Error(result.error || (_householdText_app_js('Vorgang fehlgeschlagen'))); error.status = response.status; throw error;}
+      return result;
+    } finally {clearTimeout(timer);}
   }
   function formBody(form) {const fields = new FormData(form); const data = {};
     const targets=actionTargets(form.getAttribute('action')),targetGenerations={};
@@ -521,7 +534,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           const recovery=financialRecovery(entry.url),open=document.createElement('a');open.className='button';open.href=recovery.url;open.target='_blank';open.rel='noopener';open.textContent=recovery.label;actions.append(open);
         }
         if(valid&&!entryLocks){const p=document.createElement('p');p.textContent=(_householdText_app_js('Dieser Browser kann wartende Änderungen nicht sicher übertragen. Bitte aktualisiere ihn. Verwerfen ist weiterhin möglich.'));article.append(p);}
-        else if(valid){send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;discard.disabled=true;let outcome;try{outcome=await withEntry(entry.key,async()=>{let mark='';try{mark=await claimQueued(entry);if(!mark)return 'gone';await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));return 'sent';}catch(error){return {error,kept:mark?await releaseQueued(entry.key,mark).catch(()=>true):true};}});}catch(error){outcome={error,kept:true};}
+        else if(valid){send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;discard.disabled=true;let outcome;try{outcome=await withEntry(entry.key,async()=>{let mark='';try{mark=await claimQueued(entry);if(!mark)return 'gone';await request(entry.url,entry.method,entry.body,entry.key,sendLimit);await queueOp('readwrite',store=>store.delete(entry.key));return 'sent';}catch(error){return {error,kept:mark?await releaseQueued(entry.key,mark).catch(()=>true):true};}});}catch(error){outcome={error,kept:true};}
           if(outcome==='sent'){article.remove();toast((_householdText_app_js('Änderung übernommen.')));return;}
           if(outcome==='gone'){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();discard.disabled=false;const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}
           if(outcome===entryBusy){send.disabled=false;discard.disabled=false;toast((_householdText_app_js('Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.')));return;}
