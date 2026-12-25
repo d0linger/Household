@@ -93,10 +93,20 @@ func TestTodayOpenTasksCarryCompletionFacts(t *testing.T) {
 	if response.StatusCode != 200 {
 		t.Fatalf("completion with Today's facts: %d %s", response.StatusCode, raw)
 	}
+	// The completed task must be found: a check that only looks at matching items passes when it is missing.
 	_, completed := read()
-	for _, done := range completed.Items {
-		if done.ID == open.ID && (done.Version != nil || done.RequiredOpen != nil || done.PrerequisitesMet != nil) {
-			t.Fatalf("completed tasks must not offer completion facts: %+v", done)
+	var done *item
+	for i := range completed.Items {
+		if completed.Items[i].ID == open.ID {
+			done = &completed.Items[i]
+		}
+	}
+	if completed.State != "ready" || done == nil {
+		t.Fatalf("completed task missing from Today's completed section: %+v", completed)
+	}
+	for _, other := range completed.Items {
+		if other.Version != nil || other.RequiredOpen != nil || other.PrerequisitesMet != nil {
+			t.Fatalf("completed tasks must not offer completion facts: %+v", other)
 		}
 	}
 }
