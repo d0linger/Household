@@ -872,17 +872,40 @@ func TestPaperlessNewestDocumentsAfterAFailureStillDownload(t *testing.T) {
 	}
 }
 
+// One large original among the newest documents used up their 15 MiB share,
+// so the newest documents after it waited until the sweep reached their
+// page. While the worker could not store that original, for want of room in
+// the storage quota, the sweep stayed on the page that lists it, and they
+// waited as long. Whenever their own pass is cut short, not only after a
+// failed download, the newest documents now also get what the poll has left
+// after the sweep, newest first.
+func TestPaperlessNewestDocumentsAfterALargeOriginalStillDownload(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 25, 64))
+	inventory.add(16, 6<<20)
+	imported := map[string]bool{}
+	for id := 1; id <= 20; id++ {
+		imported[strconv.Itoa(id)] = id != 16
+	}
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 2}, imported)
+	if !slices.Equal(keys, []string{"16", "25", "24", "23", "22", "21"}) || cursor.Page != 3 {
+		t.Fatalf("keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	}
+}
+
 // A failure of the sweep, of its page list or of one of its originals,
 // failed the poll and dropped the newest documents the poll had downloaded.
 // They are kept, and so is the rest of the sweep page; a page that lists a
-// failed original stays the sweep's page.
+// failed original stays the sweep's page. The newest documents, cut short by
+// their five downloads, also get what the sweep leaves: all of its share when
+// its page list fails.
 func TestPaperlessKeepsWhatItDownloadedWhenTheSweepFails(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		failing string
 		keys    []string
 	}{
-		"page list": {"list id 1", []string{"3", "4", "5", "6", "7"}},
+		"page list": {"list id 1", []string{"3", "4", "5", "6", "7", "12", "11", "10", "9", "8"}},
 		"original":  {"download 8", []string{"3", "4", "5", "6", "7", "1", "2", "9", "10"}},
 	} {
 		t.Run(name, func(t *testing.T) {

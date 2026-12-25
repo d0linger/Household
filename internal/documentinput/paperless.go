@@ -35,8 +35,8 @@ const paperlessFileLimit = 10 << 20
 // The newest documents get at most paperlessNewestDownloads of them and
 // paperlessNewestBytes, so new documents cannot hold back the sweep, which
 // gets the rest. Each share has room for an original of the largest size.
-// After a failed download of a newest original, the newest documents also get
-// what the sweep leaves.
+// When their share, their time or a failed download cuts the newest documents
+// short, they also get what the sweep leaves.
 const (
 	paperlessPollDownloads   = 10
 	paperlessPollBytes       = 30 << 20
@@ -96,9 +96,9 @@ type paperlessDocument struct {
 // sweep reads its page whatever the newest documents did, and a failed
 // original is asked for again by the next poll, its sweep page staying the
 // sweep's page until then. A failed newest original can use up the newest
-// documents' time or downloads; after one, the newest documents also get what
-// the poll has left after the sweep, newest first, so the ones after it still
-// download.
+// documents' time or downloads, and a large one their bytes; whenever their
+// pass is cut short, the newest documents also get what the poll has left
+// after the sweep, newest first, so the ones after it still download.
 // The poll returns its first failure, as a PartialError with the candidates
 // and cursor of the work it completed (a candidate, or a sweep page finished
 // or restarted), or else with the cursor it started from. A failure to look
@@ -281,6 +281,9 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		return out, next, nil
 	}
 	var newest []paperlessDocument
+	// newestComplete reports whether the newest documents' pass handled them
+	// all.
+	newestComplete := true
 	if !late(paperlessNewestReserve) {
 		// The newest documents use only time that leaves the sweep its page
 		// list. With less time left they could start no download after their
@@ -295,20 +298,21 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			failure = err
 		} else {
 			slices.SortFunc(newest, func(a, b paperlessDocument) int { return cmp.Compare(a.ID, b.ID) })
-			if _, err = fetch(newest, paperlessNewestDownloads, paperlessNewestBytes, paperlessNewestReserve); err != nil {
+			if newestComplete, err = fetch(newest, paperlessNewestDownloads, paperlessNewestBytes, paperlessNewestReserve); err != nil {
 				return nil, cursor, err
 			}
 		}
 	}
 	// retry gives the newest documents what the poll has left after the
-	// sweep, newest first, when the download of one of them failed: a failed
-	// original can use up their time or downloads, and the sweep page that
-	// lists it stays the sweep's page, so the documents after it could
-	// otherwise wait as long as it fails. Failed originals are not asked for
-	// again before the next poll.
-	newestFailed := len(failed) > 0
+	// sweep, newest first, when their own pass was cut short: a failed
+	// original can use up their time or downloads, and one large original
+	// their bytes. The sweep page that lists such an original can stay the
+	// sweep's page, as it does while the download fails or while the worker
+	// cannot store the original, so the documents after it could otherwise
+	// wait as long. Originals that this poll downloaded or failed to download
+	// are not asked for again before the next poll.
 	retry := func() error {
-		if !newestFailed || late(paperlessRequestReserve) {
+		if newestComplete || late(paperlessRequestReserve) {
 			return nil
 		}
 		slices.Reverse(newest)
