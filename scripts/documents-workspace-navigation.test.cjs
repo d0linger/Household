@@ -237,3 +237,29 @@ test('A repeated scan request sends exactly the pages sent first, even after the
  const [first,repeat]=server.commands.filter(command=>command.action==='scan_process');
  assert.equal(repeat.key,first.key);assert.deepEqual(repeat.data.pages,first.data.pages);assert.equal(first.data.pages.length,2);assert.equal(server.inserts.scans,1);
 });
+test('An accepted command whose answer cannot be read stays pending, and its repeat loads the stored result',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review'});await ui.settle();
+ ui.type('title','Garantie Waschmaschine');server.next.push({unreadable:true});
+ await ui.click('Dokument anlegen');
+ assert.equal(server.inserts.documents,1);assert.deepEqual(ui.assigned,[],'No review page opens without the saved id');
+ assert.ok(ui.retryShown);assert.equal(ui.error,'Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden.');
+ await ui.click('Dokument anlegen');assert.equal(server.commands.length,1,'The unread result still locks new commands');
+ await ui.press('doc-retry');
+ assert.equal(server.commands[1].key,server.commands[0].key);assert.equal(server.inserts.documents,1);
+ assert.equal(ui.assigned.length,1);assert.equal(reviewId(ui.assigned[0]),[...server.docs.keys()][0]);
+});
+test('A first refusal whose answer cannot be read names the refusal and offers no retry',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review'});await ui.settle();
+ ui.type('title','Kaufvertrag');server.next.push({status:422,unreadable:true});
+ await ui.click('Dokument anlegen');
+ assert.equal(ui.error,'Vorgang abgewiesen (422). Aktuellen Stand prüfen.');assert.equal(ui.retryShown,false);assert.equal(server.inserts.documents,0);
+ server.next.push({status:502,unreadable:true});await ui.click('Dokument anlegen');
+ assert.equal(ui.error,'Antwort unlesbar. Unverändert wiederholen.');assert.ok(ui.retryShown,'A server error keeps the same request');
+});
+test('A preview whose answer cannot be read says so and is simply created again',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'library',docs:[reviewedDocument('document-a',3)]});await ui.settle();
+ ui.check('select_document-a');await ui.click('Metadaten im Stapel ändern');ui.check('change_category');ui.type('category','Wohnen');
+ server.next.push({unreadable:true});await ui.click('Vorschau erstellen');
+ assert.equal(ui.error,'Antwort konnte nicht gelesen werden.');assert.equal(ui.retryShown,false);assert.equal(ui.buttons('Geprüfte Änderung übernehmen').length,0);
+ await ui.click('Vorschau erstellen');assert.equal(ui.error,null);assert.ok(ui.buttons('Geprüfte Änderung übernehmen').length);
+});

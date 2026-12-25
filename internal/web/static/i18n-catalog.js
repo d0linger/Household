@@ -8034,6 +8034,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Vorgang ": "Operation ",
   "Vorgang abgewiesen (": "Operation rejected (",
   "Vorgang angenommen": "Operation accepted",
+  "Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden.": "The operation was accepted, but its response is unreadable. Retry without changes to load the result.",
   "Vorgang angenommen. Aktuelle Finanzwerte werden erst nach erneutem berechtigten Laden angezeigt.": "Operation accepted. Current finance values will appear only after reloading with current authorization.",
   "Vorgang angenommen. Die bisherige Auswahl ist noch nicht neu geladen.": "Operation accepted. The previous selection has not yet been reloaded.",
   "Vorgang bestätigen": "Confirm operation",
