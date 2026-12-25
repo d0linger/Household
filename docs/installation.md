@@ -77,7 +77,7 @@ Der Dienst `backup` übernimmt die Namen, die in `compose.yaml` unter `backup` �
 env | cut -d= -f1 | grep -E '^(HOUSEHOLD_|RESTIC_|POSTGRES_PASSWORD$|TZ$|SSL_CERT_|(HTTPS?|NO)_PROXY$|(https?|no)_proxy$)'
 ```
 
-Steht ein ausgegebener Name unter `backup` → `environment`, entferne ihn vor `docker compose up -d` mit `unset NAME`. Sonst arbeitet `backup` mit dem Wert aus der Shell. Mit einem falschen Repository-Passwort etwa schlagen die Sicherungen fehl, bis der Wert korrigiert ist, und verpasste Sicherungen lassen sich nicht nachholen.
+Steht ein ausgegebener Name unter `backup` → `environment`, entferne ihn vor `docker compose up -d` mit `unset NAME`. Sonst arbeitet `backup` mit dem Wert aus der Shell. Mit einem falschen Repository-Passwort etwa schlagen die Sicherungen fehl, bis der Wert korrigiert ist, und verpasste Sicherungen lassen sich nicht nachholen. Stoße deshalb nach einem Update, das den Dienst `backup` neu erstellt, unter **Einstellungen → Sicherung** **Jetzt sichern** und danach beim neuen Wiederherstellungspunkt **Prüfen** an. So laufen Sicherung und Probewiederherstellung einmal mit den wirksamen Einstellungen, bevor du dich auf sie verlässt.
 
 ## Backups
 
