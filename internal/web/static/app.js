@@ -482,14 +482,17 @@ addEventListener('resize', () => {
     const cut=raw.lastIndexOf(' ',57);
     return raw.slice(0,cut>20?cut:57)+'…';
   };
+  // A running deletion marks its button busy without disabling it (HouseholdPending.busy), so focus
+  // stays on the button during the request and after a failure; repeated presses are ignored here.
   all('[data-delete]').forEach(button => button.addEventListener('click',async () => {
-    if(button.disabled)return;
+    const running=()=>button.disabled||button.getAttribute('aria-busy')==='true';
+    if(running())return;
     const name=recordName(button.dataset.name);
     const confirmed=await window.HouseholdConfirm({title:name?_householdText_app_js('„%s“ löschen?',name):_householdText_app_js('Eintrag löschen?'),body:_householdText_app_js('Verknüpfte Daten können betroffen sein. Dieser Vorgang kann nicht rückgängig gemacht werden.'),confirm:_householdText_app_js('Löschen')});
-    if(!confirmed||button.disabled)return;
-    button.disabled=true;button.setAttribute('aria-busy','true');
+    if(!confirmed||running())return;
+    window.HouseholdPending.busy(button,true);
     try{await request(button.dataset.delete,'DELETE',{data:{},version:Number(button.dataset.version),generation:Number(button.dataset.generation)},crypto.randomUUID());location.assign(button.dataset.return);}
-    catch(error){toast(error.message);button.disabled=false;button.removeAttribute('aria-busy');}
+    catch(error){toast(error.message);window.HouseholdPending.busy(button,false);}
   }));
   // One-shot confirmation for an edit that reloads the record page; it stores no record content.
   try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');sessionStorage.removeItem(savedKey);if(saved&&saved.user===user&&saved.path===location.pathname&&saved.until>Date.now())toast((_householdText_app_js('Änderungen gespeichert.')));}catch{}

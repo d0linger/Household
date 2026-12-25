@@ -179,6 +179,25 @@ async function checkConfirmations(page, fixture) {
     must(await page.evaluate(() => document.activeElement?.matches('[data-delete]')), 'Focus returns to the delete button: ' + label);
   }
   await page.setViewportSize(viewports.desktop);
+  // A confirmed deletion keeps focus on its button while the request runs and after it fails.
+  let releaseDelete;
+  const deleteHeld = new Promise(resolve => { releaseDelete = resolve; });
+  const failDelete = async route => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    await deleteHeld;
+    return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Vorübergehend nicht erreichbar'})});
+  };
+  await page.route('**/api/v1/m/shopping/stores/' + fixture.disposable, failDelete);
+  const deleting = page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/v1/m/shopping/stores/' + fixture.disposable));
+  await page.locator('[data-delete]').click();
+  await answerConfirm(page, true, '„' + fixture.disposableName + '“ löschen?');
+  await deleting;
+  must(await page.evaluate(() => document.activeElement?.matches('[data-delete]')), 'Focus stays on the delete button while the deletion runs');
+  releaseDelete();
+  await page.locator('#toast:not([hidden])').waitFor();
+  must(await page.evaluate(() => document.activeElement?.matches('[data-delete]') && document.activeElement.getAttribute('aria-busy') === null), 'After a failed deletion focus is still on the delete button, ready for another try');
+  await page.unroute('**/api/v1/m/shopping/stores/' + fixture.disposable, failDelete);
+  must(new URL(page.url()).pathname === '/m/shopping/stores/' + fixture.disposable && (await api(page, 'GET', '/api/v1/m/shopping/stores/' + fixture.disposable)).status === 200, 'The failed deletion kept the record');
   await page.locator('[data-delete]').click();
   await Promise.all([page.waitForURL(url => url.pathname === '/m/shopping/stores'), answerConfirm(page, true, '„' + fixture.disposableName + '“ löschen?')]);
   const gone = await api(page, 'GET', '/api/v1/m/shopping/stores/' + fixture.disposable);
