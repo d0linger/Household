@@ -32,7 +32,11 @@ The generated file supplies `POSTGRES_PASSWORD`, `HOUSEHOLD_OWNER_PASSWORD`,
 `HOUSEHOLD_APP_PASSWORD`, `HOUSEHOLD_CSRF_SECRET`, `HOUSEHOLD_RATE_SECRET`,
 `HOUSEHOLD_ENCRYPTION_KEY`, `HOUSEHOLD_ADMIN_PASSWORD`, `RESTIC_PASSWORD` and
 `HOUSEHOLD_WEB_PUSH_VAPID_PRIVATE_KEY`. For an existing keyring installation,
-enter `HOUSEHOLD_ENCRYPTION_KEYRING` and leave the single key blank. The bootstrap
+enter `HOUSEHOLD_ENCRYPTION_KEYRING` and leave the single key blank. To keep the
+repository password in a file instead, leave `RESTIC_PASSWORD` blank, mount the
+file read-only on the backup service and set `RESTIC_PASSWORD_FILE` to its path
+(or mount it as `/run/secrets/restic_password`); without either, the backup
+service reports a missing password. The bootstrap
 password is needed on a fresh database and must be at least 14 characters and
 at most 72 bytes. An initialized instance uses its stored accounts.
 

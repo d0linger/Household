@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/document"
@@ -93,23 +94,12 @@ func (s *Store) documentSave(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 }
 
 func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, in DocumentCommand) (Record, error) {
-	// full reports that the household holds 100 saved views or rules: a new
-	// one is refused. A rule names the rule it updates by id; a view is saved
-	// by name, so the view case checks whether its name is new.
-	full := false
-	switch in.Action {
-	case "view", "rule_save":
+	if in.Action == "rule_save" {
 		var count int
-		table := "documents.saved_views"
-		if in.Action == "rule_save" {
-			table = "documents.rules"
-		}
-		// security: table is the closed local action allowlist, never a request identifier.
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+table+" WHERE household_id=$1", id.HouseholdID).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM documents.rules WHERE household_id=$1`, id.HouseholdID).Scan(&count); err != nil {
 			return nil, err
 		}
-		full = count >= 100
-		if full && in.Action == "rule_save" && in.ID == "" {
+		if count >= 100 && in.ID == "" {
 			return nil, Invalid{"Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"}
 		}
 	}
@@ -128,7 +118,9 @@ func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		if err := documentDecode(in.Data, &v); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(v.Name) == "" || len(v.Name) > 100 {
+		// The limit counts characters of the name without surrounding spaces,
+		// as the table constraint does.
+		if strings.TrimSpace(v.Name) == "" || utf8.RuneCountInString(strings.Trim(v.Name, " ")) > 100 {
 			return nil, Invalid{"Ansichtsname prüfen"}
 		}
 		if err := v.Filters.Validate(); err != nil {
@@ -137,18 +129,17 @@ func (s *Store) documentApply(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		if v.Filters.Cursor != "" {
 			return nil, Invalid{"Ansicht ohne Seitencursor speichern"}
 		}
-		raw, _ := json.Marshal(v.Filters)
-		if full {
-			// Saving under a name the user already has replaces that view, so
-			// only a new name needs room, whatever id the command carries.
-			var exists bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents.saved_views WHERE household_id=$1 AND user_id=$2 AND name=$3)`, id.HouseholdID, id.UserID, v.Name).Scan(&exists); err != nil {
-				return nil, err
-			}
-			if !exists {
-				return nil, Invalid{"Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"}
-			}
+		// Saving under an existing name replaces that view, so only a new name
+		// counts against the household's 100 views.
+		var count int
+		var replaces bool
+		if err := tx.QueryRow(ctx, `SELECT count(*),coalesce(bool_or(user_id=$2 AND name=$3),false) FROM documents.saved_views WHERE household_id=$1`, id.HouseholdID, id.UserID, v.Name).Scan(&count, &replaces); err != nil {
+			return nil, err
 		}
+		if count >= 100 && !replaces {
+			return nil, Invalid{"Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"}
+		}
+		raw, _ := json.Marshal(v.Filters)
 		var rid string
 		err := tx.QueryRow(ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) VALUES($1,$2,$3,$4) ON CONFLICT(household_id,user_id,name) DO UPDATE SET filters=excluded.filters,version=documents.saved_views.version+1 RETURNING id`, id.HouseholdID, id.UserID, v.Name, raw).Scan(&rid)
 		return Record{"id": rid}, err
@@ -283,7 +274,7 @@ func (s *Store) documentBatch(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 	if err := documentDecode(in.Data, &v); err != nil {
 		return nil, err
 	}
-	if len(v.Items) < 1 || len(v.Items) > 50 || v.Issuer == nil && v.Category == nil || v.Issuer != nil && len(*v.Issuer) > 200 || v.Category != nil && len(*v.Category) > 200 {
+	if len(v.Items) < 1 || len(v.Items) > 50 || v.Issuer == nil && v.Category == nil || v.Issuer != nil && utf8.RuneCountInString(*v.Issuer) > 200 || v.Category != nil && utf8.RuneCountInString(*v.Category) > 200 {
 		return nil, Invalid{"1 bis 50 Dokumente und begrenzte Änderungen auswählen"}
 	}
 	slices.SortFunc(v.Items, func(a, b documentBatchItem) int { return strings.Compare(a.ID, b.ID) })
@@ -479,7 +470,9 @@ func (s *Store) documentScan(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 	if err := document.ValidatePages(v.Pages); err != nil {
 		return nil, Invalid{err.Error()}
 	}
-	if strings.TrimSpace(v.Label) == "" || len(v.Label) > 100 {
+	// The limit counts characters of the label without surrounding spaces, as
+	// the table constraint does.
+	if strings.TrimSpace(v.Label) == "" || utf8.RuneCountInString(strings.Trim(v.Label, " ")) > 100 {
 		return nil, Invalid{"Scanbezeichnung prüfen"}
 	}
 	for _, p := range v.Pages {
@@ -487,7 +480,7 @@ func (s *Store) documentScan(ctx context.Context, tx pgx.Tx, id auth.Identity, i
 			return nil, Invalid{"Seitendatei prüfen"}
 		}
 		var found bool
-		if err := tx.QueryRow(ctx, `SELECT true FROM documents.file_versions v JOIN documents.documents d ON d.id=v.document_id JOIN core.attachments a ON a.id=v.attachment_id AND a.state='ready' AND a.module_generation=$4 WHERE v.household_id=$1 AND v.id=$2 AND v.page_count>=$3 AND d.archived_at IS NULL FOR SHARE OF v,d,a`, id.HouseholdID, p.VersionID, p.PageNumber, in.Generation).Scan(&found); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT true FROM documents.file_versions v JOIN documents.documents d ON d.id=v.document_id JOIN core.attachments a ON a.id=v.attachment_id AND a.state='ready' AND a.module_generation=$4 WHERE v.household_id=$1 AND v.id=$2 AND v.page_count>=$3 AND v.document_id=$5 AND d.archived_at IS NULL FOR SHARE OF v,d,a`, id.HouseholdID, p.VersionID, p.PageNumber, in.Generation, in.ID).Scan(&found); err != nil {
 			return nil, energyError(err)
 		}
 	}
@@ -584,9 +577,21 @@ func documentControlJob(ctx context.Context, tx pgx.Tx, id auth.Identity, in Doc
 		return nil, Invalid{"Verarbeitung auswählen"}
 	}
 	var jid, state, versionID, operation string
-	err := tx.QueryRow(ctx, `SELECT job_id,state,coalesce(version_id::text,''),operation FROM documents.processing WHERE household_id=$1 AND document_id=$2 AND id=$3 AND module_generation=$4 FOR UPDATE`, id.HouseholdID, in.ID, v.ProcessingID, in.Generation).Scan(&jid, &state, &versionID, &operation)
+	err := tx.QueryRow(ctx, `SELECT job_id FROM documents.processing WHERE household_id=$1 AND document_id=$2 AND id=$3 AND module_generation=$4`, id.HouseholdID, in.ID, v.ProcessingID, in.Generation).Scan(&jid)
 	if err != nil {
 		return nil, energyError(err)
+	}
+	// Lock the job before its processing row, in the order the worker uses
+	// when it ends a job; the reverse order could deadlock with it.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM core.jobs WHERE household_id=$1 AND id=$2 FOR UPDATE`, id.HouseholdID, jid); err != nil {
+		return nil, err
+	}
+	err = tx.QueryRow(ctx, `SELECT state,coalesce(version_id::text,''),operation FROM documents.processing WHERE household_id=$1 AND id=$2 AND job_id=$3 FOR UPDATE`, id.HouseholdID, v.ProcessingID, jid).Scan(&state, &versionID, &operation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConflict
+	}
+	if err != nil {
+		return nil, err
 	}
 	next, code := "cancelled", "cancelled_by_user"
 	jobState := "paused"
@@ -602,7 +607,11 @@ func documentControlJob(ctx context.Context, tx pgx.Tx, id auth.Identity, in Doc
 	} else if !slices.Contains([]string{"pending", "running"}, state) {
 		return nil, ErrConflict
 	}
-	_, err = tx.Exec(ctx, `UPDATE core.jobs SET state=$3,lease_token=NULL,lease_until=NULL,attempts=CASE WHEN $3='pending' THEN 0 ELSE attempts END,available_at=clock_timestamp(),last_error=NULL WHERE household_id=$1 AND id=$2`, id.HouseholdID, jid, jobState)
+	// A job that ended behind this request (done) is not revived.
+	tag, err := tx.Exec(ctx, `UPDATE core.jobs SET state=$3,lease_token=NULL,lease_until=NULL,attempts=CASE WHEN $3='pending' THEN 0 ELSE attempts END,available_at=clock_timestamp(),last_error=NULL WHERE household_id=$1 AND id=$2 AND state IN('pending','running','paused','failed')`, id.HouseholdID, jid, jobState)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = ErrConflict
+	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `UPDATE documents.processing SET state=$3,status_code=$4,progress=0,updated_at=clock_timestamp() WHERE household_id=$1 AND id=$2`, id.HouseholdID, v.ProcessingID, next, code)
 	}

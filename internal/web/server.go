@@ -406,7 +406,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/actions/{action}", s.require(s.actionRecord))
 	mux.Handle("GET /api/v1/m/{module}/reports/summary", s.require(s.report))
 	mux.Handle("GET /api/v1/m/{module}/{entity}/export.csv", s.require(s.exportCSV))
-	mux.Handle("POST /api/v1/m/{module}/{entity}/import", s.require(s.importCSV))
+	mux.Handle(csvImportPattern, s.require(s.importCSV))
 	mux.Handle("POST /api/v1/core/imports/{module}/{entity}/{id}/confirm", s.require(s.confirmImport))
 	mux.Handle("GET /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.attachmentList))
 	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.upload))
@@ -423,17 +423,26 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) Stop() { s.shutting.Store(true) }
 
 // readinessTTL bounds how often the unauthenticated readiness route may run the
-// full database contract inspection, whatever the probe rate.
+// schema check, whatever the probe rate.
 const readinessTTL = 5 * time.Second
 
-// readinessCache lets at most one readiness inspection run at a time and shares
-// its result for readinessTTL, so unauthenticated probes cannot multiply
-// catalog queries on the shared application pool.
+// readinessCache lets at most one schema check run at a time and shares its
+// result for readinessTTL, so unauthenticated probes cannot multiply queries
+// on the shared application pool. Probes never run the contract inspection:
+// WatchReadiness runs it in the background and publishes its verdict.
 type readinessCache struct {
 	once    sync.Once
 	slot    chan struct{} // a one-slot lock a waiting probe can abandon
 	checked time.Time
 	ready   bool
+	failing bool // a failed schema check is logged once until a check passes
+	// verdict is the latest completed contract inspection, nil until one has
+	// completed. Only WatchReadiness writes it; watching keeps that single.
+	verdict  atomic.Pointer[contractVerdict]
+	watching atomic.Bool
+	// Tests replace the database checks; nil uses the database package.
+	checkSchemas     func(context.Context) error
+	inspectContracts func(context.Context) error
 }
 
 // readinessHook lets tests observe a probe about to wait for ("waiting") and
@@ -442,8 +451,8 @@ var readinessHook func(stage string)
 
 func (s *Server) databaseReady(ctx context.Context) bool {
 	s.readiness.once.Do(func() { s.readiness.slot = make(chan struct{}, 1) })
-	// A probe that disconnects stops waiting; the running inspection, which does
-	// not depend on any one probe, still completes and fills the cache.
+	// A probe that disconnects stops waiting; the running schema check, which
+	// does not depend on any one probe, still completes and fills the cache.
 	if readinessHook != nil {
 		readinessHook("waiting")
 	}
@@ -457,24 +466,37 @@ func (s *Server) databaseReady(ctx context.Context) bool {
 		readinessHook("acquired")
 	}
 	// select may pick the free slot although the probe was already canceled.
-	if ctx.Err() != nil {
+	// Until the latest completed contract inspection passed, a probe answers
+	// without touching the database; it never waits for an inspection.
+	if ctx.Err() != nil || !s.contractsPassed() {
 		return false
 	}
-	if !s.readiness.checked.IsZero() && time.Since(s.readiness.checked) < readinessTTL {
-		return s.readiness.ready
+	if s.readiness.checked.IsZero() || time.Since(s.readiness.checked) >= readinessTTL {
+		// The shared result must not depend on one probe's connection lifetime.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		err := s.checkSchemas(check)
+		cancel()
+		s.readiness.ready, s.readiness.checked = err == nil, time.Now()
+		if err != nil && !s.readiness.failing {
+			s.Log.Warn("readiness: schema check failed", "error", err)
+		}
+		s.readiness.failing = err != nil
 	}
-	// The shared result must not depend on one probe's connection lifetime.
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	s.readiness.ready = database.Ready(check, s.Pool) == nil
-	s.readiness.checked = time.Now()
 	// The shared result stays cached for other probes; a probe that went away
-	// during the inspection is not reported ready.
-	return s.readiness.ready && ctx.Err() == nil
+	// during the check is not reported ready, nor is one whose contract
+	// verdict a completed inspection withdrew meanwhile.
+	return s.readiness.ready && s.contractsPassed() && ctx.Err() == nil
+}
+
+func (s *Server) checkSchemas(ctx context.Context) error {
+	if s.readiness.checkSchemas != nil {
+		return s.readiness.checkSchemas(ctx)
+	}
+	return database.CheckSchemas(ctx, s.Pool)
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
-	// Shutdown can begin while the database inspection runs: check it again.
+	// Shutdown can begin while the schema check runs: check it again.
 	if s.shutting.Load() || s.maintenance.active.Load() || !s.databaseReady(r.Context()) || s.shutting.Load() {
 		writeJSON(w, 503, map[string]string{"status": "unavailable"})
 		return
@@ -503,7 +525,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		ctx = audit.WithRequest(ctx, requestID)
 		r = r.WithContext(ctx)
 		// The authenticated archive upload streams under its own limit.
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/core/backup/upload" {
+		if !archiveUpload(r) {
 			r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
 		}
 		defer func() {
@@ -717,9 +739,61 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 		if s.enforceSecurityPolicy(w, r, id) {
 			return
 		}
+		// net/http removes the temporary files of the request it served, not
+		// those of a copy like this one: remove the files of a multipart body
+		// parsed here or by the handler before the parse slot is free again.
+		var slot chan struct{}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+			if slot != nil {
+				<-slot
+			}
+		}()
 		if r.Method != "GET" && r.Method != "HEAD" {
+			// Members who cannot write parse their forms under slots of their
+			// own: their stalled bodies must not hold the form slots of members
+			// who may write. A native upload of a member who may write parses
+			// under slots of its own as well, so other forms of such members
+			// never make it wait, and before its CSRF check it holds no upload
+			// slot; its handler takes one after its write check.
+			forms := formParses
+			switch {
+			case !id.CanWrite():
+				forms = readerParses
+			case fileUpload(r):
+				forms = nativeUploadParses
+			}
+			// The CSV import serves only members who may write. Any other
+			// member is refused before the body is read, and every import
+			// body, whether its token comes inside it or in a header, is read
+			// under an import slot, beyond the reach of stalled forms elsewhere.
+			if csvImport(r) {
+				if !id.CanWrite() {
+					s.fail(w, r, store.ErrForbidden)
+					return
+				}
+				if !waitParseSlot(r.Context(), importParses) {
+					return
+				}
+				slot = importParses
+			}
 			token := r.Header.Get("X-CSRF-Token")
-			if token == "" && !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+			// The archive upload sends its token as a header and streams its
+			// body, which is never parsed as a form.
+			if token == "" && !strings.Contains(r.Header.Get("Content-Type"), "application/json") && !archiveUpload(r) {
+				// A native form sends its token inside the multipart body. The
+				// parsed body stays in memory or temporary files until the
+				// handler returns, so it waits for a slot of its kind first,
+				// unless it holds an import slot; an upload handler takes an
+				// upload slot of its own after its write check.
+				if multipartForm(r) && slot == nil {
+					if !waitParseSlot(r.Context(), forms) {
+						return
+					}
+					slot = forms
+				}
 				if err = r.ParseMultipartForm(2 << 20); err != nil && r.MultipartForm == nil {
 					if err = r.ParseForm(); err != nil {
 						s.fail(w, r, store.Invalid{Message: "ungültiges Formular"})
@@ -732,6 +806,16 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 				metrics.Default.Inc("household_csrf_rejections_total")
 				s.fail(w, r, store.ErrForbidden)
 				return
+			}
+			// The handler parses a multipart body whose token came in a
+			// header on its first form access, so the body waits for a form
+			// slot here, unless its handler takes a parse slot of its own
+			// after its write check.
+			if slot == nil && r.MultipartForm == nil && multipartForm(r) && !ownParseSlot(r) {
+				if !waitParseSlot(r.Context(), forms) {
+					return
+				}
+				slot = forms
 			}
 		}
 		next(w, r)
