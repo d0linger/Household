@@ -73,6 +73,10 @@ type paperlessDocument struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title"`
 	Name  string `json:"original_file_name"`
+	// Modified is the time of the document's last change as Paperless lists
+	// it. Only the document's key reads it: a value in another form leaves
+	// the key without a revision instead of failing the list.
+	Modified json.RawMessage `json:"modified"`
 }
 
 // Paperless reads the originals of documents with the configured tag. Each
@@ -80,11 +84,12 @@ type paperlessDocument struct {
 // arrives with the next poll, and then continues the sweep through all tagged
 // documents page by page, which also finds a document tagged after newer ones
 // were imported. Documents the source has imported or rejected are not
-// downloaded again; passed ones wait for the next sweep. A poll makes at most
-// ten downloads holding at most 30 MiB, of which the newest documents get at
-// most five and 15 MiB and only time that leaves the sweep its page list. It
-// starts no request close to its deadline but returns what it holds; a page
-// that this cuts short is continued by the next poll.
+// downloaded again until they change; passed ones wait for the next sweep. A
+// poll makes at most ten downloads holding at most 30 MiB, of which the
+// newest documents get at most five and 15 MiB and only time that leaves the
+// sweep its page list. It starts no request close to its deadline but
+// returns what it holds; a page that this cuts short is continued by the
+// next poll.
 //
 // A failed list or download ends neither the poll nor the other pass: the
 // sweep reads its page whatever the newest documents did, and a failed
@@ -98,9 +103,11 @@ type paperlessDocument struct {
 // or restarted), or else with the cursor it started from. A failure to look
 // up the source's imports fails the poll as a whole.
 //
-// A candidate's key names the document and the instance it was read from,
-// "<id>/<instance digest>": ids of another instance name other documents, so
-// only receipts of the current instance count as imports.
+// A candidate's key names the document, the instance it was read from and
+// the document's revision, "<id>/<instance digest>/<revision>": ids of
+// another instance name other documents, so only receipts of the current
+// instance count as imports, and a document changed since its import has a
+// new revision, so it is downloaded again (see paperlessKey).
 func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) ([]Candidate, Cursor, error) {
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
@@ -195,7 +202,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	fetch := func(items []paperlessDocument, maxDownloads int, maxBytes int64, reserve time.Duration) (bool, error) {
 		keys := make([]string, len(items))
 		for i, item := range items {
-			keys[i] = strconv.FormatInt(item.ID, 10) + "/" + instance
+			keys[i] = paperlessKey(item, instance)
 		}
 		known := map[string]bool{}
 		if imported != nil && len(keys) > 0 {
@@ -210,7 +217,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 				complete = false
 				continue
 			}
-			if seen[item.ID] || known[keys[i]] || slices.Contains(next.PaperlessRejected, item.ID) || slices.Contains(next.PaperlessPassed, item.ID) {
+			if seen[item.ID] || known[keys[i]] || slices.Contains(next.PaperlessRejected, paperlessRejection(keys[i])) || slices.Contains(next.PaperlessPassed, item.ID) {
 				continue
 			}
 			if downloads >= maxDownloads || held+paperlessFileLimit > maxBytes || late(reserve) {
@@ -355,6 +362,42 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	return finish()
 }
 
+// paperlessKey returns the key of a document listed by the instance with the
+// digest instance. Its revision is the time of the document's last change in
+// microseconds since 1970, which Paperless sets whenever it saves the
+// document and when it adds a version of the original. A change of the
+// document's metadata alone gives a new revision as well: its original is
+// then downloaded once more and, being identical, is kept with a receipt for
+// the new key. The same time in another zone gives the same revision. A
+// document listed without a time of its last change in RFC 3339 form has the
+// key "<id>/<instance digest>", and a later change of it is not noticed.
+func paperlessKey(item paperlessDocument, instance string) string {
+	key := strconv.FormatInt(item.ID, 10) + "/" + instance
+	var modified string
+	if json.Unmarshal(item.Modified, &modified) != nil {
+		return key
+	}
+	at, err := time.Parse(time.RFC3339Nano, modified)
+	if err != nil {
+		return key
+	}
+	return key + "/" + strconv.FormatInt(at.UnixMicro(), 10)
+}
+
+// paperlessRejection is the number by which a cursor remembers that the
+// original key names cannot be imported: a digest of the key, so that the
+// document is downloaded again once it changes, which gives it a new key.
+// The first seven bytes of the digest keep the number positive and no longer
+// than 17 digits.
+func paperlessRejection(key string) int64 {
+	sum := sha256.Sum256([]byte(key))
+	var n int64
+	for _, b := range sum[:7] {
+		n = n<<8 | int64(b)
+	}
+	return n
+}
+
 // paperlessInstance identifies the Paperless instance at u by a digest of its
 // normalized address: scheme, host, port and path, without credentials.
 func paperlessInstance(u *url.URL) string {
@@ -390,39 +433,45 @@ func (c *Cursor) restartPaperlessSweep() {
 	c.Page, c.PaperlessPassed = 1, nil
 }
 
-// RejectPaperless remembers a Paperless document that cannot be imported, so
-// later polls neither download nor report it again. The cursor keeps the 50
-// most recent rejections; an older one is reported again once per sweep.
+// RejectPaperless remembers the Paperless original that key names as one
+// that cannot be imported, so later polls neither download nor report it
+// again until the document changes, which gives it a new key. The cursor
+// keeps the 50 most recent rejections; an older one is reported again once
+// per sweep.
 func (c *Cursor) RejectPaperless(key string) {
-	c.PaperlessRejected = rememberPaperless(c.PaperlessRejected, key)
+	c.PaperlessRejected = rememberPaperless(c.PaperlessRejected, paperlessRejection(key))
 }
 
-// PassPaperless remembers a Paperless document that the sweep passes over
-// until it has been through all tagged documents: one whose original was
-// missing. The cursor keeps the 50 most recent; an older one is downloaded
-// again within the same sweep.
+// PassPaperless remembers the Paperless document that key names, by its id,
+// as one that the sweep passes over until it has been through all tagged
+// documents: one whose original was missing. The cursor keeps the 50 most
+// recent; an older one is downloaded again within the same sweep.
 func (c *Cursor) PassPaperless(key string) {
-	c.PaperlessPassed = rememberPaperless(c.PaperlessPassed, key)
+	id, err := strconv.ParseInt(PaperlessDocumentKey(key), 10, 64)
+	if err != nil || id < 1 {
+		return
+	}
+	c.PaperlessPassed = rememberPaperless(c.PaperlessPassed, id)
 }
 
 // PaperlessDocumentKey returns the part of a Paperless key that names the
-// document, "<id>" of "<id>/<instance digest>". Import receipts of images
-// before keys named their instance carry only that part.
+// document, "<id>" of "<id>/<instance digest>/<revision>" or of
+// "<id>/<instance digest>". Import receipts of images before keys named
+// their instance carry only that part.
 func PaperlessDocumentKey(key string) string {
 	id, _, _ := strings.Cut(key, "/")
 	return id
 }
 
-// rememberPaperless adds the document named by key, in either form, to ids,
-// which keeps the paperlessMemory most recent ones.
-func rememberPaperless(ids []int64, key string) []int64 {
-	id, err := strconv.ParseInt(PaperlessDocumentKey(key), 10, 64)
-	if err != nil || id < 1 || slices.Contains(ids, id) {
-		return ids
+// rememberPaperless adds n to list, which keeps the paperlessMemory most
+// recent entries.
+func rememberPaperless(list []int64, n int64) []int64 {
+	if slices.Contains(list, n) {
+		return list
 	}
-	ids = append(ids, id)
-	if extra := len(ids) - paperlessMemory; extra > 0 {
-		ids = ids[extra:]
+	list = append(list, n)
+	if extra := len(list) - paperlessMemory; extra > 0 {
+		list = list[extra:]
 	}
-	return ids
+	return list
 }

@@ -448,14 +448,15 @@ func TestDocumentInputsWorkerDoesNotDownloadImportedPaperlessDocuments(t *testin
 }
 
 // intakePaperless is a fake Paperless instance: tagged documents by id with
-// their name and original, the scoped list in id order with page_size and page
-// as Paperless serves them, and original downloads, which it counts. A gone
-// document is listed, but its original answers 404; a broken one's original
-// answers with a server error.
+// their name, original and the time of their last change, the scoped list in
+// id order with page_size and page as Paperless serves them, and original
+// downloads, which it counts. A gone document is listed, but its original
+// answers 404; a broken one's original answers with a server error.
 type intakePaperless struct {
 	mu        sync.Mutex
 	names     map[int64]string
 	originals map[int64]string
+	modified  map[int64]time.Time
 	gone      map[int64]bool
 	broken    map[int64]bool
 	downloads map[int64]int
@@ -464,7 +465,7 @@ type intakePaperless struct {
 
 func startIntakePaperless(t *testing.T) *intakePaperless {
 	t.Helper()
-	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, gone: map[int64]bool{}, broken: map[int64]bool{}, downloads: map[int64]int{}}
+	p := &intakePaperless{names: map[int64]string{}, originals: map[int64]string{}, modified: map[int64]time.Time{}, gone: map[int64]bool{}, broken: map[int64]bool{}, downloads: map[int64]int{}}
 	p.server = httptest.NewTLSServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.server.Close)
 	return p
@@ -476,10 +477,38 @@ func (p *intakePaperless) config() documentinput.Config {
 	return documentinput.Config{PaperlessURL: p.server.URL, PaperlessToken: "paperless-test-token", PaperlessTag: 17, RootCAs: roots}
 }
 
+// add tags the document id with name and original. A new document is listed
+// as last changed at a time of its own.
 func (p *intakePaperless) add(id int64, name, original string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.names[id], p.originals[id] = name, original
+	if _, ok := p.modified[id]; !ok {
+		p.modified[id] = time.Date(2026, 12, 1, 10, 0, 0, 123456000, time.FixedZone("CET", 3600)).Add(time.Duration(id) * time.Second)
+	}
+}
+
+// change changes the document id in Paperless, which lists it as changed an
+// hour later. A new name or original replaces the old one; empty ones keep
+// it, as a change of the document's metadata alone does.
+func (p *intakePaperless) change(id int64, name, original string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if name != "" {
+		p.names[id] = name
+	}
+	if original != "" {
+		p.originals[id] = original
+	}
+	p.modified[id] = p.modified[id].Add(time.Hour)
+}
+
+// revision is the part of the document's import key that names its revision,
+// the time of its last change in microseconds since 1970, with its separator.
+func (p *intakePaperless) revision(id int64) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return "/" + strconv.FormatInt(p.modified[id].UnixMicro(), 10)
 }
 
 func (p *intakePaperless) setGone(id int64, gone bool) {
@@ -541,7 +570,7 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 	end := min(start+10, len(ids))
 	results := []map[string]any{}
 	for _, id := range ids[start:end] {
-		results = append(results, map[string]any{"id": id, "title": "Document", "original_file_name": p.names[id]})
+		results = append(results, map[string]any{"id": id, "title": "Document", "original_file_name": p.names[id], "modified": p.modified[id].Format(time.RFC3339Nano)})
 	}
 	var next any
 	if end < len(ids) {
@@ -661,6 +690,92 @@ func TestDocumentInputsWorkerPollsAgainSoonAfterAPartialPoll(t *testing.T) {
 	}
 }
 
+// intakePaperlessPolls runs n more polls of the source, each scheduled at once
+// by a new approval version after version.
+func (f *integrationFixture) intakePaperlessPolls(t *testing.T, w *worker.Worker, approve func(int64), version *int64, n int) {
+	t.Helper()
+	for range n {
+		approve(*version)
+		*version++
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", *version, err)
+		}
+	}
+}
+
+// A Paperless document the source had imported was never downloaded again,
+// so a later change of its original, such as a new version with a rotated
+// page, never reached Household. Import keys now name the document's
+// revision, the time of its last change that Paperless lists: the changed
+// original is downloaded with the next poll and imported as a new document,
+// and the document imported before stays as it is.
+func TestDocumentInputsWorkerImportsAChangedPaperlessOriginal(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	paperless.add(1, "contract.pdf", "%PDF-1.4\ncontract, first version\n")
+	paperless.add(2, "invoice.pdf", "%PDF-1.4\ninvoice\n")
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	version := int64(0)
+	f.intakePaperlessPolls(t, w, approve, &version, 1)
+	first := paperless.revision(1)
+	paperless.change(1, "contract-v2.pdf", "%PDF-1.4\ncontract, second version\n")
+	// The second poll downloads the changed original, the third nothing.
+	f.intakePaperlessPolls(t, w, approve, &version, 2)
+	want := []string{"contract-v2.pdf | contract-v2.pdf", "contract.pdf | contract.pdf", "invoice.pdf | invoice.pdf"}
+	if got := f.intakeTitles(t); !slices.Equal(got, want) {
+		t.Fatalf("imported %q, want %q", got, want)
+	}
+	if got := [2]int{paperless.requested(1), paperless.requested(2)}; got != [2]int{2, 1} {
+		t.Fatalf("documents 1 and 2 downloaded %v times, want [2 1]", got)
+	}
+	source := f.intakeSource(t, "paperless")
+	if source.Status != "ready" || source.Failures != 0 {
+		t.Fatalf("source %+v", source)
+	}
+	instance := source.Cursor.PaperlessSource
+	receipts := map[string][]string{
+		"contract.pdf":    {"1", "1/" + instance + first},
+		"contract-v2.pdf": {"1", "1/" + instance + paperless.revision(1)},
+		"invoice.pdf":     {"2", "2/" + instance + paperless.revision(2)},
+	}
+	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
+		t.Fatalf("receipts %v, want %v", got, receipts)
+	}
+}
+
+// A change in Paperless that leaves the original as it was, such as a new
+// title or tag, gives the document a new revision as well. Its original is
+// downloaded once more, found identical to the imported one and kept with a
+// receipt for the new revision: no second document is imported, and later
+// polls do not download it again.
+func TestDocumentInputsWorkerKeepsAnUnchangedPaperlessOriginal(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	paperless.add(1, "contract.pdf", "%PDF-1.4\ncontract\n")
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	version := int64(0)
+	f.intakePaperlessPolls(t, w, approve, &version, 1)
+	first := paperless.revision(1)
+	paperless.change(1, "", "")
+	f.intakePaperlessPolls(t, w, approve, &version, 2)
+	if got := f.intakeTitles(t); !slices.Equal(got, []string{"contract.pdf | contract.pdf"}) {
+		t.Fatalf("imported %q", got)
+	}
+	if got := paperless.requested(1); got != 2 {
+		t.Fatalf("document downloaded %d times, want twice", got)
+	}
+	source := f.intakeSource(t, "paperless")
+	if source.Status != "ready" || source.Failures != 0 {
+		t.Fatalf("source %+v", source)
+	}
+	instance := source.Cursor.PaperlessSource
+	receipts := map[string][]string{"contract.pdf": {"1", "1/" + instance + first, "1/" + instance + paperless.revision(1)}}
+	slices.Sort(receipts["contract.pdf"])
+	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
+		t.Fatalf("receipts %v, want %v", got, receipts)
+	}
+}
+
 // Every import receipt counted as proof that a Paperless document had been
 // imported. After the operator pointed the source at another Paperless
 // instance, whose ids name other documents, a document whose id had been
@@ -757,14 +872,14 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 		t.Fatalf("source %+v", source)
 	}
 	newInstance := source.Cursor.PaperlessSource
-	receipts := map[string][]string{"paperless-12.pdf": {"12", "12/" + oldInstance}}
+	receipts := map[string][]string{"paperless-12.pdf": {"12", "12/" + oldInstance + old.revision(12)}}
 	for id := int64(1); id <= 11; id++ {
 		key := strconv.FormatInt(id, 10)
-		receipts["paperless-"+key+".pdf"] = []string{key, key + "/" + oldInstance, key + "/" + newInstance}
+		receipts["paperless-"+key+".pdf"] = []string{key, key + "/" + oldInstance + old.revision(id), key + "/" + newInstance + moved.revision(id)}
 	}
 	for id := int64(12); id <= 14; id++ {
 		key := strconv.FormatInt(id, 10)
-		receipts["moved-"+key+".pdf"] = []string{key, key + "/" + newInstance}
+		receipts["moved-"+key+".pdf"] = []string{key, key + "/" + newInstance + moved.revision(id)}
 	}
 	for _, keys := range receipts {
 		slices.Sort(keys)
@@ -848,12 +963,12 @@ func TestDocumentInputsWorkerVerifiesLegacyReceiptsAfterAMove(t *testing.T) {
 	}
 	instance := source.Cursor.PaperlessSource
 	receipts := map[string][]string{
-		"old-1.pdf":   {"1", "1/" + instance},
+		"old-1.pdf":   {"1", "1/" + instance + moved.revision(1)},
 		"old-2.pdf":   {"2"},
 		"old-3.pdf":   {"3"},
-		"moved-2.pdf": {"2", "2/" + instance},
-		"moved-3.pdf": {"3", "3/" + instance},
-		"moved-4.pdf": {"4", "4/" + instance},
+		"moved-2.pdf": {"2", "2/" + instance + moved.revision(2)},
+		"moved-3.pdf": {"3", "3/" + instance + moved.revision(3)},
+		"moved-4.pdf": {"4", "4/" + instance + moved.revision(4)},
 	}
 	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
 		t.Fatalf("receipts %v, want %v", got, receipts)

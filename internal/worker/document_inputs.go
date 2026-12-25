@@ -174,9 +174,10 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 			duplicate := false
 			if adapter == "paperless" {
 				// The same original under this document id, imported from this
-				// or another instance, or by an image whose receipts named no
-				// instance: a receipt for this instance counts it as imported
-				// from now on, so the sweep does not download it again.
+				// or another instance, at an earlier revision of the document or
+				// by an image whose receipts named no instance: a receipt for
+				// this key counts it as imported from now on, so the sweep does
+				// not download it again.
 				var document string
 				switch lookupErr := tx.QueryRow(ctx, `SELECT document_id FROM documents.import_receipts WHERE source_id=$1 AND content_sha256=$2 AND split_part(remote_key,'/',1)=$3 ORDER BY imported_at,id LIMIT 1`, source, sum[:], documentinput.PaperlessDocumentKey(candidate.Key)).Scan(&document); {
 				case lookupErr == nil:
@@ -300,8 +301,8 @@ func documentInputMedia(raw []byte) (string, error) {
 
 // importedDocumentKeys reports which of keys the source has imported, so its
 // Paperless sweep does not download them again. Paperless keys name their
-// instance, so receipts of another instance and receipts by document id
-// alone do not count.
+// instance and the document's revision, so receipts of another instance or
+// of another revision, and receipts by document id alone, do not count.
 func (w *Worker) importedDocumentKeys(ctx context.Context, source string, keys []string) (map[string]bool, error) {
 	rows, err := w.Pool.Query(ctx, `SELECT DISTINCT remote_key FROM documents.import_receipts WHERE source_id=$1 AND remote_key=ANY($2)`, source, keys)
 	if err != nil {

@@ -91,8 +91,11 @@ type Cursor struct {
 	// SettlingFile identifies the observed file where the platform allows it,
 	// so a replacement with the same name, size and time settles anew.
 	SettlingFile string `json:"settling_file,omitempty"`
-	// PaperlessRejected lists recent Paperless documents that cannot be
-	// imported, so the sweep does not download them again.
+	// PaperlessRejected lists recent Paperless originals that cannot be
+	// imported, by a digest of their keys, so the sweep does not download
+	// them again until the document changes. A list written before keys named
+	// the document's revision holds document ids, which match no digest: each
+	// such document is downloaded and rejected once more.
 	PaperlessRejected []int64 `json:"paperless_rejected,omitempty"`
 	// PaperlessPassed lists recent Paperless documents the sweep passes over
 	// until it has been through all tagged documents: those whose original
