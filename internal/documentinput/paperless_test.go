@@ -1105,7 +1105,7 @@ func TestPaperlessStopsBeforeItsDeadline(t *testing.T) {
 // request reserve; a poll without it returns what it holds, and a sweep that
 // had to start over keeps its new start. A poll that could not make the
 // download due in the turn of its first pass reports that the turn ran out of
-// time (PR #51, CodeRabbit review round 10).
+// time (PR #51, CodeRabbit review rounds 10 and 11).
 func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
@@ -1141,6 +1141,20 @@ func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 	keys, cursor = inventory.pollWith(t, clock, cfg, bound, imported)
 	if !slices.Equal(keys, []string{"12"}) || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 || !slices.Equal(inventory.seen(), []string{"list -id 1", "download 12", "list id 5"}) {
 		t.Fatalf("after a slow gone page: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	}
+	// When the sweep goes first, the gone page took the time of its download:
+	// the poll keeps the new start and reports the failure, as a partial poll
+	// (PR #51, CodeRabbit review round 11).
+	clock = inventory.timed(t, 40*time.Second, func(request string) time.Duration {
+		if request == "list id 5" {
+			return 25 * time.Second
+		}
+		return 0
+	})
+	bound.PaperlessSweepFirst = true
+	keys, cursor, err = inventory.pollFailing(t, clock, cfg, bound, imported)
+	if !isPartial(err) || !errors.Is(err, errPaperlessNoTime) || len(keys) != 0 || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 || cursor.PaperlessSweepFirst || !slices.Equal(inventory.seen(), []string{"list id 5"}) {
+		t.Fatalf("after a slow gone page of a sweep that went first: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 }
 

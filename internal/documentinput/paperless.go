@@ -28,11 +28,12 @@ var errPaperlessTooLarge = errors.New("paperless response exceeds limit")
 var errPaperlessNotFound = errors.New("paperless resource not found")
 
 // errPaperlessNoTime reports a poll that had too little time for the download
-// due in the turn of the pass that went first: a late start, or a slow
-// look-up of the source's imports, took the time that the pass keeps for one
-// download after its list. The poll reports it as a failure rather than pass
-// for a poll that completed, so that the source does not show itself ready
-// while its originals wait.
+// due in the turn of the pass that went first: a late start, a slow look-up
+// of the source's imports, or a gone sweep page that made the sweep start
+// over took the time that the pass keeps for one download after its list.
+// The poll reports it as a failure rather than pass for a poll that
+// completed, so that the source does not show itself ready while its
+// originals wait; a sweep that started over keeps its new start.
 var errPaperlessNoTime = errors.New("paperless poll ran out of time before the download due in its turn")
 
 // paperlessFileLimit bounds one original download.
@@ -110,10 +111,11 @@ type paperlessDocument struct {
 // list when the limits cut the first pass short and too little time is left
 // for a list as slow as the slowest of the poll and a download after it; the
 // first pass gets that time. So each pass downloads in its turn, however
-// slowly Paperless lists within the request timeout; when a late start or a
-// slow look-up of the source's imports takes the time of that download, or
-// the poll starts with too little time for any request, the poll reports
-// errPaperlessNoTime. The poll returns the
+// slowly Paperless lists within the request timeout; when a late start, a
+// slow look-up of the source's imports or a gone sweep page takes the time of
+// that download, or the poll starts with too little time for any request, the
+// poll reports errPaperlessNoTime. A second pass that runs out of time reports
+// nothing: it goes first in the next poll. The poll returns the
 // originals in the order of their download, in which the worker stores them:
 // while the storage quota has room for only some, the pass that went first
 // gets it first. A poll starts no request close to its deadline but returns
@@ -434,7 +436,8 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			next.restartPaperlessSweep()
 			moved = true
 			if late(reserve) {
-				return false, nil
+				// The limits cut the sweep short before its first page.
+				return true, nil
 			}
 			page = next.Page
 			items, more, err = list("ordering=id&page=1")
