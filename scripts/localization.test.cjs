@@ -182,3 +182,28 @@ test('checkout change review names planned quantities without six-decimal tails'
   assert.equal(context.priceText({price_observation:{observed_on:'2026-01-01',price_minor:'300',quantity:'1.000000',unit_code:'piece'}}),(lang==='de-AT'?'01.01.2026':'1 Jan 2026')+' · <300> / 1 '+context.HouseholdI18n.t('Stück'));
  }
 });
+test('checkout lines, pack sizes, purchase dates and base amounts read in the page language',()=>{
+ const lines=fs.readFileSync(path.join(root,'internal/web/static/shopping-checkout.js'),'utf8').split('\n');
+ const find=prefix=>{const line=lines.find(text=>text.trimStart().startsWith(prefix));assert.ok(line,'shopping-checkout.js has '+prefix);return line;};
+ const from=lines.findIndex(text=>text.startsWith('  function renderLine(')),to=lines.findIndex(text=>text.startsWith('  function summaryData('));assert.ok(from>0&&to>from,'The checkout summary renders its lines');
+ for(const lang of ['de-AT','en-GB']){
+  const context=runtime(lang),t=context.HouseholdI18n.t,de=lang==='de-AT';
+  vm.runInContext([lines.find(text=>text.startsWith('const _householdText_')),find('const amount='),find('const civilDay='),
+   "const unit=code=>code==='piece'?_householdText_shopping_checkout_js('Stück'):code,money=minor=>'<'+minor+'>';",
+   "const node=(tag,text)=>({tag,textContent:text??'',children:[],append(...nodes){this.children.push(...nodes);}});",
+   ...lines.slice(from,to),'this.renderLine=renderLine;',find('const product=item=>').replace('const product=','this.productText=')].join('\n'),context);
+  const target={children:[],append(node){this.children.push(node);}};
+  context.renderLine(target,{name:'Hafermilch',decision:'store',quantity:'2.000000',unit:'l',actual_minor:'398',stock:{quantity:'2.000000',unit:'l',product_name:'Hafermilch',location_name:'Kühlschrank',best_before:'2026-12-24',use_by:'2027-01-05'}},{name:'Hafermilch',quantity:'2.500000',unit_code:'piece',estimate_minor:'450'},false);
+  const texts=target.children[0].children.map(child=>child.textContent);
+  assert.ok(texts.includes(t('Plan: ')+(de?'2,5 ':'2.5 ')+t('Stück')+' · <450>'),texts.join(' | '));
+  assert.ok(texts.includes(t('Mindesthaltbar bis: ')+(de?'24.12.2026':'24 Dec 2026')),texts.join(' | '));
+  assert.ok(texts.includes(t('Zu verbrauchen bis: ')+(de?'05.01.2027':'5 Jan 2027')),texts.join(' | '));
+  assert.equal(context.productText({product:{name:'Hafermilch',brand:'Oatly',pack_quantity:'0.500000',pack_unit:'l'}}),'Hafermilch · Oatly · '+(de?'0,5':'0.5')+' · l');
+  assert.equal(context.productText({product:{name:'Brot',brand:'',pack_quantity:null,pack_unit:''}}),'Brot');
+  // The completed purchase names its civil date, and the reviewed base amount shows without its stored zeros.
+  vm.runInContext("{const result={snapshot:{received_on:'2026-12-24'}},$=()=>({replaceChildren:(...nodes)=>{globalThis.completedNote=nodes[0].textContent;}});"+find('const data=result.snapshot,')+'}',context);
+  assert.ok(context.completedNote.startsWith(t('Eingekauft am ')+(de?'24.12.2026':'24 Dec 2026')),context.completedNote);
+  vm.runInContext("{const saved={base:'1234.567000',product:{unit_code:'g'}},box={},$=()=>box;"+find("$('#checkout-base').textContent=")+'globalThis.baseNote=box.textContent;}',context);
+  assert.equal(context.baseNote,t('Geprüfte Basismenge: ')+(de?'1234,567':'1234.567')+' g.');
+ }
+});
