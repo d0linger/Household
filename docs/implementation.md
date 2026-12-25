@@ -2739,7 +2739,7 @@ Recorded and not changed here:
 - `cooking-stock.js` shows actual servings raw ("1.000000 tatsächliche Portionen"), and its browser check pins that text.
 - The step timer labels in the recipe views keep the two-unit duration form.
 
-Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f and 7d649e7):
+Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f, 7d649e7 and e82fc08):
 
 - [x] Keeping drafts after a conflict could silently overwrite another member's newer values. The keep button adopted the shown version for the whole page. The review form still held the values it was built from, and its save sends the whole metadata, so a kept title edit sent the old document type, total and review state back over another member's newer ones. Every command on the shown state also passed the exact lock again, so "Als aktuelle Version festlegen" could replace a newer current file version.
   - Keeping now rebases the review form on the stored state. Every control that still shows the value it was built from takes the stored value, type fields included, and the user's edits stay. The announcement names each edit that replaces a value changed in the meantime, and each edited field that the stored document type does not offer.
@@ -2756,16 +2756,19 @@ Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f and 7d6
 - [x] The review form's own save did not advance the base of a kept draft. After a successful save the page navigates. With another draft open, the browser asks before leaving, and the page stays if the user stays. A later conflict and keep then took the saved values for unsaved edits, so a value that another member had set back was overwritten without notice. Since 7d649e7, the values as sent, read at submit time, become the base.
   - The new test failed on 899306f and on cccef2f.
   - In the real browser, the leave question appeared and the page stayed. After keep, the form showed the other member's title on 7d649e7. On 899306f it showed the user's already saved title, unnamed.
+- [x] That fix advanced the base but left the drafts of fields of other types. After a type change and the user's own save, a later keep took them for edits. A value that the save had dropped came back, either named as an own edit over another member's newer value or unnamed when that member had left the field empty. Since e82fc08 those drafts end with the save, as a reload would end them.
+  - Both new tests failed on 7d649e7.
+  - In the real browser, the user saved a change to warranty, and the other member then set invoice again with a new total. After keep, the form showed that total and named nothing.
 - [x] Running the documents notifications browser check found a regression from the first batch (ed0afe5). Since then, a definite refusal ends the pending command. As a result, "Eingaben verwerfen" in the notification editor no longer closed the refusal of its own refused save, and the check stopped after "Stale save cannot overwrite newer settings".
   - The check passed 121 checks on dd2bd25 and on e70b3f8, and stopped at that step on ed0afe5 and on 8c6eb8b.
   - Since 859b014 the workspace remembers the last definite refusal until the next command or reload. The discard closes only its own save's refusal.
   - The new test failed on 8c6eb8b. A second test keeps a refused review save visible.
-- [x] Browser checks against a server built from 7d649e7 on localhost:8101, with isolated test PostgreSQL on 127.0.0.1:55439. A scratch preload pointed the fixture identity in `validateLocal` (container name, label and port 55434) at that database. Every other fixture guard, and the checks themselves, ran unchanged:
+- [x] Browser checks against a server built from e82fc08 on localhost:8101, with isolated test PostgreSQL on 127.0.0.1:55439. A scratch preload pointed the fixture identity in `validateLocal` (container name, label and port 55434) at that database. Every other fixture guard, and the checks themselves, ran unchanged:
   - documents notifications: 121 checks, 16 axe scans and 32 captures passed, and the runner's `validateReport` accepted the report;
   - documents navigation: 42 checks, 2 axe scans and 2 captures passed.
 - [ ] Warm-midnight did not pass. 539 checks passed, but "Admin modules occupy the expected columns at 390" failed in German and in English, and dd2bd25 fails the same way. The assertion is stale:
   - b981926 wrote it for a grid, and d76dfc6 then made the modules page a `display: block` list of rows.
   - The check counts the tokens of the unresolved `grid-template-columns` string: 3 at 1440 by coincidence, 2 at 390.
-  - A scratch copy that records the layout instead, run on 859b014, found one visual column of 9 cards at both widths. It passed its 556 checks, including the 18 admin-modules checks that the failure skipped. 7d649e7 changes no style.
-- [ ] Rerun on 7d649e7, the complete documents workspace check again stopped at "Actual local PDF processing failed". This machine has no `pdfinfo`, `pdftoppm` or `tesseract`, and both local jobs ended as `local_processing_failed`. The scratch copy passed 123 checks again.
-- [x] `npm test`: 589, 590, 592, 594 and 595 tests pass after the five fixes, and `check-localization` is clear.
+  - A scratch copy that records the layout instead, run on 859b014, found one visual column of 9 cards at both widths. It passed its 556 checks, including the 18 admin-modules checks that the failure skipped. The later commits change no style.
+- [ ] Rerun on e82fc08, the complete documents workspace check again stopped at "Actual local PDF processing failed". This machine has no `pdfinfo`, `pdftoppm` or `tesseract`, and both local jobs ended as `local_processing_failed`. The scratch copy passed 123 checks again.
+- [x] `npm test`: 589, 590, 592, 594, 595 and 597 tests pass after the six fixes, and `check-localization` is clear.
