@@ -3,14 +3,18 @@
 package web
 
 import (
+	"bytes"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
 
 	"household/internal/store"
+	"household/internal/value"
 )
 
 // stalledBody signals its first read and then blocks until release is
@@ -85,4 +89,197 @@ func TestNativeFormParsesDoNotHoldTheUploadSlots(t *testing.T) {
 	if len(uploadParses) != 0 {
 		t.Fatalf("%d upload slots are still taken", len(uploadParses))
 	}
+}
+
+// readerSession signs in a new reader member and returns its session token.
+func readerSession(t *testing.T, f *integrationFixture, username string) string {
+	t.Helper()
+	member := shoppingTestMember(t, f, username, "reader")
+	token, _, err := f.app.Auth.Login(f.ctx, member.Username, integrationPassword, "", "127.0.0.1", username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// nativeCSVPreview returns the request of the native CSV import form of the
+// shopping lists, which sends its CSRF token inside the multipart body, as the
+// session of token.
+func nativeCSVPreview(t *testing.T, f *integrationFixture, token string, csv []byte, wrap func(io.Reader) io.Reader) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	err := form.WriteField("csrf", f.app.Auth.CSRF(token, "session"))
+	var part io.Writer
+	if err == nil {
+		part, err = form.CreateFormFile("file", "lists.csv")
+	}
+	if err == nil {
+		_, err = part.Write(csv)
+	}
+	if err == nil {
+		err = form.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/api/v1/m/shopping/lists/import", wrap(&body))
+	request.Host = server.Host
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: token})
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	return request
+}
+
+// stagedListImports counts the staged import rows of shopping lists named name.
+func stagedListImports(t *testing.T, f *integrationFixture, name string) int {
+	t.Helper()
+	var staged int
+	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.import_rows r JOIN core.import_batches b ON b.id=r.batch_id WHERE b.module_id='shopping' AND b.entity='lists' AND r.normalized_values->>'name'=$1", name).Scan(&staged); err != nil {
+		t.Fatal(err)
+	}
+	return staged
+}
+
+// require parsed the native CSV import, whose CSRF token is inside the body,
+// under the four form slots that every native form shares, so four stalled
+// native forms, a member's own uploads among them, made every CSV preview
+// wait, and the handler parsed an import whose token came in a header under
+// no slot at all (PR #51, CodeRabbit review round 8). The import, which
+// serves only members who may write, now refuses any other member before its
+// body is read and reads every other import body under slots of its own.
+func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	if state := f.app.Store.States()["shopping"]; state.State != "enabled" {
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "shopping", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Stalled native forms"})
+	reader := readerSession(t, f, "csv-import-reader")
+
+	t.Run("stalled native forms leave the CSV preview free", func(t *testing.T) {
+		release := make(chan struct{})
+		var once sync.Once
+		releaseStalled := func() { once.Do(func() { close(release) }) }
+		var stalled sync.WaitGroup
+		defer func() {
+			releaseStalled()
+			stalled.Wait()
+		}()
+		for i := 0; i < cap(formParses); i++ {
+			body := &stalledBody{read: make(chan struct{}), release: release}
+			request := nativeUpload(t, f, generation, store.String(document["id"]), "stalled.png", nil, func(io.Reader) io.Reader { return body })
+			stalled.Add(1)
+			go func() {
+				defer stalled.Done()
+				f.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), request)
+			}()
+			select {
+			case <-body.read:
+			case <-time.After(30 * time.Second):
+				t.Fatal("a native form was not parsed")
+			}
+		}
+		preview := nativeCSVPreview(t, f, f.token, []byte("name\nSeparate import slots\n"), func(body io.Reader) io.Reader { return body })
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.server.Config.Handler.ServeHTTP(response, preview)
+		}()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			releaseStalled()
+			<-done
+			t.Fatal("the CSV preview waited for the form slots of four stalled native forms")
+		}
+		if staged := stagedListImports(t, f, "Separate import slots"); response.Code != http.StatusOK || staged != 1 {
+			t.Fatal("the CSV preview beside four stalled native forms did not stage its batch:", response.Code, staged)
+		}
+		releaseStalled()
+		stalled.Wait()
+		if len(formParses) != 0 || len(importParses) != 0 {
+			t.Fatalf("slots stayed taken after the requests returned: %d form slots, %d import slots", len(formParses), len(importParses))
+		}
+	})
+
+	t.Run("the import of a reader is refused unread", func(t *testing.T) {
+		release := make(chan struct{})
+		var once sync.Once
+		releaseStalled := func() { once.Do(func() { close(release) }) }
+		defer releaseStalled()
+		body := &stalledBody{read: make(chan struct{}), release: release}
+		request := nativeCSVPreview(t, f, reader, nil, func(io.Reader) io.Reader { return body })
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.server.Config.Handler.ServeHTTP(response, request)
+		}()
+		select {
+		case <-done:
+		case <-body.read:
+			releaseStalled()
+			<-done
+			t.Fatal("the body of a reader's import was read before the import was refused")
+		case <-time.After(30 * time.Second):
+			releaseStalled()
+			<-done
+			t.Fatal("the import of a reader was not answered")
+		}
+		if response.Code != http.StatusForbidden {
+			t.Fatal("the import of a reader was not refused:", response.Code)
+		}
+		if len(formParses) != 0 || len(importParses) != 0 {
+			t.Fatalf("the refused import kept a slot: %d form slots, %d import slots", len(formParses), len(importParses))
+		}
+	})
+	t.Run("an import with its token in a header waits for an import slot", func(t *testing.T) {
+		held := 0
+		defer func() {
+			for ; held > 0; held-- {
+				<-importParses
+			}
+		}()
+		for ; held < cap(importParses); held++ {
+			importParses <- struct{}{}
+		}
+		read := make(chan struct{})
+		request := nativeCSVPreview(t, f, f.token, []byte("name\nHeader token import\n"), func(body io.Reader) io.Reader {
+			return &firstRead{Reader: body, read: read}
+		})
+		request.Header.Set("X-CSRF-Token", f.app.Auth.CSRF(f.token, "session"))
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.server.Config.Handler.ServeHTTP(response, request)
+		}()
+		select {
+		case <-read:
+			t.Fatal("the import read its body before an import slot was free")
+		case <-done:
+			t.Fatal("the import did not wait for an import slot:", response.Code)
+		case <-time.After(time.Second):
+		}
+		<-importParses
+		held--
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the import did not finish after an import slot freed")
+		}
+		if staged := stagedListImports(t, f, "Header token import"); response.Code != http.StatusOK || staged != 1 {
+			t.Fatal("the import after an import slot freed did not stage its batch:", response.Code, staged)
+		}
+		if len(importParses) != held || len(formParses) != 0 {
+			t.Fatalf("the import kept a slot: %d import slots taken, want %d; %d form slots taken, want 0", len(importParses), held, len(formParses))
+		}
+	})
 }

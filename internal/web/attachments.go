@@ -76,12 +76,18 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 // A parsed multipart body stays in memory, up to the 12 MiB request limit, or
 // in temporary files until its handler returns, so bodies are parsed under
 // slots. require parses a native form, whose CSRF token is inside the body,
-// under one of formParses before it knows whether the user may write. An
-// upload handler takes one of uploadParses only after its write check, also
-// for a native form, so form traffic of users who cannot upload never holds
-// the capacity of authorized uploads.
+// under one of formParses before it knows whether the user may write. The
+// CSV import serves only members who may write: require refuses the import of
+// any other member unread and reads every other import body, whether its
+// token comes inside it or in a header, under one of importParses, so neither
+// stalled forms elsewhere nor the imports of readers hold the capacity of CSV
+// previews. An upload handler takes one of
+// uploadParses only after its write check, also for a native form, so form
+// traffic of users who cannot upload never holds the capacity of authorized
+// uploads.
 var (
 	formParses   = make(chan struct{}, 4)
+	importParses = make(chan struct{}, 4)
 	uploadParses = make(chan struct{}, 4)
 )
 
@@ -107,6 +113,16 @@ func multipartForm(r *http.Request) bool {
 // its body under its own limit.
 func archiveUpload(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == "/api/v1/core/backup/upload"
+}
+
+// csvImportPattern routes the CSV import of a module entity, which its
+// native form sends.
+const csvImportPattern = "POST /api/v1/m/{module}/{entity}/import"
+
+// csvImport reports whether r is the CSV import, which only members who may
+// write can use.
+func csvImport(r *http.Request) bool {
+	return r.Pattern == csvImportPattern
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {

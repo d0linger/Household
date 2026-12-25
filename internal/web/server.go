@@ -405,7 +405,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/actions/{action}", s.require(s.actionRecord))
 	mux.Handle("GET /api/v1/m/{module}/reports/summary", s.require(s.report))
 	mux.Handle("GET /api/v1/m/{module}/{entity}/export.csv", s.require(s.exportCSV))
-	mux.Handle("POST /api/v1/m/{module}/{entity}/import", s.require(s.importCSV))
+	mux.Handle(csvImportPattern, s.require(s.importCSV))
 	mux.Handle("POST /api/v1/core/imports/{module}/{entity}/{id}/confirm", s.require(s.confirmImport))
 	mux.Handle("GET /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.attachmentList))
 	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.upload))
@@ -741,29 +741,44 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 		// net/http removes the temporary files of the request it served, not
 		// those of a copy like this one: remove the files of a multipart body
 		// parsed here or by the handler before the parse slot is free again.
-		slot := false
+		var slot chan struct{}
 		defer func() {
 			if r.MultipartForm != nil {
 				_ = r.MultipartForm.RemoveAll()
 			}
-			if slot {
-				<-formParses
+			if slot != nil {
+				<-slot
 			}
 		}()
 		if r.Method != "GET" && r.Method != "HEAD" {
+			// The CSV import serves only members who may write. Any other
+			// member is refused before the body is read, and every import
+			// body, whether its token comes inside it or in a header, is read
+			// under an import slot, beyond the reach of stalled forms elsewhere.
+			if csvImport(r) {
+				if !id.CanWrite() {
+					s.fail(w, r, store.ErrForbidden)
+					return
+				}
+				if !waitParseSlot(r.Context(), importParses) {
+					return
+				}
+				slot = importParses
+			}
 			token := r.Header.Get("X-CSRF-Token")
 			// The archive upload sends its token as a header and streams its
 			// body, which is never parsed as a form.
 			if token == "" && !strings.Contains(r.Header.Get("Content-Type"), "application/json") && !archiveUpload(r) {
 				// A native form sends its token inside the multipart body. The
 				// parsed body stays in memory or temporary files until the
-				// handler returns, so it waits for a form slot first; an upload
-				// handler takes an upload slot of its own after its write check.
-				if multipartForm(r) {
+				// handler returns, so it waits for a form slot first, unless it
+				// holds an import slot; an upload handler takes an upload slot
+				// of its own after its write check.
+				if multipartForm(r) && slot == nil {
 					if !waitParseSlot(r.Context(), formParses) {
 						return
 					}
-					slot = true
+					slot = formParses
 				}
 				if err = r.ParseMultipartForm(2 << 20); err != nil && r.MultipartForm == nil {
 					if err = r.ParseForm(); err != nil {
