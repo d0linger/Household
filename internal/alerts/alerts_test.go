@@ -242,6 +242,64 @@ func TestComposeMailIsSevenBitAndFolded(t *testing.T) {
 	}
 }
 
+// Folding never changes a header value: quoted display names keep repeated
+// spaces, no quoted string is split, and unfolding gives back every value.
+func TestComposeMailKeepsQuotedDisplayNames(t *testing.T) {
+	sender := mail.Address{Name: "Backup  Team", Address: "alerts@example.org"}
+	names := []string{"Night  Shift", "Weekend   Duty", "Ops Team  North", `Second "Desk"  Unit`, "Backup  Team  Lead"}
+	recipients := make([]string, 0, len(names))
+	for index, name := range names {
+		recipients = append(recipients, (&mail.Address{Name: name, Address: fmt.Sprintf("ops%d@example.org", index)}).String())
+	}
+	title := "Zuhause:  Sicherung fehlgeschlagen"
+	raw, err := composeMail(sender.String(), recipients, title, "Code: x", time.Date(2026, 11, 20, 3, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	lines := strings.Split(header, "\r\n")
+	for _, line := range lines {
+		if len(line) > 76 {
+			t.Errorf("header line longer than 76 characters: %q", line)
+		}
+		if strings.Count(strings.ReplaceAll(line, `\"`, ""), `"`)%2 != 0 {
+			t.Errorf("header line splits a quoted string: %q", line)
+		}
+	}
+	if len(lines) < 5 {
+		t.Fatalf("the recipient list was not folded:\n%s", header)
+	}
+	// RFC 5322 unfolding removes each CRLF that precedes whitespace.
+	unfolded := map[string]bool{}
+	for _, line := range strings.Split(strings.ReplaceAll(header, "\r\n ", " "), "\r\n") {
+		unfolded[line] = true
+	}
+	for _, want := range []string{"From: " + sender.String(), "To: " + strings.Join(recipients, ", "), "Subject: " + title} {
+		if !unfolded[want] {
+			t.Errorf("unfolding does not give back %q:\n%s", want, header)
+		}
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from, err := message.Header.AddressList("From"); err != nil || len(from) != 1 || from[0].Name != sender.Name {
+		t.Errorf("from = %v, %v; want the name %q", from, err, sender.Name)
+	}
+	to, err := message.Header.AddressList("To")
+	if err != nil || len(to) != len(names) {
+		t.Fatalf("to = %v, %v", to, err)
+	}
+	for index, name := range names {
+		if to[index].Name != name {
+			t.Errorf("recipient %d name = %q, want %q", index, to[index].Name, name)
+		}
+	}
+	if subject := message.Header.Get("Subject"); subject != title {
+		t.Errorf("subject = %q, want %q", subject, title)
+	}
+}
+
 func TestMimeHeader(t *testing.T) {
 	if got := mimeHeader("Backup ok"); got != "Backup ok" {
 		t.Fatal(got)

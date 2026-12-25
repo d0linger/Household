@@ -291,9 +291,9 @@ func (s *Sender) mail(ctx context.Context, title string, m Message) error {
 // so a relay without 8BITMIME or SMTPUTF8 accepts it.
 func composeMail(from string, to []string, title, text string, now time.Time) ([]byte, error) {
 	var b bytes.Buffer
-	b.WriteString(foldHeader("From", from))
-	b.WriteString(foldHeader("To", strings.Join(to, ", ")))
-	b.WriteString(foldHeader("Subject", mimeHeader(title)))
+	b.WriteString(foldHeader("From", from, true))
+	b.WriteString(foldHeader("To", strings.Join(to, ", "), true))
+	b.WriteString(foldHeader("Subject", mimeHeader(title), false))
 	fmt.Fprintf(&b, "Date: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\nAuto-Submitted: auto-generated\r\n\r\n",
 		now.Format(time.RFC1123Z))
 	body := quotedprintable.NewWriter(&b)
@@ -306,22 +306,55 @@ func composeMail(from string, to []string, title, text string, now time.Time) ([
 	return b.Bytes(), nil
 }
 
-// foldHeader writes "Name: value" and folds it between the space-separated
-// words of value (encoded words included) so no line exceeds 76 characters.
-func foldHeader(name, value string) string {
+// foldHeader writes "Name: value" and folds lines longer than 76 characters.
+// A fold inserts CRLF before a space that stands alone between two other
+// characters and removes nothing, so unfolding restores value exactly: RFC
+// 5322 unfolding drops the CRLF, and readers that collapse the whitespace
+// around a fold (net/textproto) find only that one space. In an address
+// header (addresses) a quoted string such as a display name is never folded,
+// so its spacing stays as written; a quoted name longer than the limit keeps
+// its line longer than 76 characters, as does any word without a space.
+func foldHeader(name, value string, addresses bool) string {
+	header := name + ": " + value
 	var b strings.Builder
-	line := name + ":"
-	for _, word := range strings.Fields(value) {
-		// Folding may also follow the colon, when the first word is long.
-		if len(line)+1+len(word) > 76 {
-			b.WriteString(line + "\r\n")
-			line = ""
+	start, last := 0, 0 // the current line starts at start; last is its latest fold point
+	quoted, escaped := false, false
+	for i := len(name) + 1; i <= len(header); i++ {
+		if i < len(header) {
+			c := header[i]
+			if addresses && quoted {
+				switch {
+				case escaped:
+					escaped = false
+				case c == '\\':
+					escaped = true
+				case c == '"':
+					quoted = false
+				}
+				continue
+			}
+			if addresses && c == '"' {
+				quoted = true
+				continue
+			}
+			if c != ' ' || i+1 == len(header) || isBlank(header[i-1]) || isBlank(header[i+1]) {
+				continue
+			}
 		}
-		line += " " + word
+		// i is a fold point or the end of the header.
+		if i-start > 76 && last > start {
+			b.WriteString(header[start:last])
+			b.WriteString("\r\n")
+			start = last
+		}
+		last = i
 	}
-	b.WriteString(line + "\r\n")
+	b.WriteString(header[start:])
+	b.WriteString("\r\n")
 	return b.String()
 }
+
+func isBlank(c byte) bool { return c == ' ' || c == '\t' }
 
 // mimeHeader encodes a non-ASCII subject as RFC 2047 UTF-8; the standard
 // encoder splits long text into several encoded words of valid length.
