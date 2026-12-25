@@ -132,8 +132,10 @@ addEventListener('resize', () => {
   const link = document.activeElement;
   if (link instanceof HTMLElement && link.parentElement?.classList.contains('mobile-nav')) link.scrollIntoView({block: 'nearest', inline: 'nearest'});
 });
-// Backdrop policy (DESIGN.md): only dialogs marked data-light-dismiss, which hold
-// no input and decide nothing, close when a press starts and ends on the backdrop.
+// Backdrop policy (DESIGN.md): only dialogs marked data-light-dismiss (the
+// navigation tray and the appearance picker) close when a press starts and ends
+// on the backdrop. Their one input is the appearance choice, so they stay open
+// while anything in them is unsaved ([data-unsaved]) or saving (aria-busy).
 (() => {
   let started = null;
   const outside = (dialog, event) => {
@@ -141,11 +143,12 @@ addEventListener('resize', () => {
     return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
   };
   const light = target => target instanceof HTMLDialogElement && target.open && target.hasAttribute('data-light-dismiss');
+  const held = dialog => dialog.getAttribute('aria-busy') === 'true' || dialog.querySelector('[aria-busy="true"],[data-unsaved]') !== null;
   document.addEventListener('pointerdown', event => { started = light(event.target) && outside(event.target, event) ? event.target : null; });
   document.addEventListener('pointercancel', () => { started = null; });
   document.addEventListener('click', event => {
     const dialog = event.target;
-    if (started && dialog === started && light(dialog) && outside(dialog, event) && dialog.getAttribute('aria-busy') !== 'true') dialog.close();
+    if (started && dialog === started && light(dialog) && outside(dialog, event) && !held(dialog)) dialog.close();
     started = null;
   });
 })();

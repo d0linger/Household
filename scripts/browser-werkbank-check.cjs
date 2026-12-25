@@ -528,6 +528,27 @@ async function checkAccountTray(page) {
   page.off('request', watch);
   must(JSON.stringify(posted) === JSON.stringify([{theme: 'light'}, {theme: 'dark'}, {theme: 'pink-light'}, {theme: 'pink-dark'}]), 'Each tray choice saves exactly one theme to the account');
   await shot(page, 'tray-appearance-pink-dark');
+  // The backdrop keeps the tray open while the appearance choice is unsaved or being saved, and closes it once nothing is pending.
+  await page.locator('#appearance-form [name=mode][value=light]').check();
+  await page.mouse.click(4, 450);
+  must(await page.locator('#more-dialog[open]').count() === 1 && await page.locator('#appearance-form [name=mode]:checked').inputValue() === 'light', 'A backdrop press keeps the tray and its unsaved appearance choice');
+  let releaseSave;
+  const saveHeld = new Promise(resolve => { releaseSave = resolve; });
+  const holdSave = async route => { await saveHeld; await route.continue(); };
+  await page.route('**/api/v1/core/preferences', holdSave);
+  await page.locator('#appearance-form button.primary').click();
+  await page.waitForFunction(() => document.querySelector('#appearance-form').getAttribute('aria-busy') === 'true');
+  await page.mouse.click(4, 450);
+  must(await page.locator('#more-dialog[open]').count() === 1, 'A backdrop press keeps the tray while the choice is being saved');
+  releaseSave();
+  await page.waitForFunction(() => window.HouseholdTheme.get() === 'pink-light' && document.querySelector('#appearance-form').getAttribute('aria-busy') !== 'true');
+  await page.unroute('**/api/v1/core/preferences', holdSave);
+  await page.mouse.click(4, 450);
+  await page.locator('#more-dialog[open]').waitFor({state: 'hidden'});
+  must(true, 'Once the choice is saved, a backdrop press closes the tray');
+  await page.locator('.navigation-trigger').click();
+  await page.locator('#more-dialog[open]').waitFor();
+  await chooseAppearance(page, 'pink-dark');
   // On phones the tray scrolls to every action, nothing runs off sideways and targets stay 44px.
   for (const width of [390, 320]) {
     await page.setViewportSize({width, height: 640});
@@ -587,6 +608,10 @@ async function checkPublicPages(browser) {
     await chooseAppearance(page, 'dark');
     must(posts.length === 0, 'Signed out, the appearance stays on this device without a server save');
     await axe(page, 'login appearance dialog dark');
+    await page.locator('#appearance-form [name=mode][value=light]').check();
+    await page.mouse.click(4, 450);
+    must(await page.locator('#appearance-dialog[open]').count() === 1, 'A backdrop press keeps the appearance dialog while a choice is unsaved');
+    await page.locator('#appearance-form [name=mode][value=dark]').check();
     await page.mouse.click(4, 450);
     await page.locator('#appearance-dialog[open]').waitFor({state: 'hidden'});
     must(await page.evaluate(() => document.activeElement?.matches('.appearance-trigger')), 'The appearance dialog closes on a backdrop press and returns focus');

@@ -313,13 +313,14 @@ function appearanceFixture({responseOK = true, persisted = true, signedIn = true
   const events = [], requests = [], responses = [], timers = new Map(), openers = [], attributes = new Map();
   const status = {hidden: true, textContent: ''}, error = {hidden: true, textContent: ''};
   const controls = [{disabled: false}, {disabled: true}, {disabled: false}];
-  let submit, timerID = 0, current = 'pink-dark';
+  const listeners = {};
+  let timerID = 0, current = 'pink-dark';
   const form = {
     elements: {family: {value: ''}, mode: {value: ''}},
     querySelectorAll(selector) {assert.equal(selector, 'button,input,select'); return controls;},
     setAttribute(name, value) {attributes.set(name, value);},
     removeAttribute(name) {attributes.delete(name);},
-    addEventListener(name, callback) {assert.equal(name, 'submit'); submit = callback;}
+    addEventListener(name, callback) {assert.ok(['submit', 'input', 'change'].includes(name), name); listeners[name] = callback;}
   };
   vm.runInNewContext(source.slice(start, end), {
     t: text => text,
@@ -346,7 +347,8 @@ function appearanceFixture({responseOK = true, persisted = true, signedIn = true
   return {
     form, status, error, controls, attributes, events, requests, timers, openers,
     respond(index = 0, ok = responseOK) {responses[index].resolve({ok, json: async () => errorBody});},
-    submit: () => submit({preventDefault() {}})
+    submit: () => listeners.submit({preventDefault() {}}),
+    fire: name => listeners[name]?.({})
   };
 }
 
@@ -396,6 +398,27 @@ test('the appearance form prevents parallel saves and re-reads the current theme
   f.form.elements.family.value = 'ocean'; f.form.elements.mode.value = 'system';
   f.openers[0][1]();
   assert.equal(f.form.elements.family.value, 'pink'); assert.equal(f.form.elements.mode.value, 'dark');
+});
+
+test('the appearance form marks a changed choice as unsaved until it is saved or read again', async () => {
+  const f = appearanceFixture();
+  assert.equal(f.attributes.has('data-unsaved'), false, 'a form showing the applied theme is not unsaved');
+  f.form.elements.family.value = 'ocean'; f.form.elements.mode.value = 'light'; f.fire('change');
+  assert.equal(f.attributes.has('data-unsaved'), true, 'another family or mode is an unsaved choice');
+  f.form.elements.family.value = 'pink'; f.form.elements.mode.value = 'dark'; f.fire('input');
+  assert.equal(f.attributes.has('data-unsaved'), false, 'choosing the applied theme again is not unsaved');
+  f.form.elements.mode.value = 'light'; f.fire('change');
+  const pending = f.submit();
+  assert.equal(f.attributes.get('aria-busy'), 'true');
+  assert.equal(f.attributes.has('data-unsaved'), true, 'the choice stays unsaved while it is being saved');
+  f.respond(); await pending;
+  assert.equal(f.attributes.has('data-unsaved'), false, 'a confirmed save clears the mark');
+  const refused = appearanceFixture({responseOK: false});
+  refused.form.elements.family.value = 'ocean'; refused.fire('change');
+  const attempt = refused.submit(); refused.respond(); await attempt;
+  assert.equal(refused.attributes.has('data-unsaved'), true, 'a refused save keeps the choice unsaved');
+  refused.openers[0][1]();
+  assert.equal(refused.attributes.has('data-unsaved'), false, 'opening the tray again reads the applied theme and drops the unsaved choice');
 });
 
 test('on public pages the appearance form applies locally without a server save', async () => {

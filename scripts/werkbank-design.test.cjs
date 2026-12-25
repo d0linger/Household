@@ -104,6 +104,31 @@ test('only the shared policy closes dialogs on a backdrop press', () => {
   assert.deepEqual(light, ['appearance-dialog', 'more-dialog']);
 });
 
+test('the backdrop leaves a light dialog open while its form is unsaved or saving', () => {
+  const source = read('internal/web/static/app.js'), start = source.indexOf('// Backdrop policy (DESIGN.md)'), end = source.indexOf('})();', start);
+  assert.ok(start >= 0 && end > start, 'the backdrop policy is one block in app.js');
+  const listeners = {};
+  class HTMLDialogElement {}
+  const simple = (part, attributes) => { const match = part.trim().match(/^\[([\w-]+)(?:="([^"]*)")?\]$/); assert.ok(match, 'simple attribute selector: ' + part); return match[1] in attributes && (match[2] === undefined || attributes[match[1]] === match[2]); };
+  const dialog = ({busy = false, inside = []} = {}) => Object.assign(Object.create(HTMLDialogElement.prototype), {
+    open: true,
+    hasAttribute: name => name === 'data-light-dismiss',
+    getAttribute: name => (name === 'aria-busy' && busy ? 'true' : null),
+    getBoundingClientRect: () => ({left: 100, right: 500, top: 100, bottom: 400}),
+    querySelector: selector => inside.find(attributes => selector.split(',').some(part => simple(part, attributes))) || null,
+    close() { this.open = false; }
+  });
+  const context = {HTMLDialogElement, document: {addEventListener: (type, callback) => { listeners[type] = callback; }}};
+  require('node:vm').createContext(context);
+  require('node:vm').runInContext(source.slice(start, end + 5), context);
+  const press = (target, x = 10, y = 10) => { listeners.pointerdown({target, clientX: x, clientY: y}); listeners.click({target, clientX: x, clientY: y}); return target.open; };
+  assert.equal(press(dialog()), false, 'a backdrop press closes a light dialog with nothing unsaved');
+  assert.equal(press(dialog(), 200, 200), true, 'a press inside the box keeps it open');
+  assert.equal(press(dialog({busy: true})), true, 'a busy dialog stays open');
+  assert.equal(press(dialog({inside: [{'aria-busy': 'true'}]})), true, 'a dialog whose form is saving stays open');
+  assert.equal(press(dialog({inside: [{'data-unsaved': ''}]})), true, 'a dialog holding an unsaved choice stays open');
+});
+
 test('create dialogs name the action and user creation is confirmed', () => {
   assert.match(read('internal/web/templates/module.html'), /<h2 id="create-dialog-title">\{\{t "Neuer Eintrag: %s" \.Entity\.Title\}\}<\/h2>/);
   assert.match(read('internal/web/templates/users.html'), /<p id="users-status" class="notice" role="status" tabindex="-1" hidden><\/p>/);

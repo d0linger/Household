@@ -5,11 +5,15 @@
  // The one appearance form lives in the account tray (signed in) or the public appearance dialog.
  if(form){
   const status=document.querySelector('#appearance-status'),error=document.querySelector('#appearance-error');let saving=false;
-  const sync=()=>{const selected=window.HouseholdTheme.get();form.elements.family.value=selected.startsWith('pink-')?'pink':'ocean';form.elements.mode.value=selected.replace('pink-','');};
+  const chosen=()=>(form.elements.family.value==='pink'?'pink-':'')+form.elements.mode.value;
+  // A choice that differs from the applied theme is unsaved: the shared backdrop policy (app.js) then keeps the tray or dialog open.
+  const mark=()=>{if(chosen()!==window.HouseholdTheme.get())form.setAttribute('data-unsaved','');else form.removeAttribute('data-unsaved');};
+  const sync=()=>{const selected=window.HouseholdTheme.get();form.elements.family.value=selected.startsWith('pink-')?'pink':'ocean';form.elements.mode.value=selected.replace('pink-','');mark();};
   sync();document.querySelectorAll('[data-open="appearance-dialog"],[data-open="more-dialog"]').forEach(button=>button.addEventListener('click',sync));
+  form.addEventListener('input',mark);form.addEventListener('change',mark);
   form.addEventListener('submit',async event=>{
    event.preventDefault();if(saving)return;
-   const theme=(form.elements.family.value==='pink'?'pink-':'')+form.elements.mode.value;
+   const theme=chosen();
    const buttons=Array.from(form.querySelectorAll('button,input,select')),previous=buttons.map(button=>button.disabled);
    saving=true;buttons.forEach(button=>button.disabled=true);form.setAttribute('aria-busy','true');error.hidden=true;status.hidden=false;status.textContent=t('Darstellung wird gespeichert …');
    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
@@ -21,7 +25,7 @@
     const result=window.HouseholdTheme.apply(theme,{persist:true});
     status.textContent=result.persisted?t('Darstellung gespeichert.'):t('Darstellung angewendet. Dieses Gerät konnte sie nicht dauerhaft speichern.');
    }catch(failure){status.hidden=true;error.textContent=failure.name==='AbortError'?t('Speichern hat zu lange gedauert. Bitte erneut versuchen.'):failure.message;error.hidden=false;}
-   finally{clearTimeout(timeout);saving=false;form.removeAttribute('aria-busy');buttons.forEach((button,index)=>button.disabled=previous[index]);}
+   finally{clearTimeout(timeout);saving=false;form.removeAttribute('aria-busy');buttons.forEach((button,index)=>button.disabled=previous[index]);mark();}
   });
  }
  const tray=document.querySelector('#more-dialog');
