@@ -445,5 +445,7 @@
   "Warm Midnight · Dunkel": "Warm Midnight · Dark",
   "Warm Midnight · Hell": "Warm Midnight · Light",
   "Wie Geräteeinstellung (Warm Midnight)": "Follow device setting (Warm Midnight)",
-  "Diagramm seitlich verschieben. Mit der Tastatur das Diagramm fokussieren und die Pfeiltasten verwenden. Exakte Werte stehen in der Tabelle darunter.": "Scroll the chart sideways. With a keyboard, focus the chart and use the arrow keys. Exact values are in the table below."
+  "Diagramm seitlich verschieben. Mit der Tastatur das Diagramm fokussieren und die Pfeiltasten verwenden. Exakte Werte stehen in der Tabelle darunter.": "Scroll the chart sideways. With a keyboard, focus the chart and use the arrow keys. Exact values are in the table below.",
+  "Die bisherige Zählerauswertung ist eingestellt. Verbrauch, Kosten und Vergleiche je Register stehen im Arbeitsbereich Zähler & Energie.": "The former meter report has been retired. Consumption, costs and comparisons per register are in the Meters & energy workspace.",
+  "Verbrauch, Kosten & Vergleich öffnen": "Open consumption, costs & comparison"
 }

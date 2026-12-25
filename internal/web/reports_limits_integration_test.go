@@ -69,6 +69,16 @@ func TestMeterLegacySummaryRetired(t *testing.T) {
 	if _, present := report["consumption"]; present || json.Unmarshal(report["message"], &message) != nil || message != "Keine aggregierte Auswertung für dieses Modul" {
 		t.Fatalf("retired meter summary still derives legacy consumption: %.300s", body)
 	}
+	// The legacy report page names the retirement and links to the Energy
+	// consumption view instead of asking for the summary and showing no data.
+	response, page, err := f.request(http.MethodGet, "/m/meters/reports", f.token, "", "", nil, nil)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatal("legacy meter report page", response, err)
+	}
+	if text := string(page); !strings.Contains(text, "Die bisherige Zählerauswertung ist eingestellt.") ||
+		!strings.Contains(text, `<a href="/m/meters/workspace/costs">`) || strings.Contains(text, "/api/v1/m/meters/reports/summary") {
+		t.Fatalf("legacy meter report page hides the retirement: %.2000s", page)
+	}
 }
 
 func assertReportCount(t *testing.T, f *integrationFixture, module, field string, count int) {
