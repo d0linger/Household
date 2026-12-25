@@ -135,7 +135,8 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
  function apply({action,id:rid,version,data}){
   if(action==='save'){
    if(!rid){const d={...structuredClone(blank),versions:[],current_version_id:'',id:newId('document'),version:1,title:data.title,issuer:data.issuer,category:data.category,notes:data.notes};server.docs.set(d.id,d);server.inserts.documents++;return {status:200,body:documentRecord(d)};}
-   const d=locked(rid,version);if(!d)return refused;Object.assign(d,{title:data.title,issuer:data.issuer,category:data.category,notes:data.notes});d.version++;return {status:200,body:documentRecord(d)};
+   // Like documentSave in the store, a review save replaces the whole metadata: type, review state and type fields too.
+   const d=locked(rid,version);if(!d)return refused;Object.assign(d,{title:data.title,issuer:data.issuer,category:data.category,notes:data.notes,document_type:data.document_type,review_state:data.reviewed?'reviewed':'unreviewed',fields:data.fields});d.version++;return {status:200,body:documentRecord(d)};
   }
   if(action==='rule_save'){
    const values={name:data.name,contains_text:data.contains_text,document_type:data.document_type,issuer:data.issuer,category:data.category,enabled:data.enabled};
@@ -336,4 +337,65 @@ test('A notification draft kept through the discard question saves on the versio
  assert.equal(server.docs.get('document-a').version,6);assert.deepEqual(ui.asked,[discardAndLoad]);
  await ui.click('Fristhinweise speichern');
  assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,true);
+});
+// Keeping drafts after a conflict rebases them on the shown stored state: only the user's own edits survive, and
+// actions on the rendered state keep its version until the current state is loaded.
+const keepOnShownState='Eigene Eingaben behalten und auf diesem Stand weiterarbeiten';
+const keptNotice='Eigene Eingaben bleiben erhalten und gelten beim Speichern für den angezeigten Stand. Unveränderte Angaben zeigen jetzt den gespeicherten Stand.';
+const otherActionsNotice='Andere Aktionen sind erst nach dem Laden des aktuellen Stands wieder möglich.';
+test('Drafts kept after a conflict replace only the user’s own edits, so another member’s newer type, review and total survive',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{issuer:'Stadtwerke',category:'Energie',notes:'Jahresabrechnung',fields:{reference:'K-17'}})]});await ui.settle();
+ ui.type('title','Stromrechnung März');
+ // Meanwhile member B classifies the document as an invoice, saves its total and marks it reviewed.
+ Object.assign(server.docs.get('document-a'),{version:6,document_type:'invoice',review_state:'reviewed',fields:{reference:'K-17',invoice_number:'R-2027-17',total_minor:4999,currency:'EUR'}});
+ await ui.click('Prüfung speichern');
+ assert.equal(ui.error,'Dokument wurde inzwischen geändert.');
+ await ui.press('doc-current');await ui.click(keepOnShownState);
+ const shown=[...['title','document_type','total_minor','invoice_number'].map(name=>ui.field(name)?.value),ui.field('reviewed').checked];
+ await ui.click('Prüfung speichern');
+ assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);
+ assert.deepEqual(server.commands.at(-1).data,{title:'Stromrechnung März',issuer:'Stadtwerke',category:'Energie',document_type:'invoice',notes:'Jahresabrechnung',reviewed:true,
+  fields:{reference:'K-17',invoice_number:'R-2027-17',total_minor:4999,currency:'EUR'}});
+ assert.deepEqual(shown,['Stromrechnung März','invoice','4999','R-2027-17',true],'Before the save the form showed the stored values beside the own title');
+ const saved=server.docs.get('document-a');
+ assert.deepEqual([saved.title,saved.document_type,saved.review_state,saved.fields.total_minor],['Stromrechnung März','invoice','reviewed',4999]);
+});
+test('A kept edit that collides with a newer stored value is named, and actions on the shown state stay locked until it is loaded',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',issuer:'Stadtwerke',notes:'Jahresabrechnung',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
+ ui.type('total_minor','1500');ui.type('notes','Mit Nachzahlung');
+ Object.assign(server.docs.get('document-a'),{version:6,issuer:'Stadtwerke Wien',review_state:'reviewed',fields:{total_minor:4999,currency:'EUR'}});
+ await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.status,keptNotice+' Eigene Eingaben ersetzen beim Speichern diese zwischenzeitlich geänderten Angaben: Gesamtbetrag in Cent. '+otherActionsNotice);
+ // A command on the rendered state still names the rendered version, so the exact lock refuses it.
+ await ui.click('Als aktuelle Version festlegen');
+ assert.equal(ui.error,'Dokument wurde inzwischen geändert.');
+ assert.deepEqual([server.commands.at(-1).action,server.commands.at(-1).version,server.docs.get('document-a').version],['current',5,6]);
+ await ui.click('Prüfung speichern');
+ assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);
+ assert.deepEqual(server.commands.at(-1).data,{title:'Stromrechnung document-a',issuer:'Stadtwerke Wien',category:'',document_type:'invoice',notes:'Mit Nachzahlung',reviewed:true,fields:{total_minor:1500,currency:'EUR'}});
+});
+test('Keeping drafts lets neither a stale deadline edit nor an unchanged review form overwrite newer stored values',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{issuer:'Stadtwerke',deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Bearbeiten');ui.type('source','Kassenbon');
+ // Member B renames the document, marks it reviewed and changes this deadline.
+ const stored=server.docs.get('document-a');Object.assign(stored,{version:6,title:'Stromrechnung 2027',review_state:'reviewed'});Object.assign(stored.deadlines[0],{version:3,source:'Garantiekarte'});
+ await ui.click('Frist speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.deepEqual([ui.field('title').value,ui.field('reviewed').checked],['Stromrechnung 2027',true],'The unchanged review form shows the stored state');
+ await ui.click('Frist speichern');
+ assert.equal(ui.error,'Dokument wurde inzwischen geändert.');assert.equal(stored.deadlines[0].source,'Garantiekarte','The deadline version still refuses the stale edit');
+ await ui.click('Prüfung speichern');
+ assert.equal(server.commands.at(-1).version,6);
+ assert.deepEqual([server.commands.at(-1).data.title,server.commands.at(-1).data.reviewed],['Stromrechnung 2027',true]);
+});
+test('A kept field edit that the stored document type does not offer is named instead of dropped silently',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'warranty',fields:{serial_number:'SN-1'}})]});await ui.settle();
+ ui.type('serial_number','SN-1-B');
+ Object.assign(server.docs.get('document-a'),{version:6,document_type:'invoice',fields:{total_minor:4999,currency:'EUR'}});
+ await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.status,keptNotice+' Für den gespeicherten Dokumenttyp werden diese eigenen Zusatzangaben nicht gespeichert: Seriennummer. '+otherActionsNotice);
+ assert.deepEqual([ui.field('document_type').value,ui.field('total_minor')?.value,ui.field('serial_number')],['invoice','4999',undefined]);
+ // The edit is kept, not lost: choosing the earlier type again shows it.
+ ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');
+ assert.equal(ui.field('serial_number').value,'SN-1-B');
 });
