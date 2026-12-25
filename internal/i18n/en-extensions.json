@@ -675,7 +675,6 @@
   "Unteraufgaben und Voraussetzungen": "Subtasks and prerequisites",
   "Unverändert / ausgelassen": "Unchanged / skipped",
   "Unveränderten Vorgang wiederholen": "Retry unchanged operation",
-  "Unveränderter Vorgang bestätigt. Eingaben bleiben zur Kontrolle erhalten.": "Unchanged operation confirmed. Entries are retained for review.",
   "Upload fehlgeschlagen.": "Upload failed.",
   "Ursprünglich fällig": "Originally due",
   "Ursprünglich: ": "Originally: ",
@@ -802,5 +801,6 @@
   "Übernommen von ": "Claimed by ",
   "Übernommene Datumsgrenzen; genauer Zeitpunkt ungeprüft": "Imported date boundaries; exact time unverified",
   "Übrig": "Remaining",
-  "“ enthält → ": "” → "
+  "“ enthält → ": "” → ",
+  "Der Ausgang des vorigen Vorgangs ist noch offen. Zuerst den unveränderten Vorgang wiederholen oder die Seite neu laden.": "The outcome of the previous operation is still unknown. First repeat the unchanged operation or reload the page."
 }

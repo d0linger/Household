@@ -78,3 +78,162 @@ test('A definite refusal ends a certain documents request, while an uncertain on
  assert.deepEqual(lost.pending,[true,true,true,false]);assert.ok(lost.keys.every(key=>key==='synthetic-key'));
  assert.deepEqual((await attempt([503,409])).pending,[true,true]);
 });
+// The whole shipped workspace runs on a small DOM against a documents server that keeps exact versions and
+// Idempotency-Key receipts like the store does, so command sequences are checked end to end.
+const workspaceSource=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8');
+const camel=name=>name.replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase());
+function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
+ let html;
+ class Text{constructor(value){this.parentNode=null;this.data=String(value);}get textContent(){return this.data;}set textContent(value){this.data=String(value);}}
+ class Element{
+  constructor(tag){Object.assign(this,{localName:tag,parentNode:null,childNodes:[],dataset:{},attributes:new Map(),listeners:{},hidden:false,className:'',id:'',name:'',type:tag==='button'?'submit':tag==='input'?'text':'',checked:false,disabled:false,selected:false,own:''});}
+  get value(){if(this.localName!=='select')return this.own;const options=this.querySelectorAll('option');return (options.find(option=>option.selected)||options[0])?.value??'';}
+  set value(value){if(this.localName==='select')for(const option of this.querySelectorAll('option'))option.selected=option.value===String(value);else this.own=String(value);}
+  get children(){return this.childNodes.filter(node=>node instanceof Element);}
+  get firstChild(){return this.childNodes[0]??null;}
+  get isConnected(){let node=this;while(node.parentNode)node=node.parentNode;return node===html;}
+  get textContent(){return this.childNodes.map(node=>node.textContent).join('');}
+  set textContent(value){this.replaceChildren(...(String(value)?[String(value)]:[]));}
+  get elements(){return this.descendants().filter(node=>['input','select','textarea','button'].includes(node.localName));}
+  append(...nodes){for(const node of nodes){const child=typeof node==='string'?new Text(node):node;if(child.parentNode)child.parentNode.childNodes.splice(child.parentNode.childNodes.indexOf(child),1);child.parentNode=this;this.childNodes.push(child);}}
+  prepend(...nodes){this.replaceChildren(...nodes,...this.childNodes);}
+  replaceChildren(...nodes){for(const child of this.childNodes)child.parentNode=null;this.childNodes=[];this.append(...nodes);}
+  remove(){if(this.parentNode){this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this),1);this.parentNode=null;}}
+  setAttribute(name,value){if(name.startsWith('data-'))this.dataset[camel(name.slice(5))]=String(value);else if(name==='class')this.className=String(value);else if(name==='id')this.id=String(value);else this.attributes.set(name,String(value));}
+  getAttribute(name){if(name.startsWith('data-'))return this.dataset[camel(name.slice(5))]??null;if(name==='class')return this.className||null;if(['id','name','type'].includes(name))return this[name]||null;return this.attributes.get(name)??null;}
+  hasAttribute(name){return this.getAttribute(name)!==null;}
+  removeAttribute(name){if(name.startsWith('data-'))delete this.dataset[camel(name.slice(5))];else this.attributes.delete(name);}
+  addEventListener(type,callback){(this.listeners[type]??=[]).push(callback);}
+  removeEventListener(type,callback){this.listeners[type]=(this.listeners[type]??[]).filter(item=>item!==callback);}
+  dispatch(type){const event={type,target:this,button:0,ctrlKey:false,metaKey:false,shiftKey:false,altKey:false,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};for(let node=this;node;node=node.parentNode)for(const callback of [...(node.listeners?.[type]??[])])callback.call(node,event);return event;}
+  click(){if(this.disabled)return;const event=this.dispatch('click');if(!event.defaultPrevented&&this.localName==='button'&&this.type==='submit')this.closest('form')?.dispatch('submit');}
+  focus(){document.activeElement=this;}
+  scrollIntoView(){}
+  descendants(){return this.children.flatMap(child=>[child,...child.descendants()]);}
+  matches(selector){const nots=[];const plain=selector.replace(/:not\(([^()]*)\)/g,(_,inner)=>{nots.push(inner);return '';});if(nots.some(inner=>this.matches(inner)))return false;const tag=/^[a-z][a-z0-9]*/i.exec(plain);if(tag&&this.localName!==tag[0].toLowerCase())return false;for(const [,name]of plain.matchAll(/\.([\w-]+)/g))if(!this.className.split(/\s+/).includes(name))return false;for(const [,name,quoted,bare]of plain.matchAll(/\[([\w-]+)(?:=(?:"([^"]*)"|([^\]]*)))?\]/g)){const actual=this.getAttribute(name),wanted=quoted??bare;if(actual===null||wanted!==undefined&&actual!==wanted)return false;}return true;}
+  closest(selector){for(let node=this;node instanceof Element;node=node.parentNode)if(node.matches(selector))return node;return null;}
+  querySelectorAll(selector){return this.descendants().filter(node=>node.matches(selector));}
+  querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
+ }
+ html=new Element('html');const body=new Element('body'),meta=new Element('meta');meta.name='csrf-token';meta.content='csrf-fixture';html.append(meta,body);
+ const document={documentElement:html,body,activeElement:null,createElement:tag=>new Element(String(tag).toLowerCase()),getElementById:wanted=>[html,...html.descendants()].find(node=>node.id===wanted)??null,querySelector:selector=>html.querySelector(selector)};
+ const make=(tag,nodeId,parent,properties={})=>{const node=Object.assign(new Element(tag),{id:nodeId},properties);parent.append(node);return node;};
+ const root=make('section','documents-workspace',body);Object.assign(root.dataset,{pane,document:id,returnPane:'library'});
+ make('button','doc-new',root,{type:'button'});
+ const selectionContext=make('section','doc-selection-context',root,{hidden:true});make('h2','doc-selection-title',selectionContext);make('p','doc-selection-state',selectionContext);make('a','doc-selection-back',selectionContext);make('nav','doc-selection-tools',selectionContext);
+ make('p','doc-status',root);
+ const errorBox=make('section','doc-error',root,{hidden:true});make('p','doc-error-text',errorBox);make('button','doc-retry',errorBox,{hidden:true,type:'button'});make('button','doc-current',errorBox,{hidden:true,type:'button'});make('div','doc-conflict',errorBox);
+ for(const name of ['filters','batch','content','editor','paging'])make('div','doc-'+name,root);
+ const server={docs:new Map(),rules:new Map(),receipts:new Map(),inserts:{documents:0,deadlines:0,rules:0,scans:0},commands:[],next:[]};let serial=0;
+ const newId=prefix=>prefix+'-'+String(++serial).padStart(4,'0');
+ const documentRecord=d=>({id:d.id,title:d.title,issuer:d.issuer,category:d.category,notes:d.notes,version:d.version,document_type:d.document_type,review_state:d.review_state});
+ const blank={issuer:'',category:'',notes:'',document_type:'other',review_state:'unreviewed',fields:{},deadlines:[],links:[],scan_sets:[],processing:[],archived_at:null};
+ for(const d of docs)server.docs.set(d.id,{...structuredClone(blank),versions:[{id:'file-'+d.id,ordinal:1,name:'scan.pdf',source:'upload',page_count:2,attachment_id:'attachment-'+d.id,size:2048,preview:false}],current_version_id:'file-'+d.id,...structuredClone(d)});
+ for(const r of rules)server.rules.set(r.id,{issuer:'',category:'',enabled:true,document_type:'other',...r});
+ const refused={status:409,body:{error:'Dokument wurde inzwischen geändert.'}};
+ const locked=(rid,version)=>{const d=server.docs.get(rid);return d&&d.version===version?d:null;};
+ function apply({action,id:rid,version,data}){
+  if(action==='save'){
+   if(!rid){const d={...structuredClone(blank),versions:[],current_version_id:'',id:newId('document'),version:1,title:data.title,issuer:data.issuer,category:data.category,notes:data.notes};server.docs.set(d.id,d);server.inserts.documents++;return {status:200,body:documentRecord(d)};}
+   const d=locked(rid,version);if(!d)return refused;Object.assign(d,{title:data.title,issuer:data.issuer,category:data.category,notes:data.notes});d.version++;return {status:200,body:documentRecord(d)};
+  }
+  if(action==='rule_save'){
+   const values={name:data.name,contains_text:data.contains_text,document_type:data.document_type,issuer:data.issuer,category:data.category,enabled:data.enabled};
+   if(!rid){const r={id:newId('rule'),version:1,...values};server.rules.set(r.id,r);server.inserts.rules++;return {status:200,body:{id:r.id}};}
+   const r=server.rules.get(rid);if(!r||r.version!==version)return refused;Object.assign(r,values);r.version++;return {status:200,body:{id:rid}};
+  }
+  if(action==='rule_preview'||action==='rule_apply'){
+   const r=server.rules.get(data.rule_id);if(!r||r.version!==data.rule_version)return refused;const items=[];
+   for(const item of data.items){const d=locked(item.id,item.version);if(!d)return refused;items.push({id:item.id,version:item.version,title:d.title,changes:d.title.includes(r.contains_text)&&r.issuer&&d.issuer!==r.issuer?{issuer:r.issuer}:{},reason:'Text enthält: '+r.contains_text});}
+   // Like documentRuleApply: the answer repeats each reviewed version, and only a changed document is raised by one.
+   if(action==='rule_apply')for(const item of items)if(Object.keys(item.changes).length){const d=server.docs.get(item.id);Object.assign(d,item.changes);d.version++;}
+   return {status:200,body:{items,applied:action==='rule_apply'}};
+  }
+  if(action==='batch_preview'||action==='batch_apply'){
+   if(!data.items.length)return {status:422,body:{error:'1 bis 50 Dokumente und begrenzte Änderungen auswählen'}};const items=[];
+   for(const item of data.items){const d=locked(item.id,item.version);if(!d)return refused;items.push({id:item.id,title:d.title,version:item.version,before:{issuer:d.issuer,category:d.category},after:{issuer:data.issuer,category:data.category}});}
+   if(action==='batch_apply')for(const item of items){const d=server.docs.get(item.id);if(data.issuer!==undefined)d.issuer=data.issuer;if(data.category!==undefined)d.category=data.category;d.version++;}
+   return {status:200,body:{items,applied:action==='batch_apply'}};
+  }
+  // Every other command names one document and needs its exact version.
+  const d=locked(rid,version);if(!d)return refused;
+  if(action==='notification'){const deadline=d.deadlines.find(item=>item.id===data.deadline_id);deadline.notification_enabled=data.enabled;return {status:200,body:{id:deadline.id}};}
+  const out={id:rid};
+  if(action==='deadline'){
+   if(data.deadline_id){const old=d.deadlines.find(item=>item.id===data.deadline_id);if(!old||old.version!==data.deadline_version)return refused;Object.assign(old,{due_on:data.due_on,label:data.label,source:data.source});old.version++;}
+   else{d.deadlines.push({id:newId('deadline'),version:1,kind:data.kind,due_on:data.due_on,label:data.label,source:data.source,remind_days:data.remind_days,cancelled_at:null,notification_enabled:false});server.inserts.deadlines++;}
+  }
+  if(action==='scan_process'){server.inserts.scans++;out.processing_id=newId('processing');}
+  // documentTouch raises the version for every such command except a scan preview.
+  if(action!=='scan_preview')d.version++;
+  return {status:200,body:{...out,document:documentRecord(d)}};
+ }
+ async function fetch(url,options={}){
+  const target=new URL(url,'https://household.invalid'),view=target.pathname.split('/').pop(),wanted=target.searchParams.get('id');
+  if(options.method!=='POST'){
+   const d=server.docs.get(wanted),owner=[...server.docs.values()].find(item=>item.deadlines.some(row=>row.id===wanted)),deadline=owner?.deadlines.find(row=>row.id===wanted);
+   const data={context:{generation:7,can_write:true,views:[],module_states:[],available_inputs:{}},
+    library:{items:[...server.docs.values()].map(item=>({...documentRecord(item),processing_failed:false,next_deadline:null,snippet:''})),next_cursor:''},
+    detail:d,rules:{items:[...server.rules.values()]},
+    'notification-settings':deadline&&{generation:7,settings:{id:deadline.id,document_id:owner.id,document_version:owner.version,deadline_version:deadline.version,version:1,responsible_member_id:'',enabled:false},members:[{id:'member-1',name:'Alex',username:'alex'}]}}[view];
+   assert.ok(data,'Unexpected documents read '+target.pathname);
+   const answer=structuredClone(data);return {ok:true,status:200,json:async()=>answer};
+  }
+  const key=options.headers['Idempotency-Key'],command=JSON.parse(options.body),plan=server.next.shift()??{};server.commands.push({key,...command});
+  if(plan.lost==='before')throw new TypeError('Failed to fetch');
+  let result=server.receipts.get(key);
+  if(!result){result=plan.status?{status:plan.status,body:{error:'Synthetic refusal'}}:apply(command);if(result.status<300)server.receipts.set(key,result);}
+  if(plan.lost==='after')throw new TypeError('Failed to fetch');
+  const answer=structuredClone(result.body);
+  return {ok:result.status<300,status:result.status,json:plan.unreadable?async()=>{throw new SyntaxError('Unexpected token <');}:async()=>answer};
+ }
+ const asked=[],answers=[],assigned=[];let uuid=0;
+ const sandbox={document,window:{addEventListener(){}},location:{href:'https://household.invalid/m/documents/workspace/'+pane,assign:url=>{assigned.push(url);}},confirm:message=>{asked.push(message);return answers.length?answers.shift():true;},crypto:{randomUUID:()=>'00000000-0000-4000-8000-'+String(++uuid).padStart(12,'0')},fetch,URL,URLSearchParams,setTimeout,clearTimeout,console};
+ vm.createContext(sandbox);vm.runInContext(workspaceSource,sandbox,{filename:'documents-workspace.js'});
+ const shown=node=>{for(let item=node;item;item=item.parentNode)if(item.hidden)return false;return Boolean(node?.isConnected);};
+ const ui={asked,assigned,
+  answer(...values){answers.push(...values);},
+  async settle(){for(let turn=0;turn<40;turn++)await new Promise(resolve=>setImmediate(resolve));},
+  buttons(text){return html.descendants().filter(node=>node.localName==='button'&&node.textContent===text&&shown(node));},
+  async click(text){const [node]=ui.buttons(text);assert.ok(node,'Button shown: '+text);node.click();await ui.settle();},
+  field(name){return html.descendants().find(node=>node.name===name&&shown(node));},
+  type(name,value){const control=ui.field(name);assert.ok(control,'Field shown: '+name);control.value=value;control.dispatch('input');},
+  check(name,checked=true){const control=ui.field(name);assert.ok(control,'Field shown: '+name);control.checked=checked;control.dispatch('change');},
+  async press(nodeId){const node=document.getElementById(nodeId);assert.ok(shown(node),'Shown: '+nodeId);node.click();await ui.settle();},
+  get status(){return document.getElementById('doc-status').textContent;},
+  get error(){return shown(document.getElementById('doc-error'))?document.getElementById('doc-error-text').textContent:null;},
+  get retryShown(){return shown(document.getElementById('doc-retry'));},
+  get text(){return html.textContent;}
+ };
+ return {ui,server};
+}
+const reviewedDocument=(docId,version,more={})=>({id:docId,title:'Stromrechnung '+docId,version,...more});
+const reviewId=url=>new URL(url,'https://household.invalid').searchParams.get('id');
+test('An uncertain documents command refuses a new save until the same request is repeated, which then finishes like a first success',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review'});await ui.settle();
+ ui.type('title','Mietvertrag Wohnung');server.next.push({lost:'after'});
+ await ui.click('Dokument anlegen');
+ assert.equal(server.inserts.documents,1,'The lost answer belonged to a stored document');assert.ok(ui.retryShown,'The uncertain request can be repeated');assert.deepEqual(ui.assigned,[]);
+ await ui.click('Dokument anlegen');
+ assert.equal(server.commands.length,1,'A second save under a new key is refused while the first outcome is unknown');assert.equal(server.inserts.documents,1);assert.ok(ui.retryShown);
+ assert.equal(ui.error,'Der Ausgang des vorigen Vorgangs ist noch offen. Zuerst den unveränderten Vorgang wiederholen oder die Seite neu laden.');
+ await ui.press('doc-retry');
+ assert.deepEqual(server.commands.map(command=>command.key),[server.commands[0].key,server.commands[0].key],'Only the same key is repeated');
+ assert.equal(server.inserts.documents,1);assert.equal(ui.assigned.length,1,'The confirmed save opens its document like a first success');assert.equal(reviewId(ui.assigned[0]),[...server.docs.keys()][0]);
+});
+test('A lost preview changes nothing, so it never locks the documents page',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'library',docs:[reviewedDocument('document-a',3)]});await ui.settle();
+ ui.check('select_document-a');await ui.click('Metadaten im Stapel ändern');ui.check('change_issuer');ui.type('issuer','Stadtwerke');
+ server.next.push({lost:'after'});await ui.click('Vorschau erstellen');
+ assert.equal(ui.retryShown,false,'A preview is simply created again');
+ await ui.click('Vorschau erstellen');
+ assert.equal(server.commands.length,2);assert.notEqual(server.commands[1].key,server.commands[0].key);assert.equal(ui.error,null);assert.ok(ui.buttons('Geprüfte Änderung übernehmen').length);
+});
+test('A repeated scan request sends exactly the pages sent first, even after the page list changed',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ await ui.click('Seite hinzufügen');ui.type('scan_page','2');await ui.click('Seite hinzufügen');await ui.click('Reihenfolge prüfen');
+ server.next.push({lost:'after'});await ui.click('Neue PDF erzeugen');
+ await ui.click('Entfernen');await ui.press('doc-retry');
+ const [first,repeat]=server.commands.filter(command=>command.action==='scan_process');
+ assert.equal(repeat.key,first.key);assert.deepEqual(repeat.data.pages,first.data.pages);assert.equal(first.data.pages.length,2);assert.equal(server.inserts.scans,1);
+});
