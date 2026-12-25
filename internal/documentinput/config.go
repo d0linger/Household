@@ -106,4 +106,8 @@ type Cursor struct {
 	// source moves to another one. Import receipts name their instance
 	// themselves.
 	PaperlessSource string `json:"paperless_source,omitempty"`
+	// sweepHold is what the poll that returned the cursor replaced when it
+	// moved the Paperless sweep past its page, so that RetryPaperless can
+	// take the move back. It is not stored with the cursor.
+	sweepHold *paperlessHold
 }

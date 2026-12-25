@@ -84,12 +84,13 @@ type paperlessDocument struct {
 // arrives with the next poll, and then continues the sweep through all tagged
 // documents page by page, which also finds a document tagged after newer ones
 // were imported. Documents the source has imported or rejected are not
-// downloaded again until they change; passed ones wait for the next sweep. A
-// poll makes at most ten downloads holding at most 30 MiB, of which the
-// newest documents get at most five and 15 MiB and only time that leaves the
-// sweep its page list. It starts no request close to its deadline but
-// returns what it holds; a page that this cuts short is continued by the
-// next poll.
+// downloaded again until they change; passed ones wait for the next sweep,
+// and the sweep does not move past an original that the worker could not
+// store (RetryPaperless). A poll makes at most ten downloads holding at most
+// 30 MiB, of which the newest documents get at most five and 15 MiB and only
+// time that leaves the sweep its page list. It starts no request close to
+// its deadline but returns what it holds; a page that this cuts short is
+// continued by the next poll.
 //
 // A failed list or download ends neither the poll nor the other pass: the
 // sweep reads its page whatever the newest documents did, and a failed
@@ -109,6 +110,8 @@ type paperlessDocument struct {
 // instance count as imports, and a document changed since its import has a
 // new revision, so it is downloaded again (see paperlessKey).
 func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) ([]Candidate, Cursor, error) {
+	// A cursor that an earlier poll returned may hold that poll's sweep move.
+	cursor.sweepHold = nil
 	if err := c.Validate(); err != nil {
 		return nil, cursor, err
 	}
@@ -350,6 +353,13 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	}
 	if complete {
 		moved = true
+		// The worker may yet not store an original that the page lists; it
+		// then takes this move back (RetryPaperless).
+		hold := &paperlessHold{page: page, passed: slices.Clone(next.PaperlessPassed)}
+		for _, item := range items {
+			hold.listed = append(hold.listed, item.ID)
+		}
+		next.sweepHold = hold
 		if more && page < paperlessPageLimit {
 			next.Page = page + 1
 		} else {
@@ -452,6 +462,32 @@ func (c *Cursor) PassPaperless(key string) {
 		return
 	}
 	c.PaperlessPassed = rememberPaperless(c.PaperlessPassed, id)
+}
+
+// paperlessHold is what a poll replaced when it moved the sweep past the
+// page it read: that page, the documents it lists and the passed documents
+// before the move.
+type paperlessHold struct {
+	page   int
+	listed []int64
+	passed []int64
+}
+
+// RetryPaperless is for a Paperless original, named by key, that the worker
+// did not store because the household's storage quota had no room for it.
+// Such an original gets no receipt and is remembered neither as rejected nor
+// as passed, so the newest documents download it again while it is one of
+// them. When the poll that returned the cursor moved the sweep past a page
+// that lists it, RetryPaperless takes the move back: the sweep stays on that
+// page, with the documents it passed before the move, and downloads the
+// original again too.
+func (c *Cursor) RetryPaperless(key string) {
+	id, err := strconv.ParseInt(PaperlessDocumentKey(key), 10, 64)
+	if err != nil || c.sweepHold == nil || !slices.Contains(c.sweepHold.listed, id) {
+		return
+	}
+	c.Page, c.PaperlessPassed = c.sweepHold.page, c.sweepHold.passed
+	c.sweepHold = nil
 }
 
 // PaperlessDocumentKey returns the part of a Paperless key that names the

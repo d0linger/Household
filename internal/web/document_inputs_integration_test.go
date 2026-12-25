@@ -690,6 +690,85 @@ func TestDocumentInputsWorkerPollsAgainSoonAfterAPartialPoll(t *testing.T) {
 	}
 }
 
+// A Paperless original that the household's storage quota had no room for
+// failed the whole poll: the worker rolled back every original the poll had
+// downloaded, also those that fit, so one of the newest originals that did
+// not fit held back the sweep through all older documents. The originals
+// that fit are now stored. The refused one gets no receipt and is remembered
+// neither as rejected nor as passed, so later polls download it again, and
+// the sweep does not move past a page that lists it. The source shows the
+// failure; while polls make progress, the next one comes after the usual
+// minute, and one that made none waits the growing delay of a failed poll.
+func TestDocumentInputsWorkerStoresThePaperlessOriginalsThatFitTheQuota(t *testing.T) {
+	f := newIntegrationFixture(t)
+	paperless := startIntakePaperless(t)
+	for id := int64(1); id <= 25; id++ {
+		original := fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id)
+		if id == 16 {
+			// The oldest of the ten newest documents, which they download
+			// first; it is listed on the sweep's second page.
+			original = "%PDF-1.4\n" + strings.Repeat("large paperless original\n", 400)
+		}
+		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), original)
+	}
+	w, approve := f.intakeWorker(t, "paperless", paperless.config())
+	var used int64
+	if err := f.owner.QueryRow(f.ctx, store.UploadQuotaUsedQuery, f.identity.HouseholdID).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	// Room for all 24 small originals, but never for the large one.
+	w.Cfg.UploadQuota = used + 4000
+	receipts16 := func() int {
+		t.Helper()
+		var n int
+		if err := f.owner.QueryRow(f.ctx, `SELECT count(*) FROM documents.import_receipts WHERE split_part(remote_key,'/',1)='16'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	poll := func(n int) (source intakeSource, documents int, due float64, failed, done, open int) {
+		t.Helper()
+		// A new approval version schedules the poll at once; it keeps the
+		// failures counted so far.
+		approve(int64(n - 1))
+		if err := w.Tick(f.ctx); err != nil {
+			t.Fatal("poll", n, err)
+		}
+		if err := f.owner.QueryRow(f.ctx, `SELECT extract(epoch FROM next_poll_at-clock_timestamp())::float8,
+ (SELECT count(*) FROM core.jobs WHERE kind='document_input' AND state='failed' AND last_error='document input failed'),
+ (SELECT count(*) FROM core.jobs WHERE kind='document_input' AND state='done'),
+ (SELECT count(*) FROM core.jobs WHERE kind='document_input' AND state IN('pending','running'))
+ FROM documents.integration_sources WHERE adapter='paperless'`).Scan(&due, &failed, &done, &open); err != nil {
+			t.Fatal(err)
+		}
+		return f.intakeSource(t, "paperless"), len(f.intakeTitles(t)), due, failed, done, open
+	}
+	for i, want := range []struct {
+		documents, page int
+		soon            bool
+	}{
+		{9, 1, true},   // the newest 17-20 and the sweep's 1-5: its page is not finished
+		{18, 2, true},  // the newest 21-24 and the sweep's 6-10: 16 is not on page 1
+		{24, 2, true},  // the newest 25 and the sweep's 11-15: 16 is on page 2
+		{24, 2, false}, // only 16 was new: no progress
+	} {
+		source, documents, due, failed, done, open := poll(i + 1)
+		if source.Status != "input_failed" || source.Failures != i+1 || source.Cursor.Page != want.page || documents != want.documents ||
+			len(source.Cursor.PaperlessRejected) != 0 || len(source.Cursor.PaperlessPassed) != 0 || due <= 0 || (due <= 60) != want.soon ||
+			failed != i+1 || done != 0 || open != 0 || receipts16() != 0 || paperless.requested(16) != i+1 {
+			t.Fatalf("after poll %d: source=%+v documents=%d next poll in %.1f s failed jobs=%d done=%d open=%d receipts of 16=%d requests of 16=%d",
+				i+1, source, documents, due, failed, done, open, receipts16(), paperless.requested(16))
+		}
+	}
+	w.Cfg.UploadQuota = used + 1<<20
+	source, documents, due, failed, done, open := poll(5)
+	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 3 || documents != 25 || due <= 0 || due > 60 ||
+		failed != 4 || done != 1 || open != 0 || receipts16() != 2 || paperless.requested(16) != 5 {
+		t.Fatalf("after the quota grew: source=%+v documents=%d next poll in %.1f s failed jobs=%d done=%d open=%d receipts of 16=%d requests of 16=%d",
+			source, documents, due, failed, done, open, receipts16(), paperless.requested(16))
+	}
+}
+
 // intakePaperlessPolls runs n more polls of the source, each scheduled at once
 // by a new approval version after version.
 func (f *integrationFixture) intakePaperlessPolls(t *testing.T, w *worker.Worker, approve func(int64), version *int64, n int) {

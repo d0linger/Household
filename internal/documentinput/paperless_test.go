@@ -973,6 +973,94 @@ func TestPaperlessRetriesAGoneOriginalOncePerSweep(t *testing.T) {
 	}
 }
 
+// paperlessRetry undoes the import that a poll recorded for document id and
+// tells the cursor about it, as the worker does for an original that the
+// storage quota had no room for.
+func paperlessRetry(t *testing.T, inventory *paperlessInventory, cfg Config, imported map[string]bool, cursor *Cursor, id int64) {
+	t.Helper()
+	delete(imported, strconv.FormatInt(id, 10))
+	cursor.RetryPaperless(strconv.FormatInt(id, 10) + "/" + testPaperlessInstance(t, cfg) + inventory.revision(id))
+}
+
+// An original that the worker could not store, for want of room in the
+// storage quota, must be downloaded again. The newest documents do so while
+// it is one of them; the sweep did so only once it came round again, as it
+// moved past the page that lists it. The worker now takes that move back:
+// the sweep stays on the page, with the documents it passed before.
+func TestPaperlessSweepStaysOnThePageOfAnOriginalNotStored(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 15, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 14; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	instance := testPaperlessInstance(t, cfg)
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 2, PaperlessPassed: []int64{3}, PaperlessSource: instance}, imported)
+	if !slices.Equal(keys, []string{"15"}) || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 {
+		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
+	}
+	// The last page was finished and the sweep started over; 15 is listed
+	// on that page.
+	paperlessRetry(t, inventory, cfg, imported, &cursor, 15)
+	if cursor.Page != 2 || !slices.Equal(cursor.PaperlessPassed, []int64{3}) || len(cursor.PaperlessRejected) != 0 {
+		t.Fatalf("after the retry cursor=%+v", cursor)
+	}
+	keys, cursor = inventory.poll(t, cfg, cursor, imported)
+	if !slices.Equal(keys, []string{"15"}) || inventory.downloaded(15) != 2 || cursor.Page != 1 || len(cursor.PaperlessPassed) != 0 {
+		t.Fatalf("second poll keys=%q downloads of 15=%d cursor=%+v", keys, inventory.downloaded(15), cursor)
+	}
+}
+
+// A sweep that started over because its page was gone keeps that start: it
+// stays on the first page, not on the gone one.
+func TestPaperlessSweepStaysOnTheFirstPageAfterItsPageWasGone(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+	imported := map[string]bool{}
+	for id := 2; id <= 12; id++ {
+		imported[strconv.Itoa(id)] = true
+	}
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 5}, imported)
+	if !slices.Equal(keys, []string{"1"}) || cursor.Page != 2 {
+		t.Fatalf("keys=%q cursor=%+v", keys, cursor)
+	}
+	paperlessRetry(t, inventory, cfg, imported, &cursor, 1)
+	if cursor.Page != 1 {
+		t.Fatalf("after the retry cursor=%+v", cursor)
+	}
+}
+
+// One of the newest originals that the sweep's page does not list leaves the
+// sweep's move as it is: the newest documents download it again, and the
+// sweep reaches its page later. A cursor that a poll gets back holds no move
+// of the poll before.
+func TestPaperlessSweepMovesOnBesideANewestOriginalNotStored(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 20, 64))
+	imported := map[string]bool{}
+	keys, cursor := inventory.poll(t, cfg, Cursor{Page: 1}, imported)
+	if !slices.Equal(keys, []string{"11", "12", "13", "14", "15", "1", "2", "3", "4", "5"}) || cursor.Page != 1 {
+		t.Fatalf("first poll keys=%q cursor=%+v", keys, cursor)
+	}
+	keys, cursor = inventory.poll(t, cfg, cursor, imported)
+	if !slices.Equal(keys, []string{"16", "17", "18", "19", "20", "6", "7", "8", "9", "10"}) || cursor.Page != 2 {
+		t.Fatalf("second poll keys=%q cursor=%+v", keys, cursor)
+	}
+	paperlessRetry(t, inventory, cfg, imported, &cursor, 16)
+	if cursor.Page != 2 {
+		t.Fatalf("after the retry of 16 cursor=%+v", cursor)
+	}
+	inventory.setFailing("list id 2", true)
+	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+	if !isPartial(err) || !slices.Equal(keys, []string{"16"}) || inventory.downloaded(16) != 2 || cursor.Page != 2 {
+		t.Fatalf("third poll keys=%q cursor=%+v err=%v", keys, cursor, err)
+	}
+	paperlessRetry(t, inventory, cfg, imported, &cursor, 8)
+	if cursor.Page != 2 {
+		t.Fatalf("a retry of the poll before moved the sweep: cursor=%+v", cursor)
+	}
+}
+
 // Every import receipt counted as an import, from the source's move to
 // another Paperless instance on. Receipts by document id alone, which images
 // before this one wrote, named no instance: a source pointed at another

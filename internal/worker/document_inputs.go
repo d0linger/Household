@@ -139,9 +139,14 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 				}
 			}
 		}()
+		// refused counts the Paperless originals that the storage quota had no
+		// room for.
+		refused := 0
 		for _, candidate := range candidates {
 			// Permanent per-item failures are recorded and skipped so the cursor
-			// moves past them; only transient failures roll back the whole batch.
+			// moves past them. A Paperless original that the storage quota has
+			// no room for is skipped without a record and left for a later
+			// poll; other transient failures roll back the whole batch.
 			reason := candidate.Rejected
 			media := ""
 			if reason == "" {
@@ -199,7 +204,20 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 				return e
 			}
 			if used+int64(len(candidate.Bytes)) > w.Cfg.UploadQuota {
-				return errors.New("document input storage quota reached")
+				if adapter != "paperless" {
+					// The watch and IMAP cursors cannot leave one item behind
+					// and move on: the whole batch waits for a later poll.
+					return errors.New("document input storage quota reached")
+				}
+				// Neither a receipt nor a remembered verdict, and the sweep
+				// stays on a page that lists it, so a later poll downloads it
+				// again; the originals that fit are still stored.
+				if w.Log != nil {
+					w.Log.Warn("document input item left for a later poll", "source_id", source, "reason", "document input storage quota reached")
+				}
+				next.RetryPaperless(candidate.Key)
+				refused++
+				continue
 			}
 			key, writeErr := writeDocumentResult(root, candidate.Bytes)
 			if writeErr != nil {
@@ -245,19 +263,24 @@ func (w *Worker) documentInput(ctx context.Context, job, lease string) (jobErr e
 		cursorBytes, _ := json.Marshal(next)
 		var tag pgconn.CommandTag
 		var finishErr error
-		if partial == nil {
+		if partial == nil && refused == 0 {
 			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='ready',failures=0,next_poll_at=clock_timestamp()+interval '60 seconds' WHERE id=$1`, source, cursorBytes); e != nil {
 				return e
 			}
 			tag, finishErr = tx.Exec(ctx, `UPDATE core.jobs SET state='done',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)
 		} else {
 			// The cursor goes past the stored work and the failure counts, in
-			// one update so that the source does not pass through ready. The
-			// poll made progress, so the next one comes after the usual
-			// minute: the growing delay of a failed poll would let a
-			// repeatable failure of one part, such as one of the newest
-			// Paperless originals, slow down the rest.
-			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='input_failed',failures=least(failures+1,1000),next_poll_at=clock_timestamp()+interval '60 seconds' WHERE id=$1`, source, cursorBytes); e != nil {
+			// one update so that the source does not pass through ready. A
+			// poll that made progress comes again after the usual minute: the
+			// growing delay of a failed poll would let a repeatable failure of
+			// one part, such as one of the newest Paperless originals, slow
+			// down the rest. A poll that the storage quota refused every
+			// original of, and whose sweep stayed on its page, made none: it
+			// waits that delay like a failed poll, instead of downloading the
+			// same originals every minute.
+			stalled := refused > 0 && refused == len(candidates) && next.Page == cursor.Page
+			if _, e = tx.Exec(ctx, `UPDATE documents.integration_sources SET cursor=$2,status_code='input_failed',failures=least(failures+1,1000),
+ next_poll_at=clock_timestamp()+CASE WHEN $3 THEN make_interval(secs=>least(3600,60*(failures+1))) ELSE interval '60 seconds' END WHERE id=$1`, source, cursorBytes, stalled); e != nil {
 				return e
 			}
 			tag, finishErr = tx.Exec(ctx, `UPDATE core.jobs SET state='failed',last_error='document input failed',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND lease_until>clock_timestamp()`, job, lease)
