@@ -64,7 +64,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.getByRole('button',{name:'Wieder öffnen: Vollkornreis',exact:true,includeHidden:true}).waitFor({state:'attached'});
   const independent=await page.evaluate(async({id,child})=>{const data=await fetch('/api/v1/shopping/lists/'+id+'/items').then(r=>r.json());return data.records.length===1&&data.records[0].id!==child&&!data.records[0].checked_at;},{id:fixture.list.id,child});
   must(independent,'Checking the copied article does not change its template');
-  await page.getByRole('button',{name:'Vollkornreis: Abhaken rückgängig machen',exact:true}).click();await page.getByRole('button',{name:'Erledigen: Vollkornreis',exact:true}).waitFor();await page.locator('#shopping-mode').check();
+  // A person's undo comes later than the 400 ms double-tap guard after the confirmed check.
+  await page.waitForTimeout(450);await page.getByRole('button',{name:'Vollkornreis: Abhaken rückgängig machen',exact:true}).click();await page.getByRole('button',{name:'Erledigen: Vollkornreis',exact:true}).waitFor();await page.locator('#shopping-mode').check();
   async function capture(name){await page.evaluate(()=>scrollTo(0,0));const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
   await capture('reuse-desktop');await page.setViewportSize({width:390,height:844});await page.evaluate(()=>document.documentElement.dataset.theme='dark');await capture('reuse-mobile-dark');
   await page.locator('.workspace-primary').getByRole('link',{name:'Listen',exact:true}).click();

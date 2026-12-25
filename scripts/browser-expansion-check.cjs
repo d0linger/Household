@@ -45,10 +45,11 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(await page.locator('#shopping-entry').getAttribute('open')===null,'Shopping mode collapses entry controls without losing access');
   must(await page.locator('[data-shopping-item]').filter({hasText:'Nudeln'}).evaluate(el=>!el.closest('.shopping-completed')),'A checked row stays in place while its undo is offered');
   must((await page.locator('#shopping-progress').innerText()).includes('1 von 3'),'Progress includes completed positions');
-  await page.getByRole('button',{name:'Nudeln: Abhaken rückgängig machen',exact:true}).click();await page.getByRole('button',{name:'Erledigen: Nudeln',exact:true}).waitFor();
+  // A person's next tap on the same item comes later than the 400 ms double-tap guard after a confirmed write.
+  await page.waitForTimeout(450);await page.getByRole('button',{name:'Nudeln: Abhaken rückgängig machen',exact:true}).click();await page.getByRole('button',{name:'Erledigen: Nudeln',exact:true}).waitFor();
   must(true,'Shopping undo uses the returned resource version');
   must(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')==='Erledigen: Nudeln'),'Undo returns keyboard focus to the restored row');
-  await page.getByRole('button',{name:'Erledigen: Nudeln',exact:true}).click();await page.locator('.shopping-completed').waitFor({timeout:15000});
+  await page.waitForTimeout(450);await page.getByRole('button',{name:'Erledigen: Nudeln',exact:true}).click();await page.locator('.shopping-completed').waitFor({timeout:15000});
   must(await page.locator('.shopping-completed').getAttribute('open')===null,'Shopping mode collapses completed positions');
   await page.getByRole('button',{name:'Wieder öffnen: Nudeln',exact:true,includeHidden:true}).evaluate(el=>el.click());await page.getByRole('button',{name:'Erledigen: Nudeln',exact:true}).waitFor();
   await page.locator('#shopping-filter-panel>summary').click();await page.locator('#shopping-filter').fill('Gemüse');await page.waitForFunction(()=>document.querySelectorAll('[data-shopping-item]').length===1);

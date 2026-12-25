@@ -15,6 +15,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   // until the server confirmed it or refused it; an unresolved one is resent with the same key.
   const writes = new Map();
   const saving = () => [...writes.values()].some(write => write.state === 'saving');
+  // A confirmed write re-renders its row, so the second tap of a double tap would land on "Wieder öffnen" or
+  // "Rückgängig" in the same place. As with Today's undo, a toggle of that item within 400 ms is ignored.
+  const settledAt = new Map();
   // A list load in flight is dropped before a write starts or lands, so it cannot repaint older state.
   const stopLoad = () => {controller?.abort();++revision;loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;};
   if(window.matchMedia('(max-width:760px)').matches)$('#shopping-filter-panel').open=false;
@@ -231,6 +234,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   async function toggle(row,checked,{retry=false}={}) {
     const held=writes.get(row.id);
     if(held?.state==='saving')return;
+    if(performance.now()-(settledAt.get(row.id)??-Infinity)<400)return;
     // A quick add, merge or status change is in flight: say so instead of dropping the tap.
     if(busy){announce(_householdText_shopping_js("Zuerst laufende Änderungen abwarten."));return;}
     if(!navigator.onLine){announce(_householdText_shopping_js("Offline nicht möglich. Abhaken braucht eine Verbindung."));return;}
@@ -248,7 +252,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(index>=0)records[index]=updated;
       if(page&&Boolean(before.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
       if(write.checked&&Boolean(updated.checked_at))pin(row.id);else unpin(row.id);
-      conflict.hidden=true;render();
+      conflict.hidden=true;render();settledAt.set(row.id,performance.now());
       // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
       announce(write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));

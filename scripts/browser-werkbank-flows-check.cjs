@@ -316,6 +316,8 @@ async function checkShoppingConflict(page) {
   await pressed(apple, 'false');
   await page.waitForFunction(() => !document.querySelector('#shopping-refresh').disabled);
   await change({note: 'Phone'});
+  // A person's next tap on the same item comes later than the 400 ms double-tap guard after a confirmed write.
+  await page.waitForTimeout(450);
   await check(apple).click();
   await panel.locator('table').waitFor();
   must((await panel.locator('thead').innerText()).includes('Your version') && (await panel.locator('thead').innerText()).includes('Current version') && await noOverflow(page), 'English phone comparison without overflow');
@@ -833,6 +835,45 @@ async function checkShoppingTimeout(page) {
   }
 }
 
+// Review of 12954f4, finding 6: the second tap of a double tap lands on the re-rendered control of a confirmed
+// write ("Wieder öffnen", or "Rückgängig" where "Erneut versuchen" was) and is ignored.
+async function checkShoppingDoubleTap(page) {
+  const suffix = Date.now().toString(36), bread = 'Brot ' + suffix, butter = 'Butter ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Doppeltipp ' + suffix, [{name: bread}, {name: butter}]);
+  const {check, open} = shoppingPage(page, fixture);
+  const writes = {[fixture.items[bread]]: [], [fixture.items[butter]]: []};
+  page.on('request', request => { if (request.method() === 'POST' && request.url().includes('/actions/check')) writes[new URL(request.url()).pathname.split('/')[6]]?.push(JSON.parse(request.postData() || '{}').data.checked); });
+  // Taps the control the moment it appears after the confirmed write, as a second tap of a double tap would.
+  const secondTap = selector => page.evaluate(selector => {
+    window.__secondTap = false;
+    const container = document.querySelector('#shopping-items');
+    const observer = new MutationObserver(() => {
+      const control = container.querySelector(selector);
+      if (control) { observer.disconnect(); window.__secondTap = true; control.click(); }
+    });
+    observer.observe(container, {childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed']});
+  }, selector);
+  const settled = async () => {
+    await page.waitForFunction(() => window.__secondTap === true);
+    await page.waitForTimeout(500);
+    await page.waitForFunction(() => !document.querySelector('#shopping-items .is-pending'));
+  };
+  await open();
+  await secondTap('[data-shopping-check="' + fixture.items[bread] + '"][aria-pressed="true"]');
+  await check(bread).click();
+  await settled();
+  must(writes[fixture.items[bread]].join() === 'true' && await check(bread).getAttribute('aria-pressed') === 'true', 'A second tap on "Wieder öffnen" right after the check sends nothing: ' + writes[fixture.items[bread]].join());
+  const failOnce = route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})});
+  await page.route('**/api/v1/m/shopping/items/' + fixture.items[butter] + '/actions/check', failOnce, {times: 1});
+  await check(butter).click();
+  const retry = page.getByRole('button', {name: 'Erneut versuchen: ' + butter, exact: true});
+  await retry.waitFor();
+  await secondTap('[data-shopping-undo="' + fixture.items[butter] + '"]');
+  await retry.click();
+  await settled();
+  must(writes[fixture.items[butter]].join() === 'true,true' && await check(butter).getAttribute('aria-pressed') === 'true', 'A second tap on "Rückgängig" right after a confirmed retry sends nothing: ' + writes[fixture.items[butter]].join());
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -841,6 +882,7 @@ const sections = {
   'shopping-conflict': checkShoppingConflict,
   'shopping-export': checkShoppingExport,
   'shopping-timeout': checkShoppingTimeout,
+  'shopping-double-tap': checkShoppingDoubleTap,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
   'chores-series': checkChoresSeries,
