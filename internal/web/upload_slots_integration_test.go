@@ -364,12 +364,15 @@ func memberForm(t *testing.T, f *integrationFixture, token, path string, header 
 }
 
 // require parsed the forms of all members under the same four form slots, and
-// a native upload waits for one of them before its write check, so four
+// a native upload waited for one of them before its write check, so four
 // stalled forms of a reader, native ones or ones whose token comes in a
-// header, made the native uploads of every member who may write wait (PR
-// #51, CodeRabbit review round 12, first raised on 91342d3). Members who
-// cannot write now parse their forms under slots of their own, which still
-// bound them: a fifth form of the reader waits before its body is read.
+// header, made the native uploads and other forms of every member who may
+// write wait (PR #51, CodeRabbit review round 12, first raised on 91342d3).
+// Members who cannot write now parse their forms under slots of their own,
+// which still bound them: a fifth form of the reader waits before its body is
+// read. Since round 13 a native upload of a member who may write parses under
+// native upload slots, so a native form of such a member elsewhere checks the
+// form slots of members who may write.
 func TestReaderFormsDoNotHoldTheFormSlotsOfWriters(t *testing.T) {
 	f := newIntegrationFixture(t)
 	generation := enableDocumentsForUpload(t, f)
@@ -425,6 +428,27 @@ func TestReaderFormsDoNotHoldTheFormSlotsOfWriters(t *testing.T) {
 			if response.Code != http.StatusCreated {
 				t.Fatal("native upload beside the reader's stalled forms:", response.Code, response.Body.String())
 			}
+			// So does a native form of a member who may write elsewhere, which
+			// takes one of the form slots of such members.
+			writerRead := make(chan struct{})
+			writerForm := memberForm(t, f, f.token, "/settings/modules/slot-check", false, nil, func(body io.Reader) io.Reader { return &firstRead{Reader: body, read: writerRead} })
+			writerDone := make(chan struct{})
+			pending.Add(1)
+			go func() {
+				defer pending.Done()
+				defer close(writerDone)
+				f.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), writerForm)
+			}()
+			select {
+			case <-writerDone:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the form of a member who may write waited for the form slots of the reader's stalled forms")
+			}
+			select {
+			case <-writerRead:
+			default:
+				t.Fatal("the form of a member who may write was answered without its body being read")
+			}
 			// A fifth form of the reader waits for a slot before its body is
 			// read.
 			read := make(chan struct{})
@@ -439,6 +463,8 @@ func TestReaderFormsDoNotHoldTheFormSlotsOfWriters(t *testing.T) {
 			select {
 			case <-read:
 				t.Fatal("the body of a fifth form of the reader was read while four of its forms held their slots")
+			case <-answered:
+				t.Fatal("the fifth form of the reader was answered while four of its forms held their slots, without waiting for a slot")
 			case <-time.After(2 * time.Second):
 			}
 			releaseStalled()
@@ -447,11 +473,72 @@ func TestReaderFormsDoNotHoldTheFormSlotsOfWriters(t *testing.T) {
 			case <-time.After(30 * time.Second):
 				t.Fatal("the fifth form of the reader was not answered after its slots were free")
 			}
+			select {
+			case <-read:
+			default:
+				t.Fatal("the fifth form of the reader was answered without its body being read")
+			}
 			pending.Wait()
-			if len(formParses) != 0 || len(readerParses) != 0 || len(uploadParses) != 0 {
-				t.Fatalf("slots still taken: %d form, %d reader, %d upload", len(formParses), len(readerParses), len(uploadParses))
+			if len(formParses) != 0 || len(readerParses) != 0 || len(nativeUploadParses) != 0 || len(uploadParses) != 0 {
+				t.Fatalf("slots still taken: %d form, %d reader, %d native upload, %d upload", len(formParses), len(readerParses), len(nativeUploadParses), len(uploadParses))
 			}
 		})
+	}
+}
+
+// A native upload of a member who may write waited for one of the form slots
+// that every other form of such members takes, so four stalled forms of a
+// member who may write, on any route, made native uploads wait while the
+// upload slots were free (PR #51, CodeRabbit review round 13). A native
+// upload of such a member now parses under slots of its own.
+func TestNativeUploadsDoNotWaitForTheFormSlotsOfWriters(t *testing.T) {
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Native upload beside writer forms"})
+	release := make(chan struct{})
+	var once sync.Once
+	releaseStalled := func() { once.Do(func() { close(release) }) }
+	// pending counts every request of the test still being served.
+	var pending sync.WaitGroup
+	defer func() {
+		releaseStalled()
+		pending.Wait()
+	}()
+	for i := 0; i < cap(formParses); i++ {
+		body := &stalledBody{read: make(chan struct{}), release: release}
+		request := memberForm(t, f, f.token, "/settings/modules/slot-check", false, nil, func(io.Reader) io.Reader { return body })
+		pending.Add(1)
+		go func() {
+			defer pending.Done()
+			f.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), request)
+		}()
+		select {
+		case <-body.read:
+		case <-time.After(30 * time.Second):
+			t.Fatal("a native form of the member who may write was not parsed")
+		}
+	}
+	upload := nativeUpload(t, f, generation, store.String(document["id"]), "beside-forms.pdf", []byte("%PDF-1.4\nbeside writer forms\n"), func(body io.Reader) io.Reader { return body })
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	pending.Add(1)
+	go func() {
+		defer pending.Done()
+		defer close(done)
+		f.server.Config.Handler.ServeHTTP(response, upload)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the native upload waited for the form slots of stalled forms of a member who may write")
+	}
+	if response.Code != http.StatusCreated {
+		t.Fatal("native upload beside four stalled forms:", response.Code, response.Body.String())
+	}
+	releaseStalled()
+	pending.Wait()
+	if len(formParses) != 0 || len(nativeUploadParses) != 0 || len(uploadParses) != 0 {
+		t.Fatalf("slots still taken: %d form, %d native upload, %d upload", len(formParses), len(nativeUploadParses), len(uploadParses))
 	}
 }
 
