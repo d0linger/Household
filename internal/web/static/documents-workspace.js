@@ -97,7 +97,10 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
   // A draft kept after a conflict replaces only the user's own edits. Every control that still shows the value it was
   // built from takes the stored value, so another member's newer type, review state or field values are never sent back.
   const plain=value=>value==null?'':String(value),fieldValue=(values,key)=>values.fields[key]??(key==='currency'?'EUR':'');
-  const snapshot=source=>({title:plain(source.title),issuer:plain(source.issuer),category:plain(source.category),document_type:source.document_type||'other',notes:plain(source.notes),reviewed:source.review_state==='reviewed',fields:Object.fromEntries(Object.entries(source.fields||{}).map(([key,value])=>[key,plain(value)]))});
+  // Values are compared as their controls show them. A textarea reports CRLF as LF and a text input drops line breaks,
+  // so a stored value that differs only by this normalisation is never taken for an own edit.
+  const kinds=Object.fromEntries(Object.values(fields).flat().map(([key,,kind='text'])=>[key,kind])),shown=(kind,value)=>{const control=el(kind==='textarea'?'textarea':'input');if(kind!=='textarea')control.type=kind;control.value=plain(value);return control.value;};
+  const snapshot=source=>({title:shown('text',source.title),issuer:shown('text',source.issuer),category:shown('text',source.category),document_type:source.document_type||'other',notes:shown('textarea',source.notes),reviewed:source.review_state==='reviewed',fields:Object.fromEntries(Object.entries(source.fields||{}).map(([key,value])=>[key,shown(kinds[key]??'text',value)]))});
   let base=snapshot(d);
   function rebase(data){
    for(const item of controls)draftFields[item.control.name]=item.control.value;
@@ -106,7 +109,7 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
    for(const [item,key] of [[title,'title'],[issuer,'issuer'],[category,'category'],[type,'document_type'],[notes,'notes']])item.control.value=take(item.label,item.control.value,base[key],next[key]);
    reviewed.control.checked=take(reviewed.label,reviewed.control.checked,base.reviewed,next.reviewed);
    for(const key of new Set([...Object.keys(draftFields),...Object.keys(base.fields),...Object.keys(next.fields)])){
-    const old=fieldValue(base,key),stored=fieldValue(next,key),value=key in draftFields?plain(draftFields[key]):old;
+    const old=fieldValue(base,key),stored=fieldValue(next,key),value=key in draftFields?shown(kinds[key]??'text',draftFields[key]):old;
     draftFields[key]=value===old?stored:value;if(value!==old)edited.set(key,stored!==old&&value!==stored);
    }
    base=next;buildFields(false);

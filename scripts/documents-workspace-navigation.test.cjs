@@ -87,7 +87,8 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
  class Text{constructor(value){this.parentNode=null;this.data=String(value);}get textContent(){return this.data;}set textContent(value){this.data=String(value);}}
  class Element{
   constructor(tag){Object.assign(this,{localName:tag,parentNode:null,childNodes:[],dataset:{},attributes:new Map(),listeners:{},hidden:false,className:'',id:'',name:'',type:tag==='button'?'submit':tag==='input'?'text':'',checked:false,disabled:false,selected:false,own:''});}
-  get value(){if(this.localName!=='select')return this.own;const options=this.querySelectorAll('option');return (options.find(option=>option.selected)||options[0])?.value??'';}
+  // Like a browser, a textarea reports its line breaks as LF and a text input drops them.
+  get value(){if(this.localName==='textarea')return this.own.replace(/\r\n?/g,'\n');if(this.localName==='input'&&this.type==='text')return this.own.replace(/[\r\n]/g,'');if(this.localName!=='select')return this.own;const options=this.querySelectorAll('option');return (options.find(option=>option.selected)||options[0])?.value??'';}
   set value(value){if(this.localName==='select')for(const option of this.querySelectorAll('option'))option.selected=option.value===String(value);else this.own=String(value);}
   get children(){return this.childNodes.filter(node=>node instanceof Element);}
   get firstChild(){return this.childNodes[0]??null;}
@@ -398,4 +399,16 @@ test('A kept field edit that the stored document type does not offer is named in
  // The edit is kept, not lost: choosing the earlier type again shows it.
  ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');
  assert.equal(ui.field('serial_number').value,'SN-1-B');
+});
+test('Kept drafts compare stored values as their controls show them, so an untouched line break never replaces a newer value',async()=>{
+ // Another client may store CRLF notes or line breaks in a text field. The form shows them as the browser normalises them.
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',issuer:'Stadtwerke\nWien',notes:'Zeile 1\r\nZeile 2',fields:{reference:'K\n17',invoice_number:'R-1',currency:'EUR'}})]});await ui.settle();
+ ui.type('title','Stromrechnung März');
+ // Member B replaces exactly the values that the form shows normalised.
+ Object.assign(server.docs.get('document-a'),{version:6,issuer:'EVN',notes:'Neu von B',fields:{reference:'K-18',invoice_number:'R-1',currency:'EUR'}});
+ await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.status,keptNotice+' '+otherActionsNotice,'No untouched control is named as an own edit');
+ await ui.click('Prüfung speichern');
+ assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);
+ assert.deepEqual(server.commands.at(-1).data,{title:'Stromrechnung März',issuer:'EVN',category:'',document_type:'invoice',notes:'Neu von B',reviewed:false,fields:{reference:'K-18',invoice_number:'R-1',currency:'EUR'}});
 });
