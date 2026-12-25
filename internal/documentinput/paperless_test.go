@@ -75,7 +75,8 @@ func TestPaperlessRejectsAnOversizedDocumentAndKeepsThePage(t *testing.T) {
 
 // A download that breaks off is a transport failure, not an oversized
 // document: the poll fails and keeps its page, so the document is retried. It
-// hands on only the turn of its passes.
+// hands on the turn of its passes and remembers the failed original, in a
+// cursor bound to its instance as the next poll would bind it.
 func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 	t.Parallel()
 	cfg := paperlessTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +92,8 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 	})
 	start := Cursor{Page: 2}
 	rows, cursor, err := Paperless(t.Context(), cfg, start, nil)
-	if want := (Cursor{Page: 2, PaperlessSweepFirst: true}); err == nil || rows != nil || !reflect.DeepEqual(cursor, want) {
+	want := Cursor{Page: 2, PaperlessSweepFirst: true, PaperlessFailed: []int64{41}, PaperlessSource: testPaperlessInstance(t, cfg)}
+	if err == nil || rows != nil || !reflect.DeepEqual(cursor, want) {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
 }
@@ -809,6 +811,145 @@ func TestPaperlessEachPassDownloadsInItsTurnWithSlowLists(t *testing.T) {
 	}
 }
 
+// An original that kept failing was asked for first whenever its pass came,
+// and its sweep page stayed the sweep's page as long as it failed. With slow
+// lists the pass whose turn it was got one download, which went to that
+// original every time: the originals after it in its pass waited as long, and
+// the sweep reached no further page. The cursor now remembers the originals
+// that failed. They go after the others of their pass, and one remembered
+// from an earlier poll no longer holds its sweep page: the sweep moves on and
+// tries it again in its next round. The poll still returns the failure.
+func TestPaperlessMovesPastAnOriginalThatKeepsFailing(t *testing.T) {
+	t.Parallel()
+	type poll struct {
+		keys []string
+		page int
+		// outcome is "ok", "partial" or "whole" for a poll that fails as a
+		// whole.
+		outcome  string
+		requests []string
+	}
+	for name, test := range map[string]struct {
+		failure time.Duration
+		polls   []poll
+	}{
+		"failing at the request limit": {paperlessRequestTimeout, []poll{
+			{nil, 1, "whole", []string{"list -id 1", "download 101"}},
+			{nil, 1, "whole", []string{"list id 1", "download 3"}},
+			{[]string{"102", "103"}, 1, "partial", []string{"list -id 1", "download 102", "download 103", "download 101"}},
+			{[]string{"7", "8"}, 2, "partial", []string{"list id 1", "download 7", "download 8", "download 3"}},
+		}},
+		"failing at once": {0, []poll{
+			{[]string{"103", "102"}, 1, "partial", []string{"list -id 1", "download 101", "download 103", "download 102"}},
+			{[]string{"7", "8"}, 1, "partial", []string{"list id 1", "download 3", "download 7", "download 8"}},
+			{nil, 2, "partial", []string{"list -id 1", "download 101", "list id 1"}},
+			{nil, 3, "ok", []string{"list id 2", "list -id 1"}},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 40, 64))
+			imported := map[string]bool{}
+			for id := 1; id <= 40; id++ {
+				imported[strconv.Itoa(id)] = id != 3 && id != 7 && id != 8
+			}
+			for id := int64(101); id <= 103; id++ {
+				inventory.add(id, 64)
+			}
+			// The first pending original of each pass keeps failing.
+			inventory.setFailing("download 101", true)
+			inventory.setFailing("download 3", true)
+			// Each list takes 14.5 of the worker's 48 seconds and each other
+			// download 4.
+			slow := func(request string) time.Duration {
+				switch {
+				case strings.HasPrefix(request, "list "):
+					return 14500 * time.Millisecond
+				case request == "download 101" || request == "download 3":
+					return test.failure
+				}
+				return 4 * time.Second
+			}
+			cursor := Cursor{Page: 1}
+			for i, want := range test.polls {
+				keys, next, err := inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, cursor, imported)
+				outcome := "ok"
+				switch {
+				case isPartial(err):
+					outcome = "partial"
+				case err != nil:
+					outcome = "whole"
+				}
+				if outcome != want.outcome || !slices.Equal(keys, want.keys) || next.Page != want.page || !slices.Equal(inventory.seen(), want.requests) {
+					t.Fatalf("poll %d: keys=%q cursor=%+v err=%v requests=%q", i+1, keys, next, err, inventory.seen())
+				}
+				cursor = next
+			}
+		})
+	}
+}
+
+// The cursor remembers each failed original once, the one that failed last at
+// the end, and forgets it once its download succeeds. An original that fails
+// again goes after one that failed before it, so two that keep failing take
+// turns while each poll has time for one download.
+func TestPaperlessRemembersFailedOriginalsInTheOrderOfTheirFailure(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 30, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 30; id++ {
+		imported[strconv.Itoa(id)] = id != 29 && id != 30
+	}
+	inventory.setFailing("download 29", true)
+	inventory.setFailing("download 30", true)
+	// Each list takes 2 of 36 seconds and each failing download runs into
+	// the request limit, so a poll has time for one download.
+	slow := func(request string) time.Duration {
+		if strings.HasPrefix(request, "list ") {
+			return 2 * time.Second
+		}
+		return paperlessRequestTimeout
+	}
+	cursor := Cursor{Page: 1}
+	for poll, want := range []struct {
+		requests []string
+		failed   []int64
+	}{
+		{[]string{"list -id 1", "download 29"}, []int64{29}},
+		{[]string{"list id 1", "list -id 1", "download 30"}, []int64{29, 30}},
+		{[]string{"list -id 1", "download 29"}, []int64{30, 29}},
+		{[]string{"list id 2", "list -id 1", "download 30"}, []int64{29, 30}},
+	} {
+		_, next, err := inventory.pollFailing(t, inventory.timed(t, 36*time.Second, slow), cfg, cursor, imported)
+		if err == nil || !slices.Equal(inventory.seen(), want.requests) || !slices.Equal(next.PaperlessFailed, want.failed) {
+			t.Fatalf("poll %d: cursor=%+v err=%v requests=%q", poll+1, next, err, inventory.seen())
+		}
+		cursor = next
+	}
+	inventory.setFailing("download 29", false)
+	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+	if !isPartial(err) || !slices.Equal(keys, []string{"29"}) || !slices.Equal(cursor.PaperlessFailed, []int64{30}) {
+		t.Fatalf("after 29 answered: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+}
+
+// A sweep through a single page that starts over has not moved when nothing
+// was passed on its page: a poll that only asked again for an original that
+// keeps failing there completed no work and fails as a whole, so the worker
+// waits longer before each next poll instead of asking every minute.
+func TestPaperlessSweepOfOnePageIsNoWorkBesideAFailure(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
+	inventory.setFailing("download 2", true)
+	start := Cursor{Page: 1, PaperlessSweepFirst: true, PaperlessFailed: []int64{2}, PaperlessSource: testPaperlessInstance(t, cfg)}
+	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, start, map[string]bool{"1": true, "3": true})
+	want := start
+	want.PaperlessSweepFirst = false
+	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) || !slices.Equal(inventory.seen(), []string{"list id 1", "download 2", "list -id 1"}) {
+		t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+	}
+}
+
 // A poll that failed as a whole kept the cursor it started from, turn
 // included. An original that kept failing could use up the time of the pass
 // that went first before the other pass downloaded anything: the same pass
@@ -816,6 +957,8 @@ func TestPaperlessEachPassDownloadsInItsTurnWithSlowLists(t *testing.T) {
 // other pass's documents waited for as long as the original failed. A poll
 // now hands on the turn also then, so the other pass goes first in the next
 // poll and its document arrives, whichever pass the failing original is in.
+// The poll remembers the failed original, which no longer holds its sweep
+// page when it fails again.
 func TestPaperlessPollThatFailsAsAWholeHandsOnTheTurn(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -829,7 +972,7 @@ func TestPaperlessPollThatFailsAsAWholeHandsOnTheTurn(t *testing.T) {
 	}{
 		{"failing on the sweep's page", "5", "101", true,
 			[]string{"list id 1", "download 5", "list -id 1"},
-			[]string{"list -id 1", "download 101", "list id 1", "download 5"}, 1},
+			[]string{"list -id 1", "download 101", "list id 1", "download 5"}, 2},
 		{"failing among the newest documents", "101", "5", false,
 			[]string{"list -id 1", "download 101", "list id 1"},
 			[]string{"list id 1", "download 5", "list -id 1", "download 101"}, 2},
@@ -857,8 +1000,13 @@ func TestPaperlessPollThatFailsAsAWholeHandsOnTheTurn(t *testing.T) {
 			}
 			start := Cursor{Page: 1, PaperlessSweepFirst: test.sweepFirst}
 			keys, cursor, err := inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, start, imported)
+			failing, parseErr := strconv.ParseInt(test.failing, 10, 64)
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
 			want := start
 			want.PaperlessSweepFirst = !test.sweepFirst
+			want.PaperlessFailed, want.PaperlessSource = []int64{failing}, testPaperlessInstance(t, cfg)
 			if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) || !slices.Equal(inventory.seen(), test.first) {
 				t.Fatalf("poll 1: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 			}
@@ -1136,7 +1284,8 @@ func TestPaperlessKeepsWhatItDownloadedWhenTheSweepFails(t *testing.T) {
 // A poll whose failing newest original used up its time must not return what
 // it holds as a poll that succeeded: the failure comes with it. Without
 // completed work the failure comes with the cursor the poll started from, in
-// which only the turn of its passes is handed on.
+// which the turn of its passes is handed on and the failed original is
+// remembered.
 func TestPaperlessReturnsAFailureThatUsedUpItsTime(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
@@ -1155,7 +1304,8 @@ func TestPaperlessReturnsAFailureThatUsedUpItsTime(t *testing.T) {
 	clock = inventory.timed(t, 40*time.Second, slow)
 	start := Cursor{Page: 1}
 	keys, cursor, err = inventory.pollFailing(t, clock, cfg, start, map[string]bool{"1": true})
-	if want := (Cursor{Page: 1, PaperlessSweepFirst: true}); err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) {
+	want := Cursor{Page: 1, PaperlessSweepFirst: true, PaperlessFailed: []int64{2}, PaperlessSource: testPaperlessInstance(t, cfg)}
+	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) {
 		t.Fatalf("without work: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 }
@@ -1394,17 +1544,19 @@ func TestPaperlessStartsAfreshForAnotherInstance(t *testing.T) {
 		return paperlessKeys(t, cfg, rows), next
 	}
 	_, old := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
-	keys, cursor := poll(old, Cursor{Page: 1, PaperlessRejected: []int64{3}, PaperlessPassed: []int64{2}})
-	if !slices.Equal(keys, []string{"1", "2", "3"}) || cursor.PaperlessSource != testPaperlessInstance(t, old) || len(cursor.PaperlessRejected) != 0 || len(cursor.PaperlessPassed) != 0 {
+	// Document 9 is not listed, so only the instance can clear it from the
+	// failed ones.
+	keys, cursor := poll(old, Cursor{Page: 1, PaperlessRejected: []int64{3}, PaperlessPassed: []int64{2}, PaperlessFailed: []int64{9}})
+	if !slices.Equal(keys, []string{"1", "2", "3"}) || cursor.PaperlessSource != testPaperlessInstance(t, old) || len(cursor.PaperlessRejected) != 0 || len(cursor.PaperlessPassed) != 0 || len(cursor.PaperlessFailed) != 0 {
 		t.Fatalf("cursor without an instance: keys=%q cursor=%+v", keys, cursor)
 	}
 	if keys, cursor = poll(old, cursor); len(keys) != 0 {
 		t.Fatalf("after the verification keys=%q", keys)
 	}
 	_, moved := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
-	cursor.Page, cursor.PaperlessRejected, cursor.PaperlessPassed = 7, []int64{3}, []int64{1}
+	cursor.Page, cursor.PaperlessRejected, cursor.PaperlessPassed, cursor.PaperlessFailed = 7, []int64{3}, []int64{1}, []int64{9}
 	keys, cursor = poll(moved, cursor)
-	if !slices.Equal(keys, []string{"1", "2", "3"}) || cursor.PaperlessSource != testPaperlessInstance(t, moved) || len(cursor.PaperlessRejected) != 0 || len(cursor.PaperlessPassed) != 0 || cursor.Page != 1 {
+	if !slices.Equal(keys, []string{"1", "2", "3"}) || cursor.PaperlessSource != testPaperlessInstance(t, moved) || len(cursor.PaperlessRejected) != 0 || len(cursor.PaperlessPassed) != 0 || len(cursor.PaperlessFailed) != 0 || cursor.Page != 1 {
 		t.Fatalf("moved keys=%q cursor=%+v", keys, cursor)
 	}
 	// What it imported from the new instance counts from then on.
@@ -1511,19 +1663,20 @@ func TestPaperlessInstanceNormalizesTheAddress(t *testing.T) {
 }
 
 // The source's cursor column allows 4000 bytes of JSON text. A Paperless
-// cursor with both document lists full, of rejected keys and of the largest
-// ids, stays below that.
+// cursor with all three document lists full, of rejected keys and of the
+// largest ids, stays below that.
 func TestPaperlessCursorFitsItsColumn(t *testing.T) {
 	t.Parallel()
 	instance := paperlessInstance(&url.URL{Scheme: "https", Host: "paperless.example"})
-	cursor := Cursor{Page: 10000, PaperlessSource: instance}
+	cursor := Cursor{Page: 10000, PaperlessSource: instance, PaperlessSweepFirst: true}
 	for i := range paperlessMemory + 5 {
 		key := strconv.FormatInt(math.MaxInt64-int64(i), 10) + "/" + instance
 		cursor.RejectPaperless(key)
 		cursor.PassPaperless(key)
+		cursor.PaperlessFailed = failPaperless(cursor.PaperlessFailed, math.MaxInt64-int64(i))
 	}
-	if len(cursor.PaperlessRejected) != paperlessMemory || len(cursor.PaperlessPassed) != paperlessMemory {
-		t.Fatalf("lists hold %d and %d documents", len(cursor.PaperlessRejected), len(cursor.PaperlessPassed))
+	if len(cursor.PaperlessRejected) != paperlessMemory || len(cursor.PaperlessPassed) != paperlessMemory || len(cursor.PaperlessFailed) != paperlessMemory {
+		t.Fatalf("lists hold %d, %d and %d documents", len(cursor.PaperlessRejected), len(cursor.PaperlessPassed), len(cursor.PaperlessFailed))
 	}
 	raw, err := json.Marshal(cursor)
 	if err != nil {

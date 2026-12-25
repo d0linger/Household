@@ -584,7 +584,9 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 // original held back every other document, and the poll dropped what it had
 // downloaded. The worker now stores what the poll completed with its cursor
 // and records the failure on the source in the same transaction, so the
-// failure stays visible; the next poll asks for the failed original again.
+// failure stays visible. The failed original is asked for again after the
+// other originals of its pass: here the second poll's downloads are used up
+// before it, and the third poll imports it.
 func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 	f := newIntegrationFixture(t)
 	paperless := startIntakePaperless(t)
@@ -639,13 +641,25 @@ func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 	if err := w.Tick(f.ctx); err != nil {
 		t.Fatal("second poll", err)
 	}
-	if got, want := f.intakeTitles(t), titles(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19); !slices.Equal(got, want) {
+	if got, want := f.intakeTitles(t), titles(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20); !slices.Equal(got, want) {
 		t.Fatalf("second poll imported %q, want %q", got, want)
 	}
 	source = f.intakeSource(t, "paperless")
 	failed, done = jobs()
-	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 2 || failed != 1 || done != 1 || paperless.requested(13) != 2 {
+	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 2 || failed != 1 || done != 1 || paperless.requested(13) != 1 {
 		t.Fatalf("after the second poll: source=%+v failed jobs=%d done=%d requests of 13=%d", source, failed, done, paperless.requested(13))
+	}
+	approve(2)
+	if err := w.Tick(f.ctx); err != nil {
+		t.Fatal("third poll", err)
+	}
+	if got, want := f.intakeTitles(t), titles(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20); !slices.Equal(got, want) {
+		t.Fatalf("third poll imported %q, want %q", got, want)
+	}
+	source = f.intakeSource(t, "paperless")
+	failed, done = jobs()
+	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 1 || len(source.Cursor.PaperlessFailed) != 0 || failed != 1 || done != 2 || paperless.requested(13) != 2 {
+		t.Fatalf("after the third poll: source=%+v failed jobs=%d done=%d requests of 13=%d", source, failed, done, paperless.requested(13))
 	}
 }
 
@@ -658,14 +672,15 @@ func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 func TestDocumentInputsWorkerPollsAgainSoonAfterAPartialPoll(t *testing.T) {
 	f := newIntegrationFixture(t)
 	paperless := startIntakePaperless(t)
-	for id := int64(1); id <= 25; id++ {
+	for id := int64(1); id <= 12; id++ {
 		paperless.add(id, fmt.Sprintf("doc-%02d.pdf", id), fmt.Sprintf("%%PDF-1.4\npaperless original %d\n", id))
 	}
 	// The oldest of the ten newest documents, which the newest documents
-	// download first.
-	paperless.setBroken(16, true)
+	// download first. It is also on the sweep's first page, which it holds
+	// after its first failure but no longer after its second.
+	paperless.setBroken(3, true)
 	w, approve := f.intakeWorker(t, "paperless", paperless.config())
-	for poll, want := range []struct{ page, documents int }{{1, 9}, {2, 18}} {
+	for poll, want := range []struct{ page, documents int }{{1, 9}, {2, 11}} {
 		// A new approval version schedules the next poll at once; it keeps
 		// the failures counted so far.
 		approve(int64(poll))
@@ -685,7 +700,7 @@ func TestDocumentInputsWorkerPollsAgainSoonAfterAPartialPoll(t *testing.T) {
 			t.Fatalf("after poll %d: source=%+v failed jobs=%d documents=%d next poll in %.1f s", poll+1, source, failed, documents, due)
 		}
 	}
-	if got := paperless.requested(16); got != 2 {
+	if got := paperless.requested(3); got != 2 {
 		t.Fatalf("the failing original was requested %d times, want once per poll", got)
 	}
 }
@@ -1078,6 +1093,10 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 		key := strconv.FormatInt(math.MaxInt64-i, 10)
 		full.RejectPaperless(key)
 		full.PassPaperless(key)
+	}
+	// The cursor remembers at most 50 failed originals.
+	for i := range int64(50) {
+		full.PaperlessFailed = append(full.PaperlessFailed, math.MaxInt64-i)
 	}
 	raw, err := json.Marshal(full)
 	if err != nil {

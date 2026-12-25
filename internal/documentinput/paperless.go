@@ -59,8 +59,8 @@ const paperlessRequestReserve = paperlessRequestTimeout + 5*time.Second
 // one request for its list.
 const paperlessFirstReserve = paperlessRequestReserve + paperlessRequestTimeout
 
-// paperlessMemory bounds each document list of a cursor. With both lists
-// full, a cursor stays well below the 4000 bytes its column allows.
+// paperlessMemory bounds each document list of a cursor. With all three
+// lists full, a cursor stays below the 4000 bytes its column allows.
 const paperlessMemory = 50
 
 // paperlessPageLimit is the last page the sweep reads. A sweep that gets
@@ -110,17 +110,24 @@ type paperlessDocument struct {
 //
 // A failed list or download ends neither the poll nor the other pass, and a
 // failed original is asked for again by the next poll, its sweep page staying
-// the sweep's page until then. A failed original can use up the first pass's
-// time or downloads, and a large one its bytes; whenever the limits cut its
-// pass short, the first pass also gets what the poll has left after the
-// second, the newest documents newest first and the sweep in the order of its
-// page, so the documents after such an original still download while the
-// poll has time left for them.
+// the sweep's page until then. The cursor remembers the failed originals
+// (PaperlessFailed). Each pass asks for them after its other originals, the
+// one that failed longest ago first, and one remembered from an earlier poll
+// no longer holds its sweep page: the sweep leaves the page once its other
+// originals are handled and tries the original again in its next round, and
+// the newest documents ask for it with each of their passes while it is one
+// of them. So an original that keeps failing holds back neither the documents
+// after it nor the sweep. A failed original can use up the first pass's time
+// or downloads, and a large one its bytes; whenever the limits cut its pass
+// short, the first pass also gets what the poll has left after the second,
+// the newest documents newest first and the sweep in the order of its page.
+//
 // A failure to look up the source's imports ends the poll's requests. The
 // poll returns its first failure, as a PartialError with the candidates and
 // cursor of the work it completed (a candidate, or a sweep page finished or
-// restarted), or else with the cursor it started from, in which a poll that
-// asked Paperless for anything has handed the turn on.
+// restarted that moved the sweep), or else with the cursor it started from,
+// bound to its instance, in which a poll that asked Paperless for anything
+// has handed the turn on and which remembers the failed originals.
 //
 // A candidate's key names the document, the instance it was read from and
 // the document's revision, "<id>/<instance digest>/<revision>": ids of
@@ -210,6 +217,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	next := cursor
 	next.PaperlessRejected = slices.Clone(cursor.PaperlessRejected)
 	next.PaperlessPassed = slices.Clone(cursor.PaperlessPassed)
+	next.PaperlessFailed = slices.Clone(cursor.PaperlessFailed)
 	instance := paperlessInstance(u)
 	next.bindPaperless(instance)
 	if next.Page < 1 || next.Page > paperlessPageLimit {
@@ -217,12 +225,25 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		// newest documents add to the passed ones.
 		next.restartPaperlessSweep()
 	}
+	// kept is the cursor of a poll that fails as a whole: the one it started
+	// from, bound to its instance as the next poll would bind it, with the
+	// turn handed on once the poll asks Paperless for anything and with the
+	// originals whose download failed remembered.
+	kept := next
+	kept.PaperlessRejected = slices.Clone(next.PaperlessRejected)
+	kept.PaperlessPassed = slices.Clone(next.PaperlessPassed)
 	out := []Candidate{}
 	seen := map[int64]bool{}
 	// failed holds the documents whose download failed in this poll: neither
 	// pass asks for them again before the next poll, and a page that lists one
-	// is not complete.
+	// is not complete unless its download failed in an earlier poll too.
 	failed := map[int64]bool{}
+	// failedBefore numbers the documents whose download failed in an earlier
+	// poll, from 1 for the one that failed longest ago.
+	failedBefore := map[int64]int{}
+	for i, id := range next.PaperlessFailed {
+		failedBefore[id] = i + 1
+	}
 	var failure error
 	// moved reports whether the sweep finished or restarted a page.
 	moved := false
@@ -231,9 +252,12 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	// fetch downloads the originals of items new to the source, in order,
 	// while the poll has room within maxDownloads and maxBytes and reserve of
 	// its time is left; the poll's first download needs only the request
-	// reserve. It reports whether every item is handled: imported, rejected,
-	// passed or downloaded; and whether these limits cut it short. A failed
-	// download is noted and skipped.
+	// reserve. Originals whose download failed in an earlier poll go last, the
+	// one that failed longest ago first, so that one which keeps failing holds
+	// back neither the other originals nor another such one. fetch reports
+	// whether every item is handled: imported, rejected, passed or downloaded,
+	// or failed in an earlier poll; and whether these limits cut it short. A
+	// failed download is noted and skipped.
 	fetch := func(items []paperlessDocument, maxDownloads int, maxBytes int64, reserve time.Duration) (complete, cut bool, err error) {
 		keys := make([]string, len(items))
 		for i, item := range items {
@@ -245,10 +269,22 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 				return false, false, err
 			}
 		}
+		order := make([]int, len(items))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(failedBefore[items[a].ID], failedBefore[items[b].ID]) })
 		complete = true
-		for i, item := range items {
+		for _, i := range order {
+			item := items[i]
+			// An original whose download failed in an earlier poll no longer
+			// holds the sweep's page, whether it fails again or the poll does
+			// not get to it: the sweep tries it again in its next round.
+			holds := failedBefore[item.ID] == 0
 			if failed[item.ID] {
-				complete = false
+				if holds {
+					complete = false
+				}
 				continue
 			}
 			if seen[item.ID] || known[keys[i]] || slices.Contains(next.PaperlessRejected, paperlessRejection(keys[i])) || slices.Contains(next.PaperlessPassed, item.ID) {
@@ -260,12 +296,20 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 				// its list took within the request timeout.
 				need = paperlessRequestReserve
 			}
-			if downloads >= maxDownloads || held+paperlessFileLimit > maxBytes || late(need) {
-				return false, true, nil
+			if cut || downloads >= maxDownloads || held+paperlessFileLimit > maxBytes || late(need) {
+				cut = true
+				if holds {
+					complete = false
+				}
+				continue
 			}
 			seen[item.ID] = true
 			downloads++
 			body, header, e := get("/api/documents/"+strconv.FormatInt(item.ID, 10)+"/download/?original=true", paperlessFileLimit)
+			if e == nil || errors.Is(e, errPaperlessTooLarge) || errors.Is(e, errPaperlessNotFound) {
+				// The original came, or Paperless gave a verdict on it.
+				next.PaperlessFailed = forgetPaperless(next.PaperlessFailed, item.ID)
+			}
 			switch {
 			case errors.Is(e, errPaperlessTooLarge):
 				// It can never be imported: report it once, then skip it. The
@@ -284,7 +328,10 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 				// Not a verdict on this document: the next poll asks for it
 				// again, and the rest of the list still downloads.
 				failed[item.ID] = true
-				complete = false
+				if holds {
+					complete = false
+				}
+				next.PaperlessFailed = failPaperless(next.PaperlessFailed, item.ID)
 				if failure == nil {
 					failure = e
 				}
@@ -300,11 +347,8 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			out = append(out, Candidate{Key: keys[i], Name: name, Bytes: body})
 			held += int64(len(body))
 		}
-		return complete, false, nil
+		return complete, cut, nil
 	}
-	// kept is the cursor of a poll that fails as a whole: the one it started
-	// from, with the turn handed on once the poll asks Paperless for anything.
-	kept := cursor
 	// finish returns the poll's result with its first failure, if any.
 	finish := func() ([]Candidate, Cursor, error) {
 		switch {
@@ -313,6 +357,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 		case len(out) > 0 || moved:
 			return out, next, &PartialError{Err: failure}
 		default:
+			kept.PaperlessFailed = next.PaperlessFailed
 			return nil, kept, failure
 		}
 	}
@@ -403,14 +448,14 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	if err == nil && !(cut && late(slowest+paperlessRequestReserve)) {
 		_, err = second(paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
 	}
-	// When its share, its time or a failed original cut the first pass short,
-	// it also gets what the poll has left after the second: a failed original
-	// can use up its time or downloads, and one large original its bytes. The
-	// sweep page that lists such an original can stay the sweep's page, as it
-	// does while the download fails or while the worker cannot store the
-	// original, so the documents after it could otherwise wait as long. The
-	// newest documents go newest first. Originals that this poll downloaded or
-	// failed to download are not asked for again before the next poll.
+	// When its share or its time cut the first pass short, it also gets what
+	// the poll has left after the second: a failed original can use up its
+	// time or downloads, and one large original its bytes. The sweep page that
+	// lists such an original can stay the sweep's page, as it does after the
+	// original's first failure or while the worker cannot store it, so the
+	// documents after it could otherwise wait as long. The newest documents go
+	// newest first. Originals that this poll downloaded or failed to download
+	// are not asked for again before the next poll.
 	if err == nil && cut && !late(paperlessRequestReserve) {
 		if cursor.PaperlessSweepFirst {
 			pageComplete, _, err = fetch(items, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
@@ -425,7 +470,6 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	// The sweep moves on only after both passes: a restart would forget the
 	// passed documents, which wait for the next sweep.
 	if read && pageComplete {
-		moved = true
 		// The worker may yet not store an original that the page lists; it
 		// then takes this move back (RetryPaperless).
 		hold := &paperlessHold{page: page, passed: slices.Clone(next.PaperlessPassed)}
@@ -441,6 +485,11 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			// again.
 			next.restartPaperlessSweep()
 		}
+		// A sweep through a single page that starts over without passed
+		// documents is where it was, which is no work completed: a poll that
+		// only asked again for originals that keep failing there fails as a
+		// whole.
+		moved = moved || next.Page != page || len(hold.passed) > 0
 	}
 	return finish()
 }
@@ -494,18 +543,18 @@ func paperlessInstance(u *url.URL) string {
 }
 
 // bindPaperless ties the cursor to the Paperless instance it reads. Ids of
-// another instance name other documents, so neither document list is kept
-// from a cursor written before instances were recorded, which may come from
-// any instance; after a move to another instance the sweep also starts over.
+// another instance name other documents, so no document list is kept from a
+// cursor written before instances were recorded, which may come from any
+// instance; after a move to another instance the sweep also starts over.
 func (c *Cursor) bindPaperless(instance string) {
 	switch c.PaperlessSource {
 	case instance:
 	case "":
 		c.PaperlessSource = instance
-		c.PaperlessRejected, c.PaperlessPassed = nil, nil
+		c.PaperlessRejected, c.PaperlessPassed, c.PaperlessFailed = nil, nil, nil
 	default:
 		c.PaperlessSource = instance
-		c.PaperlessRejected = nil
+		c.PaperlessRejected, c.PaperlessFailed = nil, nil
 		c.restartPaperlessSweep()
 	}
 }
@@ -570,6 +619,22 @@ func (c *Cursor) RetryPaperless(key string) {
 func PaperlessDocumentKey(key string) string {
 	id, _, _ := strings.Cut(key, "/")
 	return id
+}
+
+// failPaperless remembers the document id as one whose original download
+// failed in the latest poll: at the end of list, which keeps the
+// paperlessMemory most recent entries.
+func failPaperless(list []int64, id int64) []int64 {
+	return rememberPaperless(forgetPaperless(list, id), id)
+}
+
+// forgetPaperless removes the document id from list.
+func forgetPaperless(list []int64, id int64) []int64 {
+	list = slices.DeleteFunc(list, func(n int64) bool { return n == id })
+	if len(list) == 0 {
+		return nil
+	}
+	return list
 }
 
 // rememberPaperless adds n to list, which keeps the paperlessMemory most

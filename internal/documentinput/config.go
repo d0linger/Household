@@ -101,10 +101,17 @@ type Cursor struct {
 	// until it has been through all tagged documents: those whose original
 	// was missing.
 	PaperlessPassed []int64 `json:"paperless_passed,omitempty"`
+	// PaperlessFailed lists recent Paperless documents whose original
+	// download failed, by id, the one that failed longest ago first, until a
+	// download of the original succeeds or ends in a verdict on it. Each pass
+	// asks for them after its other originals, and one remembered from an
+	// earlier poll no longer holds the sweep's page: the sweep tries it again
+	// in its next round.
+	PaperlessFailed []int64 `json:"paperless_failed,omitempty"`
 	// PaperlessSource identifies the Paperless instance the cursor belongs
-	// to, so that both lists are cleared and the sweep starts over when the
-	// source moves to another one. Import receipts name their instance
-	// themselves.
+	// to, so that its document lists are cleared and the sweep starts over
+	// when the source moves to another one. Import receipts name their
+	// instance themselves.
 	PaperlessSource string `json:"paperless_source,omitempty"`
 	// PaperlessSweepFirst reports whether the next Paperless poll serves the
 	// sweep before the newest documents. Each poll that asks Paperless for
