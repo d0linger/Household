@@ -806,5 +806,7 @@
   "Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden.": "The operation was accepted, but its response is unreadable. Retry without changes to load the result.",
   "Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.": "View not reloaded. Unsaved details are kept.",
   "Auswahl und Stapeländerung bleiben erhalten.": "The selection and the batch change are kept.",
-  "Auswahl geleert.": "Selection cleared."
+  "Auswahl geleert.": "Selection cleared.",
+  "Eigene Eingaben behalten und auf diesem Stand weiterarbeiten": "Keep my entries and continue on this state",
+  "Eigene Eingaben bleiben erhalten und gelten beim Speichern für den angezeigten Stand.": "Your entries are kept and apply to the state shown when you save."
 }

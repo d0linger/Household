@@ -2957,6 +2957,8 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Eigene Bezeichnung · optional": "Custom label · optional",
   "Eigene Chargen und Produktzuordnung öffnen": "Open your batches and product assignment",
   "Eigene Eingaben ausdrücklich verwerfen und aktuelle berechtigte Daten laden?": "Explicitly discard your inputs and load current accessible data?",
+  "Eigene Eingaben behalten und auf diesem Stand weiterarbeiten": "Keep my entries and continue on this state",
+  "Eigene Eingaben bleiben erhalten und gelten beim Speichern für den angezeigten Stand.": "Your entries are kept and apply to the state shown when you save.",
   "Eigene Einkaufsmenge in": "Your purchase quantity in",
   "Eigene Entwürfe ausdrücklich wiederaufnehmen": "Explicitly resume your drafts",
   "Eigene Entwürfe in dieser neuen Sitzung ausdrücklich wiederaufnehmen.": "Explicitly resume your drafts in this new session.",

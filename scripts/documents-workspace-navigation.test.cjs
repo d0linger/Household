@@ -301,3 +301,39 @@ test('A rule apply raises the versions of changed documents in the selection, al
  await ui.click('Für ausgewählte Dokumente prüfen');
  assert.equal(ui.error,null);assert.deepEqual(server.commands.at(-1).data.items,[{id:'document-a',version:4},{id:'document-b',version:8}]);assert.equal(ui.field('rule_name').value,'Entwurf');
 });
+const discardAndLoad='Ungespeicherte Angaben verwerfen und aktuellen Stand laden?';
+test('Drafts kept through the discard question save on the version of the user’s own change, and saved forms cannot repeat',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ ui.type('notes','Entwurf der Prüfung');
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');ui.check('confirmed');
+ await ui.click('Seite hinzufügen');await ui.click('Reihenfolge prüfen');
+ ui.answer(false);await ui.click('Neue PDF erzeugen');
+ assert.equal(server.docs.get('document-a').version,6);assert.equal(server.inserts.scans,1);
+ await ui.click('Neue PDF erzeugen');
+ assert.equal(server.inserts.scans,1,'The processed pages cannot be sent again');assert.equal(ui.error,'Reihenfolge zuerst prüfen.');
+ ui.answer(false);await ui.click('Frist speichern');
+ assert.equal(server.inserts.deadlines,1);assert.equal(ui.buttons('Frist speichern').length,0,'The saved deadline form closes, so it cannot insert again');
+ await ui.click('Prüfung speichern');
+ assert.deepEqual(server.commands.map(command=>[command.action,command.version]),[['scan_preview',5],['scan_process',5],['deadline',6],['save',7]]);
+ assert.equal(server.docs.get('document-a').notes,'Entwurf der Prüfung');assert.equal(reviewId(ui.assigned[0]),'document-a');assert.deepEqual(ui.asked,[discardAndLoad,discardAndLoad]);
+});
+test('When processing raised the version meanwhile, the conflict panel keeps the draft on the shown version',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-04-15');ui.type('source','Kaufbeleg');ui.check('confirmed');
+ server.docs.get('document-a').version=6;// the scan worker registered its derived file
+ await ui.click('Frist speichern');
+ assert.equal(ui.error,'Dokument wurde inzwischen geändert.');assert.equal(server.inserts.deadlines,0);
+ await ui.press('doc-current');await ui.click('Eigene Eingaben behalten und auf diesem Stand weiterarbeiten');
+ assert.equal(ui.error,null);assert.equal(ui.field('source').value,'Kaufbeleg','The draft stays');
+ await ui.click('Frist speichern');
+ assert.equal(server.inserts.deadlines,1);assert.equal(server.commands.at(-1).version,6);assert.equal(server.docs.get('document-a').deadlines[0].source,'Kaufbeleg');
+});
+test('A notification draft kept through the discard question saves on the version of the user’s own change',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ ui.answer(false);await ui.click('Als aktuelle Version festlegen');
+ assert.equal(server.docs.get('document-a').version,6);assert.deepEqual(ui.asked,[discardAndLoad]);
+ await ui.click('Fristhinweise speichern');
+ assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,true);
+});
