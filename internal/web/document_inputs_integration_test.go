@@ -500,15 +500,15 @@ func TestDocumentInputsWorkerReportsAPaperlessDocumentListedWithoutARevision(t *
 	}
 }
 
-// A Paperless poll reported a document listed without a revision only when
-// it listed the document, so with the document on the first of two pages the
+// A Paperless poll reported a document listed without a revision, or an
+// original that keeps failing, only when it listed the document or asked for
+// the original again, so with the document on the first of two pages the
 // source showed input_failed on the poll that read that page and ready on the
 // next, and each return to input_failed began a new notification event for
-// the approving admin (PR #51, CodeRabbit review round 13). The report now
-// holds from page to page until a sweep has ended without listing such a
-// document: the source stays input_failed, and the notification event stays
-// the first one.
-func TestDocumentInputsWorkerKeepsReportingAPaperlessDocumentWithoutARevision(t *testing.T) {
+// the approving admin (PR #51, CodeRabbit review round 13). Both reports now
+// hold from page to page until a sweep has ended without them: the source
+// stays input_failed, and the notification event stays the first one.
+func TestDocumentInputsWorkerKeepsPaperlessReportsAcrossTheSweep(t *testing.T) {
 	f := newIntegrationFixture(t)
 	paperless := startIntakePaperless(t)
 	for id := int64(1); id <= 12; id++ {
@@ -517,12 +517,24 @@ func TestDocumentInputsWorkerKeepsReportingAPaperlessDocumentWithoutARevision(t 
 	paperless.setUnrevised(1, true)
 	w, approve := f.intakeWorker(t, "paperless", paperless.config())
 	approve(0)
-	// The sweep reads page 1, ends on page 2 and reads page 1 again.
-	for poll, page := range []int{2, 1, 2} {
+	// Polls 1 to 3 read page 1, end the sweep on page 2 and read page 1 again,
+	// with document 1 listed without a revision. Then it is listed with one,
+	// so its original is due again, and that download keeps failing: poll 4
+	// ends the sweep, poll 5 fails on page 1 as a whole, poll 6 moves past the
+	// failed original, and polls 7 and 8 end the sweep and fail again.
+	for poll, page := range []int{2, 1, 2, 1, 1, 2, 1, 2} {
+		if poll == 3 {
+			paperless.setUnrevised(1, false)
+			paperless.setBroken(1, true)
+		}
 		if poll > 0 {
-			// The next poll is due at once; nothing else of the source changes,
-			// so its notification event changes only with its status.
-			if _, err := f.owner.Exec(f.ctx, `UPDATE documents.integration_sources SET next_poll_at=clock_timestamp() WHERE adapter='paperless'`); err != nil {
+			// The scheduler enqueues one poll per source version and minute,
+			// so the next poll is enqueued as it would be in a later minute.
+			// Nothing else of the source changes, so its notification event
+			// changes only with its status.
+			if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.jobs(household_id,module_id,module_generation,kind,payload,dedupe_key)
+ SELECT household_id,'documents',module_generation,'document_input',jsonb_build_object('source_id',id,'source_version',version),'document-input/'||id::text||'/'||version::text||'/poll-'||$1::text
+ FROM documents.integration_sources WHERE adapter='paperless'`, fmt.Sprint(poll+1)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -765,7 +777,7 @@ func (p *intakePaperless) serve(w http.ResponseWriter, r *http.Request) {
 // and records the failure on the source in the same transaction, so the
 // failure stays visible. The failed original is asked for again after the
 // other originals of its pass: here the second poll's downloads are used up
-// before it, and the third poll imports it.
+// before it, so that poll still reports it, and the third poll imports it.
 func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 	f := newIntegrationFixture(t)
 	paperless := startIntakePaperless(t)
@@ -825,7 +837,7 @@ func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 	}
 	source = f.intakeSource(t, "paperless")
 	failed, done = jobs()
-	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 2 || failed != 1 || done != 1 || paperless.requested(13) != 1 {
+	if source.Status != "input_failed" || source.Failures != 2 || source.Cursor.Page != 2 || failed != 2 || done != 0 || paperless.requested(13) != 1 {
 		t.Fatalf("after the second poll: source=%+v failed jobs=%d done=%d requests of 13=%d", source, failed, done, paperless.requested(13))
 	}
 	approve(2)
@@ -837,7 +849,7 @@ func TestDocumentInputsWorkerKeepsWhatAPaperlessPollCompleted(t *testing.T) {
 	}
 	source = f.intakeSource(t, "paperless")
 	failed, done = jobs()
-	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 1 || len(source.Cursor.PaperlessFailed) != 0 || failed != 1 || done != 2 || paperless.requested(13) != 2 {
+	if source.Status != "ready" || source.Failures != 0 || source.Cursor.Page != 1 || len(source.Cursor.PaperlessFailed) != 0 || failed != 2 || done != 1 || paperless.requested(13) != 2 {
 		t.Fatalf("after the third poll: source=%+v failed jobs=%d done=%d requests of 13=%d", source, failed, done, paperless.requested(13))
 	}
 }
@@ -1272,9 +1284,10 @@ func TestDocumentInputsWorkerFollowsThePaperlessInstance(t *testing.T) {
 	if got := f.intakeReceipts(t); !maps.EqualFunc(got, receipts, slices.Equal) {
 		t.Fatalf("receipts %v, want %v", got, receipts)
 	}
-	// The fullest cursor the source can write passes the column's check.
+	// The fullest cursor the source can write passes the column's check. Each
+	// count of sweeps that keep a report holds two at most.
 	full := source.Cursor
-	full.Page, full.PaperlessSweepFirst = 10000, true
+	full.Page, full.PaperlessSweepFirst, full.PaperlessUnrevised, full.PaperlessFailing = 10000, true, 2, 2
 	for i := range int64(60) {
 		key := strconv.FormatInt(math.MaxInt64-i, 10)
 		full.RejectPaperless(key)

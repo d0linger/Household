@@ -92,7 +92,7 @@ func TestPaperlessKeepsThePageWhenADownloadBreaksOff(t *testing.T) {
 	})
 	start := Cursor{Page: 2}
 	rows, cursor, err := Paperless(t.Context(), cfg, start, nil)
-	want := Cursor{Page: 2, PaperlessSweepFirst: true, PaperlessFailed: []int64{41}, PaperlessSource: testPaperlessInstance(t, cfg)}
+	want := Cursor{Page: 2, PaperlessSweepFirst: true, PaperlessFailed: []int64{41}, PaperlessFailing: paperlessReportSweeps, PaperlessSource: testPaperlessInstance(t, cfg)}
 	if err == nil || rows != nil || !reflect.DeepEqual(cursor, want) {
 		t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
 	}
@@ -198,6 +198,13 @@ func (p *paperlessInventory) change(id int64, size int) {
 	defer p.mu.Unlock()
 	p.documents[id] = size
 	p.modified[id] = p.modified[id].Add(time.Hour)
+}
+
+// remove untags the document id: Paperless no longer lists it.
+func (p *paperlessInventory) remove(id int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.documents, id)
 }
 
 // revision is the part of the document's key that names its revision, the
@@ -841,7 +848,9 @@ func TestPaperlessEachPassDownloadsInItsTurnWithSlowLists(t *testing.T) {
 // the sweep reached no further page. The cursor now remembers the originals
 // that failed. They go after the others of their pass, and one remembered
 // from an earlier poll no longer holds its sweep page: the sweep moves on and
-// tries it again in its next round. The poll still returns the failure.
+// tries it again in its next round. The poll still returns the failure, and
+// a poll that does not ask for such an original again reports it while the
+// cursor remembers it (PR #51, CodeRabbit review round 13).
 func TestPaperlessMovesPastAnOriginalThatKeepsFailing(t *testing.T) {
 	t.Parallel()
 	type poll struct {
@@ -866,7 +875,7 @@ func TestPaperlessMovesPastAnOriginalThatKeepsFailing(t *testing.T) {
 			{[]string{"103", "102"}, 1, "partial", []string{"list -id 1", "download 101", "download 103", "download 102"}},
 			{[]string{"7", "8"}, 1, "partial", []string{"list id 1", "download 3", "download 7", "download 8"}},
 			{nil, 2, "partial", []string{"list -id 1", "download 101", "list id 1"}},
-			{nil, 3, "ok", []string{"list id 2", "list -id 1"}},
+			{nil, 3, "partial", []string{"list id 2", "list -id 1"}},
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -970,7 +979,7 @@ func TestPaperlessSweepOfOnePagePastAFailingOriginalIsNoWork(t *testing.T) {
 	start := Cursor{Page: 1, PaperlessSweepFirst: true, PaperlessFailed: []int64{2}, PaperlessSource: testPaperlessInstance(t, cfg)}
 	keys, cursor, err := inventory.pollFailing(t, t.Context(), cfg, start, map[string]bool{"1": true, "3": true})
 	want := start
-	want.PaperlessSweepFirst = false
+	want.PaperlessSweepFirst, want.PaperlessFailing = false, paperlessReportSweeps
 	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) || !slices.Equal(inventory.seen(), []string{"list id 1", "download 2", "list -id 1"}) {
 		t.Fatalf("past a failing original: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
@@ -1037,7 +1046,7 @@ func TestPaperlessPollThatFailsAsAWholeHandsOnTheTurn(t *testing.T) {
 			}
 			want := start
 			want.PaperlessSweepFirst = !test.sweepFirst
-			want.PaperlessFailed, want.PaperlessSource = []int64{failing}, testPaperlessInstance(t, cfg)
+			want.PaperlessFailed, want.PaperlessFailing, want.PaperlessSource = []int64{failing}, paperlessReportSweeps, testPaperlessInstance(t, cfg)
 			if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) || !slices.Equal(inventory.seen(), test.first) {
 				t.Fatalf("poll 1: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 			}
@@ -1353,7 +1362,7 @@ func TestPaperlessReturnsAFailureThatUsedUpItsTime(t *testing.T) {
 	clock = inventory.timed(t, 40*time.Second, slow)
 	start := Cursor{Page: 1}
 	keys, cursor, err = inventory.pollFailing(t, clock, cfg, start, map[string]bool{"1": true})
-	want := Cursor{Page: 1, PaperlessSweepFirst: true, PaperlessFailed: []int64{2}, PaperlessSource: testPaperlessInstance(t, cfg)}
+	want := Cursor{Page: 1, PaperlessSweepFirst: true, PaperlessFailed: []int64{2}, PaperlessFailing: paperlessReportSweeps, PaperlessSource: testPaperlessInstance(t, cfg)}
 	if err == nil || isPartial(err) || len(keys) != 0 || !reflect.DeepEqual(cursor, want) {
 		t.Fatalf("without work: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
@@ -1872,6 +1881,70 @@ func TestPaperlessKeepsReportingADocumentWithoutARevisionAcrossTheSweep(t *testi
 	}
 }
 
+// A poll reported an original that keeps failing only when it asked for it
+// again, so with the original on the first of two sweep pages the source
+// showed input_failed on the poll that read that page and ready on the next,
+// and each return to input_failed notified the approving admin anew (PR #51,
+// found while fixing CodeRabbit review round 13). The report now holds from
+// page to page while the cursor remembers the original, until a sweep has
+// ended without a failed download: it ends once the original comes, or after
+// the sweep's end once Paperless no longer lists it.
+func TestPaperlessKeepsReportingAnOriginalThatKeepsFailingAcrossTheSweep(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"the original comes", "the document is untagged"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+			inventory.setFailing("download 1", true)
+			imported := map[string]bool{}
+			for id := 2; id <= 12; id++ {
+				imported[strconv.Itoa(id)] = true
+			}
+			cursor := Cursor{Page: 1}
+			for poll, want := range []struct {
+				page    int
+				outcome string
+			}{
+				{1, "whole"},   // the failed original holds page 1
+				{2, "partial"}, // asked for again and failed: page 1 is done
+				{1, "partial"}, // page 2 ends the sweep, the original is reported
+				{2, "partial"},
+				{1, "partial"},
+			} {
+				var err error
+				_, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+				outcome := "ok"
+				switch {
+				case isPartial(err):
+					outcome = "partial"
+				case err != nil:
+					outcome = "whole"
+				}
+				if outcome != want.outcome || cursor.Page != want.page {
+					t.Fatalf("poll %d: cursor=%+v err=%v, want page %d and outcome %s", poll+1, cursor, err, want.page, want.outcome)
+				}
+			}
+			if end == "the original comes" {
+				inventory.setFailing("download 1", false)
+				keys, next, err := inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+				if err != nil || !slices.Equal(keys, []string{"1"}) || next.Page != 2 || len(next.PaperlessFailed) != 0 {
+					t.Fatalf("after the original came: keys=%q cursor=%+v err=%v", keys, next, err)
+				}
+				return
+			}
+			inventory.remove(1)
+			_, cursor, err := inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+			if !isPartial(err) || !errors.Is(err, errPaperlessStillFailing) || cursor.Page != 2 {
+				t.Fatalf("in the sweep after the document was untagged: cursor=%+v err=%v", cursor, err)
+			}
+			_, cursor, err = inventory.pollFailing(t, t.Context(), cfg, cursor, imported)
+			if err != nil || cursor.Page != 1 || cursor.PaperlessFailing != 0 {
+				t.Fatalf("after the sweep without the document ended: cursor=%+v err=%v", cursor, err)
+			}
+		})
+	}
+}
+
 // What a poll listed without a revision counts also when the poll fails as a
 // whole, which ends no sweep, and when the worker takes back a sweep's move
 // into the next sweep, the sweep it ended has not ended.
@@ -1888,7 +1961,7 @@ func TestPaperlessUnrevisedCountFollowsTheSweep(t *testing.T) {
 	inventory.setUnrevised(12, true)
 	inventory.setFailing("list id 2", true)
 	_, cursor, err := inventory.pollFailing(t, t.Context(), cfg, Cursor{Page: 2}, imported)
-	if err == nil || isPartial(err) || cursor.Page != 2 || cursor.PaperlessUnrevised != paperlessUnrevisedSweeps {
+	if err == nil || isPartial(err) || cursor.Page != 2 || cursor.PaperlessUnrevised != paperlessReportSweeps {
 		t.Fatalf("failed poll: cursor=%+v err=%v", cursor, err)
 	}
 	// The next poll ends the sweep on page 2 and counts one end off.
@@ -1901,7 +1974,7 @@ func TestPaperlessUnrevisedCountFollowsTheSweep(t *testing.T) {
 	// The worker could not store an original of page 2: the sweep stays on
 	// the page, and its end is taken back with it.
 	cursor.RetryPaperless("11/" + instance + inventory.revision(11))
-	if cursor.Page != 2 || cursor.PaperlessUnrevised != paperlessUnrevisedSweeps {
+	if cursor.Page != 2 || cursor.PaperlessUnrevised != paperlessReportSweeps {
 		t.Fatalf("after the move was taken back: cursor=%+v", cursor)
 	}
 }
@@ -1936,7 +2009,7 @@ func TestPaperlessInstanceNormalizesTheAddress(t *testing.T) {
 func TestPaperlessCursorFitsItsColumn(t *testing.T) {
 	t.Parallel()
 	instance := paperlessInstance(&url.URL{Scheme: "https", Host: "paperless.example"})
-	cursor := Cursor{Page: 10000, PaperlessSource: instance, PaperlessSweepFirst: true, PaperlessUnrevised: paperlessUnrevisedSweeps}
+	cursor := Cursor{Page: 10000, PaperlessSource: instance, PaperlessSweepFirst: true, PaperlessUnrevised: paperlessReportSweeps, PaperlessFailing: paperlessReportSweeps}
 	for i := range paperlessMemory + 5 {
 		key := strconv.FormatInt(math.MaxInt64-int64(i), 10) + "/" + instance
 		cursor.RejectPaperless(key)

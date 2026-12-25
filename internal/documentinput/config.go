@@ -127,6 +127,14 @@ type Cursor struct {
 	// after it, until a sweep has ended without listing one, and the source
 	// does not pass through ready in between.
 	PaperlessUnrevised int `json:"paperless_unrevised,omitempty"`
+	// PaperlessFailing counts the ends of sweeps until which each Paperless
+	// poll reports an original whose download failed and that has not come
+	// since (errPaperlessStillFailing), as PaperlessUnrevised does for a
+	// document without a revision: a poll in which such a download fails, or
+	// whose limits keep it from asking again for one, sets it to 2, and each
+	// end of a sweep takes 1 off. Polls report it only while PaperlessFailed
+	// remembers such an original.
+	PaperlessFailing int `json:"paperless_failing,omitempty"`
 	// sweepHold is what the poll that returned the cursor replaced when it
 	// moved the Paperless sweep past its page, so that RetryPaperless can
 	// take the move back. It is not stored with the cursor.
