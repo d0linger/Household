@@ -71,14 +71,20 @@ func TestLoad(t *testing.T) {
 	if _, err = Load(secret); err == nil {
 		t.Fatal("SMTP without recipients was accepted")
 	}
+	// Otherwise valid settings, so only the unreadable secret can fail Load.
+	t.Setenv("HOUSEHOLD_ALERT_SMTP_TO", "me@example.org")
+	if _, err = Load(secret); err != nil {
+		t.Fatalf("valid settings refused: %v", err)
+	}
+	errUnreadable := errors.New("unreadable secret file")
 	failing := func(name string) (string, error) {
 		if name == "HOUSEHOLD_ALERT_WEBHOOK_URL" {
-			return "", errors.New("unreadable secret file")
+			return "", errUnreadable
 		}
-		return "", nil
+		return secret(name)
 	}
-	if _, err = Load(failing); err == nil {
-		t.Fatal("an unreadable secret was ignored")
+	if _, err = Load(failing); !errors.Is(err, errUnreadable) {
+		t.Fatalf("an unreadable secret was not reported: %v", err)
 	}
 }
 
