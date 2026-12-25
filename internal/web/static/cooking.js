@@ -4,7 +4,8 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
 (function(){
   // A stored portion count such as "4.000000" reads "4 Portionen"; exactly one portion is singular.
   // A stored step timer in seconds reads as "35 Minuten" or "1 Minute 30 Sekunden"; raw seconds remain the fallback.
-  const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds));}catch{return String(seconds)+_householdText_cooking_js(" Sekunden");}};
+  // It labels the step timer button, which starts exactly this duration, so every unit is named ("1 Stunde 30 Minuten 30 Sekunden").
+  const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds),{exact:true});}catch{return String(seconds)+_householdText_cooking_js(" Sekunden");}};
   // A civil date such as "2026-12-24" reads "24.12.2026" or "24 Dec 2026".
   const civilDay=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))&&globalThis.HouseholdI18n?HouseholdI18n.date(value+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value??'');
   function portions(value){const raw=String(value??''),shown=globalThis.HouseholdI18n?.quantity(raw)??raw;return shown+(/^1(?:\.0+)?$/.test(raw)?_householdText_cooking_js(" Portion"):_householdText_cooking_js(" Portionen"));}

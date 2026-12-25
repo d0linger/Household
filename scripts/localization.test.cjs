@@ -247,3 +247,34 @@ test('recipe sources, summaries and reading views show stored amounts and servin
    versionSummary:['1 serving · Klassiker','Teig · 2.5 · pieces · Eier','g · Salz'],readingServings:['1 Serving','4.5 Servings'],readingIngredients:['2.5 pieces Eier · Teig','g Salz']},
  });
 });
+test('exact durations name every unit, so meters readouts and the step timer button hide no remainder',()=>{
+ for(const [lang,expected] of [['de-AT',['2 Tage 59 Minuten 59 Sekunden','30 Tage 59 Minuten','1 Tag 1 Stunde 1 Minute 1 Sekunde','0 Sekunden']],['en-GB',['2 days 59 minutes 59 seconds','30 days 59 minutes','1 day 1 hour 1 minute 1 second','0 seconds']]]){
+  const i18n=runtime(lang).HouseholdI18n;
+  assert.deepEqual([176399,2595540,90061,0].map(value=>i18n.duration(value,{exact:true})),expected);
+  assert.equal(i18n.duration(176399),lang==='de-AT'?'2 Tage':'2 days','Without the exact option the two largest units remain');
+ }
+ const meters=fs.readFileSync(path.join(root,'internal/web/static/meters-finance.js'),'utf8').split('\n');
+ const from=meters.findIndex(text=>text.trimStart().startsWith('function coverage(data)')),to=meters.findIndex((text,index)=>index>from&&text.trim()==='}');
+ assert.ok(from>0&&to>from,'meters-finance.js renders its period snapshot');
+ for(const lang of ['de-AT','en-GB']){
+  const de=lang==='de-AT',context=runtime(lang),t=context.HouseholdI18n.t;
+  const node=(tag,text)=>({tag,text,children:[],append(...nodes){this.children.push(...nodes);}}),content=node('main');
+  Object.assign(context,{node,content,M:{facts:pairs=>({facts:pairs}),date:value=>'<'+value+'>',decimal:String,money:value=>'<'+value+'>'}});
+  vm.runInContext([meters.find(text=>text.startsWith('const _householdText_')),meters.find(text=>text.trimStart().startsWith('const duration=seconds=>')),...meters.slice(from,to+1),'this.snapshot=snapshot;'].join('\n'),context);
+  context.snapshot('Abrechnung',{from:'2026-12-01',through:'2027-01-01',period_seconds:2678400,coverage_seconds:2678399,estimated_seconds:176399,total_quantity:'10',unit_code:'kWh',daily_average:null,cost_complete:false,known_cost_minor:'100',payments_minor:'0',missing_tariff_seconds:2595540,missing_quantity_seconds:61,anomalies:[]});
+  const box=content.children[0],facts=new Map(box.children.find(child=>child.facts).facts);
+  assert.deepEqual([t('Zeitraum'),t('Abgedeckter Zeitraum'),t('Davon geschätzt oder verteilt')].map(label=>facts.get(label)),de
+   ?['<2026-12-01> bis <2027-01-01> · Ende ausschließlich · 31 Tage','99,9% · 30 Tage 23 Stunden 59 Minuten 59 Sekunden','2 Tage 59 Minuten 59 Sekunden']
+   :['<2026-12-01>'+t(' bis ')+'<2027-01-01>'+t(' · Ende ausschließlich')+' · 31 days','99.9% · 30 days 23 hours 59 minutes 59 seconds','2 days 59 minutes 59 seconds']);
+  assert.deepEqual(box.children.filter(child=>child.tag==='p').map(child=>child.text),[
+   t('Für %s fehlt ein gültiger Tarif. Diese Zeit wird nicht als kostenlos gerechnet.',de?'30 Tage 59 Minuten':'30 days 59 minutes'),
+   t('Für %s ist keine ausreichende Verbrauchsabdeckung vorhanden.',de?'1 Minute 1 Sekunde':'1 minute 1 second')]);
+ }
+ // The step timer button starts exactly the stored duration, so its label names every unit too.
+ const cooking=fs.readFileSync(path.join(root,'internal/web/static/cooking.js'),'utf8').split('\n');
+ for(const [lang,shown] of [['de-AT','1 Stunde 30 Minuten 30 Sekunden'],['en-GB','1 hour 30 minutes 30 seconds']]){
+  const context=runtime(lang);vm.runInContext([cooking.find(text=>text.startsWith('const _householdText_')),cooking.find(text=>text.trimStart().startsWith('const timerText=')),'this.timerText=timerText;'].join('\n'),context);
+  assert.equal(context.timerText(5430),shown);
+ }
+ assert.match(cooking.join('\n'),/\$\('#cooking-step-timer'\)\.textContent=[^;]*_householdText_cooking_js\("Schritttimer starten · "\)\+timerText\(step\.timer_seconds\|\|0\);/,'The step timer button names its duration through timerText');
+});
