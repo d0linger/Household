@@ -407,3 +407,149 @@ func TestRecipeImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 		}
 	})
 }
+
+// headerTokenForm returns a multipart request to path as the session of f,
+// with fields in the body and its CSRF token in a header.
+func headerTokenForm(t *testing.T, f *integrationFixture, path string, fields [][2]string, wrap func(io.Reader) io.Reader) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for _, field := range fields {
+		if err := form.WriteField(field[0], field[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodPost, path, wrap(&body))
+	request.Host = server.Host
+	request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: f.token})
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("X-CSRF-Token", f.app.Auth.CSRF(f.token, "session"))
+	return request
+}
+
+// A handler parses a multipart body whose token came in a header on its first
+// form access, and require left such a body to it under no slot: header-token
+// multipart requests to any form handler, such as the module switch, held any
+// number of parsed bodies at once (PR #51, found while fixing CodeRabbit review
+// round 9). require now holds a form slot for such a body until the handler
+// returns, unless the handler takes a parse slot of its own after its write
+// check: the uploads and the recipe import, which must not wait for form slots.
+func TestHeaderTokenFormsParseUnderFormSlots(t *testing.T) {
+	f := newIntegrationFixture(t)
+	held := 0
+	defer func() {
+		for ; held > 0; held-- {
+			<-formParses
+		}
+	}()
+	for ; held < cap(formParses); held++ {
+		formParses <- struct{}{}
+	}
+
+	t.Run("uploads and the recipe import take no form slot", func(t *testing.T) {
+		record := value.UUID()
+		for _, path := range []string{
+			"/api/v1/m/shopping/lists/" + record + "/attachments",
+			"/api/v1/documents/" + record + "/original",
+			"/api/v1/meters/readings/" + record + "/photo",
+			"/api/v1/recipe-imports/previews",
+		} {
+			request := headerTokenForm(t, f, path, [][2]string{{"generation", "1"}}, func(body io.Reader) io.Reader { return body })
+			response := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				f.server.Config.Handler.ServeHTTP(response, request)
+			}()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				<-formParses
+				held--
+				<-done
+				t.Fatal("the request waited for a form slot:", path)
+			}
+			if len(formParses) != held {
+				t.Fatalf("%s: %d form slots taken, want %d", path, len(formParses), held)
+			}
+		}
+	})
+
+	t.Run("a header-token form elsewhere waits for a form slot", func(t *testing.T) {
+		read := make(chan struct{})
+		request := headerTokenForm(t, f, "/settings/modules/slot-check", [][2]string{{"version", "0"}, {"enabled", "true"}}, func(body io.Reader) io.Reader {
+			return &firstRead{Reader: body, read: read}
+		})
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.server.Config.Handler.ServeHTTP(response, request)
+		}()
+		select {
+		case <-read:
+			<-done
+			t.Fatal("the form read its body before a form slot was free")
+		case <-done:
+			t.Fatal("the form did not wait for a form slot:", response.Code, response.Body.String())
+		case <-time.After(time.Second):
+		}
+		<-formParses
+		held--
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the form did not finish after a form slot freed")
+		}
+		select {
+		case <-read:
+		default:
+			t.Fatal("the module switch answered without reading its form:", response.Code, response.Body.String())
+		}
+		if len(formParses) != held {
+			t.Fatalf("the form kept its slot: %d form slots taken, want %d", len(formParses), held)
+		}
+	})
+}
+
+// The language switch also serves visitors without a session, before any CSRF
+// check, and its first form access parsed a multipart body under no slot (PR
+// #51, found while fixing CodeRabbit review round 9). It now parses only the
+// URL-encoded form its page sends and leaves a multipart body unread.
+func TestLanguageSwitchLeavesMultipartBodiesUnread(t *testing.T) {
+	f := newIntegrationFixture(t)
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("locale", "en"); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server, err := url.Parse(f.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan struct{})
+	request := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/language", &firstRead{Reader: &body, read: read})
+	request.Host = server.Host
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	response := httptest.NewRecorder()
+	f.server.Config.Handler.ServeHTTP(response, request)
+	select {
+	case <-read:
+		t.Fatal("the language switch read a multipart body:", response.Code, response.Body.String())
+	default:
+	}
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatal("multipart language switch:", response.Code, response.Body.String())
+	}
+}

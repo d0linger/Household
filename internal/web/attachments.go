@@ -76,12 +76,16 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 // A parsed multipart body stays in memory, up to the 12 MiB request limit, or
 // in temporary files until its handler returns, so bodies are parsed under
 // slots. require parses a native form, whose CSRF token is inside the body,
-// under one of formParses before it knows whether the user may write. The
-// CSV import serves only members who may write: require refuses the import of
-// any other member unread and reads every other import body, whether its
-// token comes inside it or in a header, under one of importParses, so neither
-// stalled forms elsewhere nor the imports of readers hold the capacity of CSV
-// previews. An upload handler takes one of uploadParses only after its write
+// under one of formParses before it knows whether the user may write. A
+// handler parses a multipart body whose token came in a header on its first
+// form access, so require holds one of formParses for such a body until the
+// handler returns, unless the handler takes a parse slot of its own after its
+// write check (ownParseSlot). The CSV import serves only members who may
+// write: require refuses the import of any other member unread and reads every
+// other import body, whether its token comes inside it or in a header, under
+// one of importParses, so neither stalled forms elsewhere nor the imports of
+// readers hold the capacity of CSV previews. An upload handler takes one of
+// uploadParses only after its write
 // check, also for a native form, so form traffic of users who cannot upload
 // never holds the capacity of authorized uploads. The recipe import page sends
 // its token in a header, so the recipe import handler parses such a body
@@ -126,6 +130,21 @@ const csvImportPattern = "POST /api/v1/m/{module}/{entity}/import"
 // write can use.
 func csvImport(r *http.Request) bool {
 	return r.Pattern == csvImportPattern
+}
+
+// ownParseSlot reports whether the handler of r parses a multipart body whose
+// token came in a header under a parse slot of its own, taken after its write
+// check: the uploads and the recipe import. The archive upload streams its
+// body and never parses it as a form.
+func ownParseSlot(r *http.Request) bool {
+	switch r.Pattern {
+	case "POST /api/v1/m/{module}/{entity}/{id}/attachments",
+		"POST /api/v1/documents/{id}/original",
+		"POST /api/v1/meters/readings/{id}/photo",
+		"POST /api/v1/recipe-imports/previews":
+		return true
+	}
+	return archiveUpload(r)
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {

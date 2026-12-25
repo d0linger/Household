@@ -793,6 +793,16 @@ func (s *Server) require(next http.HandlerFunc) http.Handler {
 				s.fail(w, r, store.ErrForbidden)
 				return
 			}
+			// The handler parses a multipart body whose token came in a
+			// header on its first form access, so the body waits for a form
+			// slot here, unless its handler takes a parse slot of its own
+			// after its write check.
+			if slot == nil && r.MultipartForm == nil && multipartForm(r) && !ownParseSlot(r) {
+				if !waitParseSlot(r.Context(), formParses) {
+					return
+				}
+				slot = formParses
+			}
 		}
 		next(w, r)
 	})
