@@ -461,3 +461,26 @@ test('After the user’s own review save without a reload, kept drafts treat the
  assert.equal(ui.field('title').value,'Stromrechnung document-a','The saved title is no unsaved edit, so the newer stored title is shown');
  assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
 });
+test('After the user’s own review save after a type change, the earlier type’s fields no longer count as edits',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');ui.type('source','Kaufbeleg');ui.check('confirmed');
+ ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');ui.type('serial_number','SN-7');
+ await ui.click('Prüfung speichern');assert.equal(server.docs.get('document-a').document_type,'warranty');
+ // Member B then sets the type back to invoice with a new total.
+ Object.assign(server.docs.get('document-a'),{version:7,document_type:'invoice',fields:{total_minor:4999,currency:'EUR'}});
+ await ui.click('Frist speichern');assert.equal(ui.error,'Dokument wurde inzwischen geändert.');
+ await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.deepEqual([ui.field('document_type').value,ui.field('total_minor').value],['invoice','4999']);
+ assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
+});
+test('After the user’s own review save after a type change, a value of the earlier type never returns unnamed',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');ui.type('source','Kaufbeleg');ui.check('confirmed');
+ ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');ui.type('serial_number','SN-7');
+ await ui.click('Prüfung speichern');
+ // Member B sets the type back to invoice without a total.
+ Object.assign(server.docs.get('document-a'),{version:7,document_type:'invoice',fields:{currency:'EUR'}});
+ await ui.click('Frist speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.deepEqual([ui.field('document_type').value,ui.field('total_minor').value],['invoice',''],'The total that the own save dropped stays dropped');
+ assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
+});
