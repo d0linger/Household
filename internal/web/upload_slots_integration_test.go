@@ -4,15 +4,19 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"household/internal/audit"
 	"household/internal/store"
 	"household/internal/value"
 )
@@ -551,5 +555,115 @@ func TestLanguageSwitchLeavesMultipartBodiesUnread(t *testing.T) {
 	}
 	if response.Code != http.StatusUnprocessableEntity {
 		t.Fatal("multipart language switch:", response.Code, response.Body.String())
+	}
+}
+
+// An upload freed its upload slot when it returned, and require removed the
+// temporary files of its body only afterwards, so the next upload could start
+// its parse while the files of the previous body were still there (PR #51,
+// CodeRabbit review round 10). The upload now removes them itself before it
+// frees its slot. A body that require parses keeps at most 2 MiB in memory,
+// so a larger native upload has temporary files. The test parses one that
+// way and calls the handler without require, which would remove them only
+// after the slot is free; the next upload waits for that slot and counts the
+// files when it gets it.
+func TestUploadRemovesItsTemporaryFilesBeforeItsSlotIsFree(t *testing.T) {
+	temp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
+	spilled := func() (int, error) {
+		entries, err := os.ReadDir(temp)
+		if err != nil {
+			return 0, err
+		}
+		count := 0
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "multipart-") {
+				count++
+			}
+		}
+		return count, nil
+	}
+	f := newIntegrationFixture(t)
+	generation := enableDocumentsForUpload(t, f)
+	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Slot cleanup upload"})
+	id := store.String(document["id"])
+	original := append([]byte("%PDF-1.4\n"), bytes.Repeat([]byte("0"), 3<<20)...)
+	request := nativeUpload(t, f, generation, id, "spilled.pdf", original, func(body io.Reader) io.Reader { return body })
+	if err := request.ParseMultipartForm(2 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := spilled(); err != nil || count == 0 {
+		t.Fatalf("the parsed upload left no temporary file to remove: %d files, %v", count, err)
+	}
+	requestID := value.UUID()
+	ctx := context.WithValue(request.Context(), identityKey, f.identity)
+	ctx = audit.WithActor(ctx, f.identity.UserID, f.identity.HouseholdID)
+	ctx = context.WithValue(ctx, traceKey, requestID)
+	ctx = audit.WithRequest(ctx, requestID)
+	request = request.WithContext(ctx)
+	request.SetPathValue("id", id)
+	// The test holds every upload slot but the one the upload takes, and
+	// every image slot, so the upload stops with its upload slot taken. It
+	// frees what it holds also when it fails.
+	heldUploads, heldImages := 0, 0
+	defer func() {
+		for ; heldImages > 0; heldImages-- {
+			<-f.app.imageSlots
+		}
+		for ; heldUploads > 0; heldUploads-- {
+			<-uploadParses
+		}
+	}()
+	for ; heldUploads < cap(uploadParses)-1; heldUploads++ {
+		uploadParses <- struct{}{}
+	}
+	for ; heldImages < cap(f.app.imageSlots); heldImages++ {
+		f.app.imageSlots <- struct{}{}
+	}
+	response := httptest.NewRecorder()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		f.app.documentUpload(response, request)
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for len(uploadParses) < cap(uploadParses) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload took no upload slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The next upload gets a slot only when the upload frees its own.
+	counted := make(chan int, 1)
+	go func() {
+		uploadParses <- struct{}{}
+		count, err := spilled()
+		<-uploadParses
+		if err != nil {
+			count = -1
+		}
+		counted <- count
+	}()
+	for ; heldImages > 0; heldImages-- {
+		<-f.app.imageSlots
+	}
+	var left int
+	select {
+	case left = <-counted:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the upload did not free its upload slot")
+	}
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the upload did not return")
+	}
+	if response.Code != http.StatusCreated {
+		t.Fatal("upload:", response.Code, response.Body.String())
+	}
+	if left != 0 {
+		t.Fatalf("the next upload got the slot with %d temporary files of the previous body left", left)
 	}
 }

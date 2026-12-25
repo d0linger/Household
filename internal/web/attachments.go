@@ -166,11 +166,18 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	// The first form access parses the whole body, unless require already
 	// parsed a native form under a form slot. Either way the authorized upload
-	// holds an upload slot of its own until it returns.
+	// holds an upload slot of its own until it returns, and the slot is free
+	// again only after the body's temporary files are removed; this deferred
+	// call runs after the uploaded file is closed.
 	if !waitParseSlot(r.Context(), uploadParses) {
 		return
 	}
-	defer func() { <-uploadParses }()
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		<-uploadParses
+	}()
 	generation, _ := strconv.ParseInt(r.FormValue("generation"), 10, 64)
 	energyPhoto := r.Pattern == "POST /api/v1/meters/readings/{id}/photo"
 	var photoRevision int64
