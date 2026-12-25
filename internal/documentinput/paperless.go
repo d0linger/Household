@@ -446,7 +446,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	// for a list as slow as the slowest of this poll and a download after it,
 	// the second pass does not list: it could download nothing, and the time
 	// goes to the first pass instead. It goes first in the next poll.
-	if err == nil && !(cut && late(slowest+paperlessRequestReserve)) {
+	if err == nil && (!cut || !late(slowest+paperlessRequestReserve)) {
 		_, err = second(paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
 	}
 	// When its share or its time cut the first pass short, it also gets what
