@@ -874,6 +874,41 @@ async function checkShoppingDoubleTap(page) {
   must(writes[fixture.items[butter]].join() === 'true,true' && await check(butter).getAttribute('aria-pressed') === 'true', 'A second tap on "Rückgängig" right after a confirmed retry sends nothing: ' + writes[fixture.items[butter]].join());
 }
 
+// Review of 12954f4, finding 7: a list load that drops an unresolved write repaints its row even when the list
+// itself did not change, so no stale "Nicht bestätigt" row with "Erneut senden" remains.
+async function checkShoppingStaleRow(page) {
+  const suffix = Date.now().toString(36), eggs = 'Eier ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Ungeklärt ' + suffix, [{name: eggs}]);
+  const {check, row, pressed, open} = shoppingPage(page, fixture);
+  await open();
+  // The check reaches the server and is saved; the browser's request then fails without an answer.
+  let release, saved;
+  const held = new Promise(resolve => { release = resolve; }), onServer = new Promise(resolve => { saved = resolve; });
+  const lost = async route => { await route.fetch(); saved(); await held; await route.abort('failed').catch(() => {}); };
+  const url = '**/api/v1/m/shopping/items/' + fixture.items[eggs] + '/actions/check';
+  const reloaded = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items');
+  await page.route(url, lost);
+  await check(eggs).click();
+  await onServer;
+  // A reload that lands while the write is in flight already shows the saved check.
+  let landed = reloaded();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await landed;
+  await pressed(eggs, 'true');
+  release();
+  const retry = page.locator('[data-shopping-retry="' + fixture.items[eggs] + '"]');
+  await retry.waitFor();
+  must((await row(eggs).innerText()).includes('Nicht bestätigt. Vielleicht schon gespeichert.'), 'The request without an answer leaves the row unconfirmed');
+  await page.unroute(url, lost);
+  landed = reloaded();
+  await page.evaluate(() => dispatchEvent(new Event('online')));
+  await (await landed).finished();
+  const repainted = await page.waitForFunction(id => !document.querySelector('[data-shopping-retry="' + id + '"]'), fixture.items[eggs], {timeout: 5000}).then(() => true, () => false);
+  must(repainted && !(await row(eggs).innerText()).includes('Nicht bestätigt') && await check(eggs).getAttribute('aria-pressed') === 'true', 'A reload that settles the write repaints its row without "Erneut senden"');
+  must((await page.locator('#shopping-message').textContent()).trim() === 'Artikel erledigt.', 'The status no longer calls the settled check unconfirmed');
+  await axe(page, 'shopping row settled by a reload, desktop de');
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -883,6 +918,7 @@ const sections = {
   'shopping-export': checkShoppingExport,
   'shopping-timeout': checkShoppingTimeout,
   'shopping-double-tap': checkShoppingDoubleTap,
+  'shopping-stale-row': checkShoppingStaleRow,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
   'chores-series': checkChoresSeries,

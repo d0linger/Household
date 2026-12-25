@@ -188,12 +188,17 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(result.generation!==generation)throw new Error(_householdText_shopping_js("Der Modulstand hat sich geändert. Seite neu öffnen."));
       if(current!==revision)return;
       page=result;records=result.records;nextCursor=result.next_cursor;
-      // An unresolved write whose intended state is now current (newer version) needs no resend.
-      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked)writes.delete(id);}
+      // An unresolved write whose intended state is now current (newer version) needs no resend. Its row is repainted
+      // even when the list itself is unchanged, and a status still calling it unconfirmed is replaced by the outcome.
+      const dropped=[];
+      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);}}
       // Cursor signatures contain an expiry; compare business data only.
       const stable=JSON.stringify([records,result.total,result.completed,result.list,result.context]);
       if(stable!==previousSignature){previousSignature=stable;render();if(quiet&&!settle)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
+      else if(dropped.length)render();
       else {more.hidden=!nextCursor;previous.hidden=!history.length;}
+      const stale=dropped.find(write=>message.textContent===write.name+': '+globalThis.HouseholdPending?.label(write.state));
+      if(stale)announce(stale.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
       if(!quiet)announce(_householdText_shopping_js("Liste ist aktuell."));
       delay=15000;
     }catch(error){if(error.name!=='AbortError'){announce(error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten."));delay=Math.min(delay*2,120000);}}
