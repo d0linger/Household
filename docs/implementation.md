@@ -2681,7 +2681,7 @@ Documents workspace:
   - A rule apply raises the selected versions of the documents it changed.
 
   On the previous code the three new tests failed: nothing asked before clearing the selection or replacing the editor, and no notice said that the view was not reloaded. A probe of the reported sequences on the previous script found three defects. It stored the rule "Versicherung" twice. After a rule apply, the next preview sent version 3 and was refused with "Dokument wurde inzwischen geändert.". After "Auswahl leeren", the rows stayed ticked and the batch form stayed open.
-- [x] A deadline, scan or metadata draft kept through the discard question kept the old document version, so saving it was refused with 409. The workspace now adopts the version from each saved command's answer. A saved deadline form closes and a processed scan form resets. The notification editor saves on the document version. When processing raised the version meanwhile, the conflict panel offers to keep the drafts on the version it shows. On the previous code the three new tests failed. A repeated scan request was refused with "Dokument wurde inzwischen geändert." instead of "Reihenfolge zuerst prüfen.". The keep button was missing, and the notification save was refused with 409. A probe of the reported trigger on the previous script sent a deadline with version 5 while the server had version 6, and no deadline was stored.
+- [x] A deadline, scan or metadata draft kept through the discard question kept the old document version, so saving it was refused with 409. The workspace now adopts the version from each saved command's answer. A saved deadline form closes and a processed scan form resets. The notification editor saves on the document version. When processing raised the version meanwhile, the conflict panel offers to keep the drafts. Keeping them now rebases the review form on the stored state; see the follow-up review below. On the previous code the three new tests failed. A repeated scan request was refused with "Dokument wurde inzwischen geändert." instead of "Reihenfolge zuerst prüfen.". The keep button was missing, and the notification save was refused with 409. A probe of the reported trigger on the previous script sent a deadline with version 5 while the server had version 6, and no deadline was stored.
 
 Shopping:
 
@@ -2730,7 +2730,7 @@ Validation on this branch:
   - The shopping checkout (38 checks), cooking (150) and meters workspace (122) checks passed with no errors and no external requests.
   - The recipe workspace check expected the raw "125.000001" in the history preview, which finding 6 now shows as "125,000001" on this German page. b940552 updates that expectation, and the check then passed 109 checks on a fresh fixture.
 - [ ] The complete documents workspace browser check did not pass here. It stopped at "Actual local PDF processing failed", because this machine has no `pdfinfo` and the local extract job failed. A scratch copy of the check passed 123 checks, including the deadline, download, batch, rule, link and duplicate flows. That copy skips only the two PDF preview assertions and searches by title instead of the extracted text.
-- [ ] Not run here: the documents notifications, documents navigation and warm-midnight browser checks. They need the owned notification fixture, which is bound to localhost:8101 and to a fixture container checked with `docker inspect`. The browser workflow runs the documents notifications check on every pull request; no workflow runs the other two.
+- The documents notifications, documents navigation and warm-midnight browser checks were run afterwards against the owned fixture. The results are in the follow-up review below.
 
 Recorded and not changed here:
 - The documents `get()` helper still turns an unreadable 2xx answer into `{error}`.
@@ -2738,3 +2738,28 @@ Recorded and not changed here:
 - Edits typed after an uncertain attempt are replaced by the follow-up of the confirmed original command.
 - `cooking-stock.js` shows actual servings raw ("1.000000 tatsächliche Portionen"), and its browser check pins that text.
 - The step timer labels in the recipe views keep the two-unit duration form.
+
+Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b and 859b014):
+
+- [x] Keeping drafts after a conflict could silently overwrite another member's newer values. The keep button adopted the shown version for the whole page. The review form still held the values it was built from, and its save sends the whole metadata, so a kept title edit sent the old document type, total and review state back over another member's newer ones. Every command on the shown state also passed the exact lock again, so "Als aktuelle Version festlegen" could replace a newer current file version.
+  - Keeping now rebases the review form on the stored state. Every control that still shows the value it was built from takes the stored value, type fields included, and the user's edits stay. The announcement names each edit that replaces a value changed in the meantime, and each edited field that the stored document type does not offer.
+  - Only the drafts save on the kept version: the review form, the deadline and notification editors and the scan form. Commands on the shown state keep its version, so the exact lock refuses them until the current state is loaded.
+  - Deadline edits still carry their exact `deadline_version`, and notifications their deadline and settings versions. New deadlines, links, tasks and scans only insert, and archive sends the direction its button names.
+  - The harness's fake save now replaces type, review state and fields, as `documentSave` does. On 577ca89 the four new tests failed; the save after keep carried type "other", no review and no total.
+- [x] A real-browser probe of the keep path found that the rebase compared each control's value with the raw record. A browser shows some stored values normalised: a textarea reports CRLF as LF and a text input drops line breaks. The store keeps notes, issuer, category and field texts verbatim, so a value stored by another client made an untouched control count as an edit. On 589daec the probe replaced another member's newer notes, issuer and reference with the untouched old values, and named each as the user's own edit. Since 8c6eb8b, values are compared as their controls show them.
+  - The harness's fake textarea and text input now normalise like a browser.
+  - The new test failed on 589daec.
+  - The same probe now keeps the other member's values.
+- [x] Running the documents notifications browser check found a regression from the first batch (ed0afe5). Since then, a definite refusal ends the pending command. As a result, "Eingaben verwerfen" in the notification editor no longer closed the refusal of its own refused save, and the check stopped after "Stale save cannot overwrite newer settings".
+  - The check passed 121 checks on dd2bd25 and on e70b3f8, and stopped at that step on ed0afe5 and on 8c6eb8b.
+  - Since 859b014 the workspace remembers the last definite refusal until the next command or reload. The discard closes only its own save's refusal.
+  - The new test failed on 8c6eb8b. A second test keeps a refused review save visible.
+- [x] Browser checks against a server built from 859b014 on localhost:8101, with isolated test PostgreSQL on 127.0.0.1:55439. A scratch preload pointed the fixture identity in `validateLocal` (container name, label and port 55434) at that database. Every other fixture guard, and the checks themselves, ran unchanged:
+  - documents notifications: 121 checks, 16 axe scans and 32 captures passed, and the runner's `validateReport` accepted the report;
+  - documents navigation: 42 checks, 2 axe scans and 2 captures passed.
+- [ ] Warm-midnight did not pass. 539 checks passed, but "Admin modules occupy the expected columns at 390" failed in German and in English, and dd2bd25 fails the same way. The assertion is stale:
+  - b981926 wrote it for a grid, and d76dfc6 then made the modules page a `display: block` list of rows.
+  - The check counts the tokens of the unresolved `grid-template-columns` string: 3 at 1440 by coincidence, 2 at 390.
+  - A scratch copy that records the layout instead found one visual column of 9 cards at both widths. It passed its 556 checks, including the 18 admin-modules checks that the failure skipped.
+- [ ] Rerun on 859b014, the complete documents workspace check again stopped at "Actual local PDF processing failed". This machine has no `pdfinfo`, `pdftoppm` or `tesseract`, and both local jobs ended as `local_processing_failed`. The scratch copy passed 123 checks again.
+- [x] `npm test`: 589, 590 and 592 tests pass after the three fixes, and `check-localization` is clear.
