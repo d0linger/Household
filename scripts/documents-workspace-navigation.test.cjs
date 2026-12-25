@@ -412,3 +412,22 @@ test('Kept drafts compare stored values as their controls show them, so an untou
  assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);
  assert.deepEqual(server.commands.at(-1).data,{title:'Stromrechnung März',issuer:'EVN',category:'',document_type:'invoice',notes:'Neu von B',reviewed:false,fields:{reference:'K-18',invoice_number:'R-1',currency:'EUR'}});
 });
+test('Discarding a notification draft whose save was refused closes that refusal with it',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ // Another member saved newer notification settings meanwhile, so the server refuses this save for good.
+ server.next.push({status:409});await ui.click('Fristhinweise speichern');
+ assert.equal(ui.error,'Synthetic refusal');
+ await ui.click('Eingaben verwerfen');
+ assert.equal(ui.error,null,'The refusal belonged to the discarded draft');
+ assert.equal(ui.buttons('Fristhinweise speichern').length,0);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,false);
+});
+test('Discarding a notification draft leaves the refusal of another command visible',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ ui.type('title','Garantie Waschmaschine');server.next.push({status:409});await ui.click('Prüfung speichern');
+ assert.equal(ui.error,'Synthetic refusal');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Eingaben verwerfen');
+ assert.equal(ui.error,'Synthetic refusal','The refused review save is not the discarded draft');
+});
