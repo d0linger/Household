@@ -107,11 +107,11 @@ type paperlessDocument struct {
 // gets what the poll has left after the second, the newest documents newest
 // first and the sweep in the order of its page, so the documents after such
 // an original still download while the poll has time left for them.
-// The poll returns its first failure, as a PartialError with the candidates
-// and cursor of the work it completed (a candidate, or a sweep page finished
-// or restarted), or else with the cursor it started from, in which a poll
-// that asked Paperless for anything has handed the turn on. A failure to look
-// up the source's imports fails the poll as a whole.
+// A failure to look up the source's imports ends the poll's requests. The
+// poll returns its first failure, as a PartialError with the candidates and
+// cursor of the work it completed (a candidate, or a sweep page finished or
+// restarted), or else with the cursor it started from, in which a poll that
+// asked Paperless for anything has handed the turn on.
 //
 // A candidate's key names the document, the instance it was read from and
 // the document's revision, "<id>/<instance digest>/<revision>": ids of
@@ -366,11 +366,11 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	if cursor.PaperlessSweepFirst {
 		first, second = sweepPass, newestPass
 	}
-	if err := first(paperlessFirstDownloads, paperlessFirstBytes, paperlessFirstReserve); err != nil {
-		return nil, kept, err
-	}
-	if err := second(paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve); err != nil {
-		return nil, kept, err
+	// A failure to look up the source's imports ends the poll's requests, but
+	// not the work the poll completed before it.
+	err = first(paperlessFirstDownloads, paperlessFirstBytes, paperlessFirstReserve)
+	if err == nil {
+		err = second(paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
 	}
 	// When its share, its time or a failed original cut the first pass short,
 	// it also gets what the poll has left after the second: a failed original
@@ -380,8 +380,7 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 	// original, so the documents after it could otherwise wait as long. The
 	// newest documents go newest first. Originals that this poll downloaded or
 	// failed to download are not asked for again before the next poll.
-	if !late(paperlessRequestReserve) {
-		var err error
+	if err == nil && !late(paperlessRequestReserve) {
 		switch {
 		case cursor.PaperlessSweepFirst && read && !pageComplete:
 			pageComplete, err = fetch(items, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
@@ -389,9 +388,9 @@ func Paperless(ctx context.Context, c Config, cursor Cursor, imported Imported) 
 			slices.Reverse(newest)
 			_, err = fetch(newest, paperlessPollDownloads, paperlessPollBytes, paperlessRequestReserve)
 		}
-		if err != nil {
-			return nil, kept, err
-		}
+	}
+	if err != nil && failure == nil {
+		failure = err
 	}
 	// The sweep moves on only after both passes: a restart would forget the
 	// passed documents, which wait for the next sweep.

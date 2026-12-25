@@ -1095,6 +1095,69 @@ func TestPaperlessMovesTheSweepOnBesideAFailure(t *testing.T) {
 	}
 }
 
+// A failure to look up the source's import receipts failed the poll as a
+// whole, also after a pass had downloaded originals or the sweep had finished
+// or restarted its page: the worker kept the cursor the poll started from, and
+// the next poll downloaded the same originals again. The poll now ends its
+// requests there and returns what it completed with the failure; without
+// completed work, it still fails as a whole.
+func TestPaperlessKeepsWhatItCompletedWhenAnImportLookupFails(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		// imported documents are 1 to imported; the lookup numbered failing
+		// fails.
+		imported, failing int
+		start             Cursor
+		keys, requests    []string
+		page              int
+		partial           bool
+	}{
+		"the sweep's, after the newest documents downloaded": {0, 2, Cursor{Page: 1},
+			[]string{"3", "4", "5", "6", "7"}, []string{"list -id 1", "download 3", "download 4", "download 5", "download 6", "download 7", "list id 1"}, 1, true},
+		"the newest documents', after the sweep finished its page": {10, 2, Cursor{Page: 1, PaperlessSweepFirst: true},
+			nil, []string{"list id 1", "list -id 1"}, 2, true},
+		"the newest documents' second, after the sweep finished its page": {5, 3, Cursor{Page: 1},
+			[]string{"6", "7", "8", "9", "10"}, []string{"list -id 1", "download 6", "download 7", "download 8", "download 9", "download 10", "list id 1"}, 2, true},
+		"the sweep's, after it started over": {0, 1, Cursor{Page: 5, PaperlessSweepFirst: true, PaperlessPassed: []int64{3}},
+			nil, []string{"list id 5", "list id 1"}, 1, true},
+		"the first, before any work": {0, 1, Cursor{Page: 2},
+			nil, []string{"list -id 1"}, 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
+			instance := testPaperlessInstance(t, cfg)
+			start := test.start
+			start.PaperlessSource = instance
+			lookups := 0
+			rows, cursor, err := Paperless(t.Context(), cfg, start, func(keys []string) (map[string]bool, error) {
+				lookups++
+				if lookups == test.failing {
+					return nil, errors.New("import receipts unavailable")
+				}
+				known := map[string]bool{}
+				for _, key := range keys {
+					id, _ := paperlessKeyID(key, instance)
+					n, _ := strconv.Atoi(id)
+					known[key] = n <= test.imported
+				}
+				return known, nil
+			})
+			keys := paperlessKeys(t, cfg, rows)
+			want := start
+			want.PaperlessSweepFirst = !start.PaperlessSweepFirst
+			switch {
+			case err == nil || isPartial(err) != test.partial || !slices.Equal(keys, test.keys) || !slices.Equal(inventory.seen(), test.requests):
+			case test.partial && (cursor.Page != test.page || cursor.PaperlessSweepFirst != want.PaperlessSweepFirst || test.page == 1 && len(cursor.PaperlessPassed) != 0):
+			case !test.partial && !reflect.DeepEqual(cursor, want):
+			default:
+				return
+			}
+			t.Fatalf("keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
+		})
+	}
+}
+
 // A listed document whose original answered 404 was rejected for good,
 // although Paperless may serve it later, for example once it has stored it.
 // It is skipped until the sweep has been through all tagged documents, then
