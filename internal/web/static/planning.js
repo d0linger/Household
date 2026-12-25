@@ -71,7 +71,7 @@ const _householdText_planning_js = (source, ...args) => { const i18n = globalThi
   const days=$('#planning-days');days.replaceChildren();
   for(const day of week.days){
    const column=element('section',null,'planning-day');column.dataset.day=day;const heading=element('h2',new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{weekday:'short',day:'2-digit',month:'2-digit',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')));column.append(heading);
-   const effort=week.effort[day];column.append(element('p',_householdText_planning_js("Vorbereitung ")+effort.prep_minutes+_householdText_planning_js(" Min. · Kochen ")+effort.cook_minutes+_householdText_planning_js(" Min.")+(effort.unknown_prep||effort.unknown_cook?_householdText_planning_js(" · Zeiten teilweise offen"):''),'fine'));
+   const effort=week.effort[day],effortParts=[];if(Number(effort.prep_minutes)>0)effortParts.push(_householdText_planning_js("Vorbereitung ")+effort.prep_minutes+_householdText_planning_js(" Min."));if(Number(effort.cook_minutes)>0)effortParts.push(_householdText_planning_js("Kochen ")+effort.cook_minutes+_householdText_planning_js(" Min."));if(effort.unknown_prep||effort.unknown_cook)effortParts.push(_householdText_planning_js("Zeiten teilweise offen"));if(effortParts.length)column.append(element('p',effortParts.join(' · '),'fine'));
    for(const[slot,label]of Object.entries(slots)){
     const section=element('section',null,'planning-slot');section.dataset.day=day;section.dataset.slot=slot;section.append(element('h3',label));
     const meals=week.meals.filter(m=>m.planned_on===day&&m.meal_slot===slot);

@@ -313,3 +313,36 @@ test('list export sits below the list and only with records (F-N25)', () => {
   assert.doesNotMatch(module, /<div class="list-toolbar">(?:(?!<\/div>).)*export\.csv/);
   assert.match(module, /<\/div>\{\{if \.Records\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
 });
+
+test('a time zone is named only when it differs from the device zone (F-N12)', () => {
+  const source = read('internal/web/static/app.js'), start = source.indexOf('window.HouseholdZone = {');
+  assert.ok(start >= 0, 'app.js defines the shared zone helper');
+  const block = source.slice(start, source.indexOf('\n};', start) + 3);
+  for (const device of ['Europe/Vienna', 'America/New_York']) {
+    const context = {window: {}, String, Intl: {DateTimeFormat: () => ({resolvedOptions: () => ({timeZone: device})})}};
+    require('node:vm').createContext(context);
+    require('node:vm').runInContext(block, context);
+    const zone = context.window.HouseholdZone, same = device === 'Europe/Vienna';
+    assert.equal(zone.note('Europe/Vienna'), same ? '' : 'Europe/Vienna');
+    assert.equal(zone.suffix('Europe/Vienna'), same ? '' : ' · Europe/Vienna');
+    assert.equal(zone.suffix('Europe/Vienna', ' (', ')'), same ? '' : ' (Europe/Vienna)');
+    assert.equal(zone.note(''), '');
+  }
+});
+
+test('an empty meal-plan day shows no zero effort and a zero total is left out (F-N12)', () => {
+  const source = read('internal/web/static/planning.js'), start = source.indexOf('const effort=week.effort[day]');
+  assert.ok(start >= 0, 'planning.js writes the day effort');
+  const statement = source.slice(start, source.indexOf("'fine'));", start) + "'fine'));".length);
+  const run = effort => {
+    const lines = [], context = {week: {effort: {d: effort}}, day: 'd', Number, column: {append: node => lines.push(node.text)}, element: (tag, text) => ({tag, text}), _householdText_planning_js: text => text};
+    require('node:vm').createContext(context);
+    require('node:vm').runInContext(statement, context);
+    return lines;
+  };
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}), [], 'An empty day has no effort line');
+  assert.deepEqual(run({prep_minutes: 10, cook_minutes: 0}), ['Vorbereitung 10 Min.']);
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 20, unknown_cook: true}), ['Kochen 20 Min. · Zeiten teilweise offen']);
+  assert.deepEqual(run({prep_minutes: 10, cook_minutes: 20}), ['Vorbereitung 10 Min. · Kochen 20 Min.']);
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0, unknown_prep: true}), ['Zeiten teilweise offen']);
+});

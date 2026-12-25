@@ -77,6 +77,14 @@ window.HouseholdConfirm = (() => {
     return turn;
   };
 })();
+// Time zones in copy (DESIGN.md, F-N12): a zone is named only when it differs
+// from the device's own zone; otherwise it is implied. `suffix` returns the
+// zone between `before` and `after`, or nothing.
+window.HouseholdZone = {
+  note(zone) { const name = String(zone || ''); let device = ''; try { device = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { device = ''; } return name && name !== device ? name : ''; },
+  suffix(zone, before = ' · ', after = '') { const name = window.HouseholdZone.note(zone); return name ? before + name + after : ''; },
+};
+
 // Pending-state pattern (DESIGN.md): a write shows its state where it started.
 // "Wird gespeichert …" appears at once; a failed write says whether it is
 // certainly not saved (5xx: the server rolled back) or unconfirmed (no answer)

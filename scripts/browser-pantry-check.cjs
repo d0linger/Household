@@ -72,7 +72,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.evaluate(()=>window.HouseholdTheme.apply('light',{persist:false}));await capture('pantry-desktop');await page.setViewportSize({width:390,height:844});await page.evaluate(()=>window.HouseholdTheme.apply('dark',{persist:false}));await capture('pantry-mobile-dark');
   must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Long product name and exact quantities fit the mobile layout');
   await page.getByLabel('Bestand am Tagesende').fill(fixture.today);await page.getByRole('button',{name:'Anzeigen',exact:true}).click();await page.locator('#pantry-history-note:not([hidden])').waitFor();
-  must(await page.locator('#pantry-summary').innerText().then(text=>text.includes('Europe/Vienna')&&text.includes('9007199254,741 g')),'Historical date explicitly shows household timezone and exact stock');
+  const deviceZone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);
+  must(await page.locator('#pantry-summary').innerText().then(text=>text.includes('Europe/Vienna')===(deviceZone!=='Europe/Vienna')&&text.includes('9007199254,741 g')),'Historical date names the household zone only for a device in another zone (F-N12) and shows exact stock');
   must(await page.locator('#pantry-history-note').innerText().then(text=>text.includes('heutigen beschreibenden Stand')&&text.includes('Buchungszeitpunkt')),'Historical metadata and booking-time limitations are visible');
   await capture('pantry-history-mobile-dark');
   await page.reload();await page.locator('#pantry-status').getByText(/3 von 3/).waitFor();must(await page.getByLabel('Produkt suchen').inputValue()===fixture.group&&await page.getByLabel('Bestand am Tagesende').inputValue()===fixture.today,'Reload preserves the chosen search and historical date');

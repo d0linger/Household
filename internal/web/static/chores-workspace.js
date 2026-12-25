@@ -122,7 +122,7 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
  function row(title,detail){const e=node('article',undefined,'chores-row'),main=node('div',undefined,'chores-row-main'),actions=node('div',undefined,'actions');main.append(node('h3',title),node('p',detail));e.append(main,actions);return {element:e,main,actions};}
  async function today(cursor=''){
   const q=new URLSearchParams({...S.query,...(cursor?{cursor}:{})}),view=await request(api+'/tasks?'+q);updateView(view);
-  if(!cursor)content.replaceChildren();heading(_householdText_chores_workspace_js("Heute für mich"),_householdText_chores_workspace_js("Fällige Aufgaben · ")+view.timezone);
+  if(!cursor)content.replaceChildren();heading(_householdText_chores_workspace_js("Heute für mich"),_householdText_chores_workspace_js("Fällige Aufgaben")+(globalThis.HouseholdZone?.suffix(view.timezone)??' · '+view.timezone));
   if(!view.items.length&&!cursor)empty(_householdText_chores_workspace_js("Keine fälligen Aufgaben"),_householdText_chores_workspace_js("Passe den Zeitraum an oder sieh dir nicht zugewiesene Aufgaben an."));
   for(const item of view.items){const o=item.occurrence,d=item.detail;const held=!item.series_active||item.series_paused&&new Date(o.due_at)>new Date(item.paused_at);
    const r=row(item.title,(labels[o.state]||o.state)+' · '+(item.area_name||_householdText_chores_workspace_js("Ohne Bereich"))+' · '+(item.estimated_minutes==null?_householdText_chores_workspace_js("Dauer offen"):item.estimated_minutes+_householdText_chores_workspace_js(" min")));
@@ -169,15 +169,15 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
  }
  function previewExplanation(view){
   const schedule=view.normalized.schedule;if(globalThis.HouseholdI18n?.language()!=='en')return view.explanation;
-  if(schedule.anchor==='completion')return _householdText_chores_workspace_js("%d Tage nach der tatsächlichen Erledigung · %s · %s",schedule.interval,schedule.local_time,schedule.timezone);
+  if(schedule.anchor==='completion')return _householdText_chores_workspace_js("%d Tage nach der tatsächlichen Erledigung · %s",schedule.interval,schedule.local_time)+(globalThis.HouseholdZone?.suffix(schedule.timezone)??' · '+schedule.timezone);
   let label=_householdText_chores_workspace_js("Einmaliger Termin");
   if(schedule.kind==='days')label=_householdText_chores_workspace_js("Alle %d Kalendertage",schedule.interval);
   if(schedule.kind==='weekly'){const days=schedule.weekdays.map(day=>new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,day))));label=_householdText_chores_workspace_js("Alle %d Wochen: %s",schedule.interval,days.join(', '));}
   if(schedule.kind==='monthly')label=_householdText_chores_workspace_js("Alle %d Monate am %d.; kurze Monate bis zum Monatsende",schedule.interval,schedule.month_day);
   if(schedule.months?.length){const months=schedule.months.map(month=>new Intl.DateTimeFormat('en-GB',{month:'short',timeZone:'UTC'}).format(new Date(Date.UTC(2024,month-1,1))));label+=_householdText_chores_workspace_js(" · Saison: %s",months.join(', '));}
-  return label+' · '+schedule.local_time+' · '+schedule.timezone;
+  return label+' · '+schedule.local_time+(globalThis.HouseholdZone?.suffix(schedule.timezone)??' · '+schedule.timezone);
  }
- function ruleText(v){return (labels[v.rule_kind]||v.rule_kind)+(v.rule_kind==='once'?'':_householdText_chores_workspace_js(" · Abstand ")+v.interval_value)+' · '+(labels[v.anchor_kind]||v.anchor_kind)+' · '+String(v.local_time||'').slice(0,5)+' '+v.timezone;}
+ function ruleText(v){return (labels[v.rule_kind]||v.rule_kind)+(v.rule_kind==='once'?'':_householdText_chores_workspace_js(" · Abstand ")+v.interval_value)+' · '+(labels[v.anchor_kind]||v.anchor_kind)+' · '+String(v.local_time||'').slice(0,5)+(globalThis.HouseholdZone?.suffix(v.timezone,' ')??' '+v.timezone);}
  async function series(cursor=''){
   const view=await request(api+'/series?'+new URLSearchParams({...S.query,...(cursor?{cursor}:{})}));updateView(view);if(!cursor)content.replaceChildren();heading(_householdText_chores_workspace_js("Aufgabenserien"),_householdText_chores_workspace_js("Regeln und Zuständigkeit ändern; abgeschlossene Termine behalten ihren Stand."));
   if(!view.items.length&&!cursor)empty(_householdText_chores_workspace_js("Noch keine Serien"),_householdText_chores_workspace_js("Lege eine einmalige Aufgabe oder eine wiederkehrende Serie an."));

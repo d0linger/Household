@@ -65,7 +65,7 @@ const _householdText_pantry_js = (source, ...args) => { const i18n = globalThis.
       if(data.total>0){
         summary.append(node('h2',data.total+_householdText_pantry_js(" Produkte")+(day?' · '+date(day):_householdText_pantry_js(" · Aktuell"))));
         const totals=node('p');totals.className='pantry-totals';totals.textContent=_householdText_pantry_js("Gesamter gefilterter Bestand: ")+data.totals.map(t=>qty(t.quantity)+' '+unit(t.unit)).join(' · ');summary.append(totals);
-        if(day){const note=node('p',_householdText_pantry_js("Bis zum Tagesende in ")+data.timezone+'.');note.className='fine';summary.append(note);}
+        if(day){const note=node('p',(globalThis.HouseholdZone?.note(data.timezone)??data.timezone)?_householdText_pantry_js("Bis zum Tagesende in ")+data.timezone+'.':_householdText_pantry_js("Bis zum Tagesende."));note.className='fine';summary.append(note);}
         else summary.append(node('p',_householdText_pantry_js("Reservierungen gelten für konkrete Chargen. Freie Mengen zählen nur aktive Produkte und Lagerorte; Unterdeckung wird nicht automatisch aus anderen Chargen ausgeglichen.")));
       }
       for(const product of data.products){const article=node('article');article.className='pantry-product';article.dataset.pantryProduct=product.id;

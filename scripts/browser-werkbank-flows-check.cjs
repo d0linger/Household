@@ -725,6 +725,41 @@ async function checkQuietLoads(page) {
   }
 }
 
+// F-N12 rest: a household zone that equals the device zone is implied; a device elsewhere sees it named.
+async function checkZoneCopy(page) {
+  await enableModules(page);
+  await page.goto(base + '/');
+  const household = await page.evaluate(() => fetch('/api/v1/core/today').then(response => response.json()).then(data => String(data.timezone || '')));
+  must(/^[A-Za-z]+\/[A-Za-z_]+/.test(household), 'Today names the household zone: ' + household);
+  const elsewhere = household === 'America/New_York' ? 'Asia/Tokyo' : 'America/New_York', state = await page.context().storageState();
+  const pages = [['/m/chores/workspace/today', '#chores-context', '^(Fällige Aufgaben|Due chores)'], ['/m/pantry/priority', '#priority-status', '(Chargen auf dieser Seite|on this page)'], ['/m/fuel/overview', '#fuel-overview-status', '(Fahrzeuge|vehicles) · (Stand|As of)']];
+  for (const [device, named, locale, viewport] of [[household, false, 'de', desktop], [elsewhere, true, 'en', phone]]) {
+    const context = await page.context().browser().newContext({viewport, colorScheme: 'light', serviceWorkers: 'block', timezoneId: device, storageState: state});
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort(); }
+      return route.continue();
+    });
+    const view = await context.newPage();
+    view.on('pageerror', error => report.errors.push(String(error)));
+    try {
+      await setLocale(view, locale);
+      for (const [url, selector, loaded] of pages) {
+        await view.goto(base + url);
+        await view.waitForFunction(([selector, loaded]) => new RegExp(loaded).test((document.querySelector(selector)?.textContent || '').trim()), [selector, loaded], {timeout: 20000});
+        const text = (await view.locator(selector).textContent()).trim(), body = await view.evaluate(() => document.body.innerText);
+        must(text.includes(household) === named, (named ? 'A device elsewhere sees the household zone' : 'The household zone is implied') + ' (' + url + ', ' + device + '): ' + text);
+        if (!named) must(!body.includes(household), 'No raw zone in the visible copy of ' + url + ': ' + body.slice(Math.max(0, body.indexOf(household) - 80), body.indexOf(household) + 40));
+        if (url === '/m/fuel/overview') must(!/\d{4}-\d{2}-\d{2}/.test(text), 'The fuel overview date is formatted: ' + text);
+      }
+      await axe(view, 'zone copy, ' + (named ? 'device elsewhere, en phone' : 'device in the household zone, de desktop'));
+    } finally {
+      await setLocale(view, 'de').catch(() => {});
+      await context.close();
+    }
+  }
+}
+
 const sections = {
   'shopping-undo': checkShoppingUndo,
   'shopping-recognition': checkShoppingRecognition,
@@ -738,6 +773,7 @@ const sections = {
   'expense-single': checkExpenseSingle,
   'today-layout': checkTodayLayout,
   'quiet-loads': checkQuietLoads,
+  'zone-copy': checkZoneCopy,
 };
 
 (async () => {
