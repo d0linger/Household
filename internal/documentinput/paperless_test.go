@@ -115,6 +115,9 @@ type paperlessInventory struct {
 	requests  []string
 	clock     *pollClock
 	cost      func(request string) time.Duration
+	// lookup is what each look-up of the source's imports takes of the poll
+	// clock; it is not a request to Paperless.
+	lookup time.Duration
 }
 
 // pollClock is a poll context whose time passes only as the fake Paperless
@@ -328,6 +331,12 @@ func (p *paperlessInventory) pollFailing(t *testing.T, ctx context.Context, cfg 
 	t.Helper()
 	instance := testPaperlessInstance(t, cfg)
 	rows, next, err := Paperless(ctx, cfg, cursor, func(keys []string) (map[string]bool, error) {
+		p.mu.Lock()
+		clock, lookup := p.clock, p.lookup
+		p.mu.Unlock()
+		if clock != nil {
+			clock.spend(lookup)
+		}
 		known := map[string]bool{}
 		for _, key := range keys {
 			id, ok := paperlessKeyID(key, instance)
@@ -664,7 +673,8 @@ func TestPaperlessNewestDocumentsLeaveTheSweepItsShare(t *testing.T) {
 // documents now start a download only while the reserve and one request more
 // are left, so the sweep keeps time for its page list; with less than that
 // at the start of a poll, they wait for the next poll and the sweep uses the
-// time.
+// time. The poll then reports that the newest documents' turn ran out of time
+// (PR #51, CodeRabbit review round 10).
 func TestPaperlessNewestDocumentsLeaveTheSweepTime(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 15, 64))
@@ -681,9 +691,9 @@ func TestPaperlessNewestDocumentsLeaveTheSweepTime(t *testing.T) {
 		t.Errorf("full poll: keys=%q cursor page=%d requests=%q", keys, cursor.Page, inventory.seen())
 	}
 	clock = inventory.timed(t, 30*time.Second, slow)
-	keys, cursor = inventory.pollWith(t, clock, cfg, Cursor{Page: 1}, map[string]bool{})
-	if !slices.Equal(keys, []string{"1", "2"}) || cursor.Page != 1 || !slices.Equal(inventory.seen(), []string{"list id 1", "download 1", "download 2"}) {
-		t.Errorf("short poll: keys=%q cursor page=%d requests=%q", keys, cursor.Page, inventory.seen())
+	keys, cursor, err := inventory.pollFailing(t, clock, cfg, Cursor{Page: 1}, map[string]bool{})
+	if !isPartial(err) || !errors.Is(err, errPaperlessNoTime) || !slices.Equal(keys, []string{"1", "2"}) || cursor.Page != 1 || !slices.Equal(inventory.seen(), []string{"list id 1", "download 1", "download 2"}) {
+		t.Errorf("short poll: keys=%q cursor page=%d err=%v requests=%q", keys, cursor.Page, err, inventory.seen())
 	}
 }
 
@@ -1062,14 +1072,16 @@ func TestPaperlessSharesFitTheLargestOriginal(t *testing.T) {
 // A poll started downloads however little of the worker's time was left. One
 // that ran out of it lost everything it had downloaded, and a slow Paperless
 // could make every poll run out. Near its deadline a poll returns what it
-// holds and keeps its place; with too little time it asks for nothing.
+// holds and keeps its place; with too little time it asks for nothing. Either
+// way it reports that the turn of the pass that went first ran out of time
+// (PR #51, CodeRabbit review round 10).
 func TestPaperlessStopsBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 3, 64))
 	late, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	rows, cursor, err := Paperless(late, cfg, Cursor{Page: 1}, nil)
-	if err != nil || len(rows) != 0 || cursor.Page != 1 || len(inventory.seen()) != 0 {
+	if !errors.Is(err, errPaperlessNoTime) || isPartial(err) || len(rows) != 0 || cursor.Page != 1 || cursor.PaperlessSweepFirst || len(inventory.seen()) != 0 {
 		t.Fatalf("rows=%q cursor=%+v err=%v requests=%q", candidateKeys(rows), cursor, err, inventory.seen())
 	}
 	// The first original takes six seconds; afterwards too little time is
@@ -1081,7 +1093,7 @@ func TestPaperlessStopsBeforeItsDeadline(t *testing.T) {
 		return 0
 	})
 	rows, cursor, err = Paperless(clock, cfg, Cursor{Page: 1}, nil)
-	if err != nil || !slices.Equal(paperlessKeys(t, cfg, rows), []string{"1"}) || cursor.Page != 1 || inventory.downloaded(2) != 0 {
+	if !isPartial(err) || !errors.Is(err, errPaperlessNoTime) || !slices.Equal(paperlessKeys(t, cfg, rows), []string{"1"}) || cursor.Page != 1 || inventory.downloaded(2) != 0 {
 		t.Fatalf("rows=%q cursor=%+v err=%v requests=%q", candidateKeys(rows), cursor, err, inventory.seen())
 	}
 }
@@ -1091,7 +1103,9 @@ func TestPaperlessStopsBeforeItsDeadline(t *testing.T) {
 // after a gone sweep page it asked for the first page at once, although the
 // gone page could have used up the time. Every list request now needs the
 // request reserve; a poll without it returns what it holds, and a sweep that
-// had to start over keeps its new start.
+// had to start over keeps its new start. A poll that could not make the
+// download due in the turn of its first pass reports that the turn ran out of
+// time (PR #51, CodeRabbit review round 10).
 func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 	t.Parallel()
 	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 12, 64))
@@ -1101,9 +1115,9 @@ func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 	}
 	// A poll that asks for nothing keeps the turn of the pass that goes first.
 	clock := inventory.timed(t, 19*time.Second, nil)
-	keys, cursor := inventory.pollWith(t, clock, cfg, Cursor{Page: 2, PaperlessSweepFirst: true}, imported)
-	if len(keys) != 0 || cursor.Page != 2 || !cursor.PaperlessSweepFirst || len(inventory.seen()) != 0 {
-		t.Errorf("too little time: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	keys, cursor, err := inventory.pollFailing(t, clock, cfg, Cursor{Page: 2, PaperlessSweepFirst: true}, imported)
+	if !errors.Is(err, errPaperlessNoTime) || isPartial(err) || len(keys) != 0 || cursor.Page != 2 || !cursor.PaperlessSweepFirst || len(inventory.seen()) != 0 {
+		t.Errorf("too little time: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 	// The newest list uses up the time.
 	clock = inventory.timed(t, 40*time.Second, func(request string) time.Duration {
@@ -1112,9 +1126,9 @@ func TestPaperlessListsOnlyWithTimeLeft(t *testing.T) {
 		}
 		return 0
 	})
-	keys, cursor = inventory.pollWith(t, clock, cfg, Cursor{Page: 2}, imported)
-	if len(keys) != 0 || cursor.Page != 2 || !slices.Equal(inventory.seen(), []string{"list -id 1"}) {
-		t.Errorf("after a slow newest list: keys=%q cursor=%+v requests=%q", keys, cursor, inventory.seen())
+	keys, cursor, err = inventory.pollFailing(t, clock, cfg, Cursor{Page: 2}, imported)
+	if !errors.Is(err, errPaperlessNoTime) || isPartial(err) || len(keys) != 0 || cursor.Page != 2 || !cursor.PaperlessSweepFirst || !slices.Equal(inventory.seen(), []string{"list -id 1"}) {
+		t.Errorf("after a slow newest list: keys=%q cursor=%+v err=%v requests=%q", keys, cursor, err, inventory.seen())
 	}
 	// The gone sweep page uses up the time.
 	clock = inventory.timed(t, 40*time.Second, func(request string) time.Duration {
@@ -1771,5 +1785,50 @@ func TestPaperlessCursorFitsItsColumn(t *testing.T) {
 	// bound adds one for every colon and comma in the text.
 	if size := len(raw) + bytes.Count(raw, []byte(",")) + bytes.Count(raw, []byte(":")); size > 4000 {
 		t.Fatalf("cursor text up to %d bytes: %s", size, raw)
+	}
+}
+
+// The pass whose turn it is keeps the time of one download after a list as
+// slow as the request timeout, but the look-up of the source's imports between
+// its list and that download takes time too. When the look-up took it, the
+// poll returned no download and no error, the worker marked the source ready,
+// and every poll whose look-up was as slow did the same, whichever pass went
+// first (PR #51, CodeRabbit review round 10). Such a poll now reports that its
+// turn ran out of time, as a failure that hands the turn on, and a poll with a
+// quick look-up downloads again.
+func TestPaperlessReportsATurnThatASlowLookupUsedUp(t *testing.T) {
+	t.Parallel()
+	inventory, cfg := newPaperlessInventory(t, paperlessSizes(1, 40, 64))
+	imported := map[string]bool{}
+	for id := 1; id <= 40; id++ {
+		imported[strconv.Itoa(id)] = id != 3
+	}
+	inventory.add(101, 64)
+	// Each list takes 14.5 of the worker's 48 seconds.
+	slow := func(request string) time.Duration {
+		if strings.HasPrefix(request, "list ") {
+			return 14500 * time.Millisecond
+		}
+		return 4 * time.Second
+	}
+	inventory.mu.Lock()
+	inventory.lookup = 14 * time.Second
+	inventory.mu.Unlock()
+	cursor := Cursor{Page: 1}
+	for i, want := range []string{"list -id 1", "list id 1"} {
+		keys, next, err := inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, cursor, imported)
+		if !errors.Is(err, errPaperlessNoTime) || isPartial(err) || len(keys) != 0 || next.Page != 1 || next.PaperlessSweepFirst == cursor.PaperlessSweepFirst || !slices.Equal(inventory.seen(), []string{want}) {
+			t.Fatalf("poll %d with a slow look-up: keys=%q cursor=%+v err=%v requests=%q", i+1, keys, next, err, inventory.seen())
+		}
+		cursor = next
+	}
+	inventory.mu.Lock()
+	inventory.lookup = 0
+	inventory.mu.Unlock()
+	keys, next, err := inventory.pollFailing(t, inventory.timed(t, 48*time.Second, slow), cfg, cursor, imported)
+	// The sweep still lists after it, but too little time is left for its
+	// download, which waits for its own turn.
+	if err != nil || !slices.Equal(keys, []string{"101"}) || !slices.Equal(inventory.seen(), []string{"list -id 1", "download 101", "list id 1"}) {
+		t.Fatalf("poll with a quick look-up: keys=%q cursor=%+v err=%v requests=%q", keys, next, err, inventory.seen())
 	}
 }
