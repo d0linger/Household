@@ -350,7 +350,7 @@ vulnerabilities privately via [SECURITY.md](SECURITY.md).
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /health/live` | The process is alive. |
-| `GET /health/ready` | Every expected schema version and dirty flag and read-only migration ledgers for the runtime role (one check at a time, shared for five seconds), plus a passed module contract inspection that finished within the last 30 minutes. That inspection runs in the background at start and then every ten minutes, so the app reports unavailable until its first pass, normally seconds after start. |
+| `GET /health/ready` | Every expected schema version and dirty flag and read-only migration ledgers for the runtime role (one check at a time, shared for five seconds), plus a passed module contract inspection that finished within the last 30 minutes. That inspection runs in the background at start and then every ten minutes, so the app reports unavailable until its first pass, normally seconds after start. Until then, after a live restore and whenever the latest inspection failed or passed more than 30 minutes ago, the Fuel module answers 503, and its projections, capture proposals and new notifications wait. |
 | `GET /metrics` | Prometheus series: requests by route, panics, sign-in protection, workers, database pool and backup state. Hidden unless `HOUSEHOLD_METRICS_TOKEN` is set; send the token in `X-Metrics-Token`, never in the URL. |
 
 `docker compose exec app household healthcheck` probes readiness inside the
