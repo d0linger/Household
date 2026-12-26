@@ -115,6 +115,10 @@ func TestMiddlewareBoundaries(t *testing.T) {
 			if !value.ValidUUID(w.Header().Get("X-Request-ID")) || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Strict-Transport-Security") == "" {
 				t.Fatal("private response tracing/cache/transport policy missing")
 			}
+			// Other sites can neither keep a window reference nor embed responses.
+			if w.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" || w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+				t.Errorf("cross-origin isolation headers: COOP %q, CORP %q", w.Header().Get("Cross-Origin-Opener-Policy"), w.Header().Get("Cross-Origin-Resource-Policy"))
+			}
 			csp := w.Header().Get("Content-Security-Policy")
 			for _, rule := range []string{"frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'", "script-src 'nonce-"} {
 				if !strings.Contains(csp, rule) {

@@ -12,7 +12,8 @@ func (s *Server) dismissNotification(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	if _, err := audit.Exec(r.Context(), s.Pool, "UPDATE core.notifications SET dismissed_at=now() WHERE id=$1 AND user_id=$2 AND dismissed_at IS NULL AND module_id IS DISTINCT FROM 'expenses'", r.PathValue("id"), identity(r).UserID); err != nil {
+	id := identity(r)
+	if _, err := audit.Exec(r.Context(), s.Pool, "UPDATE core.notifications SET dismissed_at=now() WHERE id=$1 AND user_id=$2 AND household_id=$3 AND dismissed_at IS NULL AND module_id IS DISTINCT FROM 'expenses'", r.PathValue("id"), id.UserID, id.HouseholdID); err != nil {
 		s.fail(w, r, err)
 		return
 	}

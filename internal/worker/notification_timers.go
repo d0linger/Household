@@ -17,21 +17,24 @@ func (w *Worker) timerNotificationLoop(ctx context.Context, schedule bool) {
 	defer ticker.Stop()
 	var lastFailure time.Time
 	for ctx.Err() == nil {
-		// One bounded round of timer work is one admitted unit of the drain.
-		err := w.admitted(func() error {
-			return guarded(ctx, func(ctx context.Context) error {
-				ctx = audit.WithRequest(audit.WithSystem(ctx, "worker"), value.UUID())
-				if schedule {
-					return w.Push.ScheduleCookingTimers(ctx)
+		// Each scheduling pass and each send is one admitted unit of the drain,
+		// so a round of up to eight sends cannot outlast it.
+		err := guarded(ctx, func(ctx context.Context) error {
+			ctx = audit.WithRequest(audit.WithSystem(ctx, "worker"), value.UUID())
+			if schedule {
+				return w.admitted(func() error { return w.Push.ScheduleCookingTimers(ctx) })
+			}
+			for range 8 {
+				var worked bool
+				err := w.admitted(func() (err error) {
+					worked, err = w.notificationJobScoped(ctx, true, true)
+					return err
+				})
+				if err != nil || !worked {
+					return err
 				}
-				for range 8 {
-					worked, err := w.notificationJobScoped(ctx, true, true)
-					if err != nil || !worked {
-						return err
-					}
-				}
-				return nil
-			})
+			}
+			return nil
 		})
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errPaused) && time.Since(lastFailure) >= 30*time.Second {
 			lastFailure = time.Now()

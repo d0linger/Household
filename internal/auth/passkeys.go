@@ -51,7 +51,12 @@ type passkeyChallenge struct {
 	LoginVersions map[string]int64
 	Binding       []byte
 	Name          string
-	StartedAt     time.Time
+	// StartedAt is not read here. The previous release refuses a passkey
+	// sign-in whose challenge started before the account's last password
+	// change and takes the start from this field, so a ceremony begun by
+	// this release can still finish after a rollback (a missing time would
+	// refuse every account).
+	StartedAt time.Time
 }
 
 func passkeyEngine(origin string) (*webauthn.WebAuthn, error) {
@@ -109,6 +114,13 @@ func (s *Service) ChangePasskey(ctx context.Context, id Identity, key, name stri
 		return err
 	}
 	defer rollback(ctx, tx)
+	if remove {
+		// Removing a passkey ends the other sessions: take every session
+		// lock of the account first, as logout does.
+		if err = lockAccountRows(ctx, tx, id, false); err != nil {
+			return err
+		}
+	}
 	if err = LockRecentSession(ctx, tx, id); err != nil {
 		return err
 	}
@@ -264,8 +276,9 @@ WHERE disabled_at IS NULL AND NOT must_change_password ORDER BY id LIMIT 101`)
 			return nil, e
 		}
 		defer rollback(ctx, tx)
-		// The household barrier serializes account mutation and credential ceremonies.
-		if _, e = tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); e != nil {
+		// The household barrier serializes account mutation and credential
+		// ceremonies; the own session is locked before the user row.
+		if e = lockOwnSession(ctx, tx, id, false); e != nil {
 			return nil, e
 		}
 		user, e := s.loadPasskeyUser(ctx, tx, id.UserID)
@@ -441,6 +454,13 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 			}
 		}
 	}
+	if purpose != "login" {
+		// The own session before the user row; a reauthentication updates
+		// its session below, so it takes the update lock now.
+		if err = lockOwnSession(ctx, tx, id, purpose == "reauth"); err != nil {
+			return "", Identity{}, err
+		}
+	}
 	user, err := s.loadPasskeyUser(ctx, tx, uid)
 	if err != nil {
 		return "", Identity{}, err
@@ -448,6 +468,9 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 	if user.MustChange {
 		return "", Identity{}, ErrCredentials
 	}
+	// Password changes and resets, disabling and re-enabling all bump
+	// auth_version, so this snapshot from the ceremony start rejects them
+	// without comparing application and database clocks.
 	if purpose == "login" {
 		if version, found := state.LoginVersions[uid]; !found || version != user.AuthVersion {
 			return "", Identity{}, ErrCredentials
@@ -480,13 +503,6 @@ func (s *Service) FinishPasskey(ctx context.Context, id Identity, purpose, bindi
 	case "reauth":
 		credential, err = engine.ValidateLogin(user, state.Session, assertion)
 	default:
-		var changed time.Time
-		if err = tx.QueryRow(ctx, "SELECT password_changed_at FROM core.users WHERE id=$1", uid).Scan(&changed); err != nil {
-			return "", Identity{}, err
-		}
-		if changed.After(state.StartedAt) {
-			return "", Identity{}, ErrCredentials
-		}
 		credential, err = engine.ValidateDiscoverableLogin(func(rawID, handle []byte) (webauthn.User, error) {
 			if !bytes.Equal(handle, user.WebAuthnID()) {
 				return nil, ErrCredentials

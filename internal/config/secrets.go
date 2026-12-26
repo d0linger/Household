@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -172,7 +173,7 @@ func ServerMaintenanceURL(source, superuser string) (string, error) {
 	}
 	u.User = url.UserPassword("postgres", superuser)
 	u.Path, u.RawPath = "/postgres", ""
-	stripTargetQuery(u)
+	stripTargetQuery(u, false)
 	return u.String(), nil
 }
 
@@ -180,14 +181,18 @@ func ServerMaintenanceURL(source, superuser string) (string, error) {
 // authority and path; they could change the role, database or server.
 var connectionTargetKeys = []string{"user", "password", "database", "dbname", "host", "hostaddr", "port", "service", "servicefile", "passfile"}
 
+// connectionLoginKeys are the target keys that only name the login.
+var connectionLoginKeys = []string{"user", "password", "passfile"}
+
 // stripTargetQuery removes every query parameter that could override the
 // identity or target set on a derived maintenance URL; transport options
-// such as sslmode stay.
-func stripTargetQuery(u *url.URL) {
+// such as sslmode stay. keepLogin keeps the login parameters for a URL that
+// uses the source's credentials.
+func stripTargetQuery(u *url.URL, keepLogin bool) {
 	query := u.Query()
 	for key := range query {
 		for _, target := range connectionTargetKeys {
-			if strings.EqualFold(key, target) {
+			if strings.EqualFold(key, target) && (!keepLogin || !slices.Contains(connectionLoginKeys, target)) {
 				query.Del(key)
 			}
 		}
@@ -230,5 +235,7 @@ func restoreServer(source, user, password, database string) (string, error) {
 		u.User = url.UserPassword(user, password)
 	}
 	u.Path, u.RawPath = "/"+database, ""
+	// Query parameters apply after the host and path set here.
+	stripTargetQuery(u, user == "")
 	return u.String(), nil
 }

@@ -55,6 +55,11 @@ func (s *Service) Reauthenticate(ctx context.Context, id Identity, password, cod
 		return err
 	}
 	defer rollback(ctx, tx)
+	// The session update below needs the update lock; taking it first, before
+	// the user row, never upgrades a share lock a passkey ceremony also holds.
+	if err = lockOwnSession(ctx, tx, id, true); err != nil {
+		return err
+	}
 	if err = LockSession(ctx, tx, id); err != nil {
 		return err
 	}
@@ -107,6 +112,12 @@ func (s *Service) DisableTOTP(ctx context.Context, id Identity) error {
 		return err
 	}
 	defer rollback(ctx, tx)
+	// Ending the other sessions updates their rows: take every session
+	// lock of the account first, in the order logout and the other account
+	// changes take them, so no two of them wait for each other.
+	if err = lockAccountRows(ctx, tx, id, false); err != nil {
+		return err
+	}
 	if err = LockRecentSession(ctx, tx, id); err != nil {
 		return err
 	}
@@ -189,6 +200,12 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, id Identity) error {
 		return err
 	}
 	defer rollback(ctx, tx)
+	// Ending the other sessions updates their rows: take every session
+	// lock of the account first, in the order logout and the other account
+	// changes take them, so no two of them wait for each other.
+	if err = lockAccountRows(ctx, tx, id, false); err != nil {
+		return err
+	}
 	if err = LockRecentSession(ctx, tx, id); err != nil {
 		return err
 	}

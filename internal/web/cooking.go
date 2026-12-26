@@ -16,6 +16,9 @@ func (s *Server) cookingPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
+	if !s.cookingHistoryExists(w, r) {
+		return
+	}
 	p := s.page(r, "Kochen")
 	p.View = "cooking"
 	p.Module, _ = s.Store.Module("recipes")
@@ -26,6 +29,23 @@ func (s *Server) cookingPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, r, p)
+}
+
+// cookingHistoryExists answers 404 before a cooking record page renders for
+// a record the household does not have; the page itself loads the record
+// later, so without this check every address looked valid.
+func (s *Server) cookingHistoryExists(w http.ResponseWriter, r *http.Request) bool {
+	rid := r.PathValue("history")
+	if rid == "" {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if _, err := s.Store.CookingRecord(ctx, identity(r), rid); err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) cookingAPI(w http.ResponseWriter, r *http.Request) {

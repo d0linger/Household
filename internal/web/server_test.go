@@ -18,6 +18,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestHandlerRoutesAndHeaders(t *testing.T) {
@@ -63,6 +65,10 @@ func TestFail(t *testing.T) {
 		{"rate limit default interval", "/login", "", "900", "", auth.ErrLimited, http.StatusTooManyRequests},
 		{"rate limit keeps the caller's interval", "/api/v1/m/notes/notes/x/attachments", "", "30", "30", auth.ErrLimited, http.StatusTooManyRequests},
 		{"correctable auth refusal", "/change-password", "mindestens 14 Zeichen", "", "", fmt.Errorf("change: %w", auth.Rejection("neues Passwort: mindestens 14 Zeichen")), http.StatusUnprocessableEntity},
+		// PostgreSQL rejects NUL and invalid UTF-8 in text (22021) and \u0000 in
+		// jsonb (22P05). That is a correctable request, not a server failure.
+		{"text with NUL or invalid UTF-8", "/api/v1/documents/library", "ungültige Zeichen", "", "", fmt.Errorf("library: %w", &pgconn.PgError{Code: "22021"}), http.StatusUnprocessableEntity},
+		{"json with an unsupported escape", "/api/v1/documents/commands", "ungültige Zeichen", "", "", fmt.Errorf("view: %w", &pgconn.PgError{Code: "22P05"}), http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

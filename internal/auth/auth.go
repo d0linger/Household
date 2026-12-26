@@ -11,10 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"household/internal/audit"
 	"household/internal/config"
@@ -383,19 +383,36 @@ func networkPrefix(ip string) string {
 	return prefix.String()
 }
 
+// sessionNetwork is the client network stored with a session: the IPv4 /24 or
+// IPv6 /56 that also scopes the sign-in limits, or "" for an unparsable address.
+func sessionNetwork(ip string) string {
+	if _, err := netip.ParseAddr(ip); err != nil {
+		return ""
+	}
+	return networkPrefix(ip)
+}
+
+// sessionUserAgent makes a user agent storable as text: invalid UTF-8 and NUL
+// bytes are dropped and the rest is cut to 512 bytes on a character boundary.
+func sessionUserAgent(ua string) string {
+	ua = strings.ReplaceAll(strings.ToValidUTF8(ua, ""), "\x00", "")
+	if len(ua) <= 512 {
+		return ua
+	}
+	cut := 512
+	for !utf8.RuneStart(ua[cut]) {
+		cut--
+	}
+	return ua[:cut]
+}
+
 // createSession starts a session; secondFactor records whether the sign-in
 // verified a second factor or a passkey.
 func (s *Service) createSession(ctx context.Context, tx pgx.Tx, uid, ip, ua string, secondFactor bool) (string, error) {
-	if len(ua) > 512 {
-		ua = ua[:512]
-	}
+	ua = sessionUserAgent(ua)
 	raw := RandomToken()
 	var id string
-	_, network, _ := net.ParseCIDR(ip + "/24")
-	prefix := ""
-	if network != nil {
-		prefix = network.String()
-	}
+	prefix := sessionNetwork(ip)
 	err := tx.QueryRow(ctx, `INSERT INTO core.sessions(user_id,token_hash,auth_version,idle_expires_at,absolute_expires_at,user_agent,ip_prefix,second_factor)
 	 SELECT id,$2,auth_version,now()+make_interval(secs=>$3),now()+make_interval(secs=>$4),$5,nullif($6,'')::inet,$7 FROM core.users WHERE id=$1 AND disabled_at IS NULL RETURNING id`, uid, HashToken(raw), s.cfg.SessionIdle.Seconds(), s.cfg.SessionAbsolute.Seconds(), ua, prefix, secondFactor).Scan(&id)
 	if err != nil {
@@ -485,6 +502,9 @@ func (s *Service) ChangePassword(ctx context.Context, id Identity, current, next
 		return err
 	}
 	defer rollback(ctx, tx)
+	if err = lockAccountRows(ctx, tx, id, true); err != nil {
+		return err
+	}
 	if err = LockSession(ctx, tx, id); err != nil {
 		return err
 	}
@@ -571,6 +591,9 @@ func (s *Service) EnableTOTP(ctx context.Context, id Identity, code string) ([]s
 		return nil, err
 	}
 	defer rollback(ctx, tx)
+	if err = lockAccountRows(ctx, tx, id, false); err != nil {
+		return nil, err
+	}
 	if err = LockRecentSession(ctx, tx, id); err != nil {
 		return nil, err
 	}
@@ -680,6 +703,51 @@ func (s *Service) verifyFactor(ctx context.Context, tx pgx.Tx, user, code string
 	return true, nil
 }
 
+// lockAccountRows takes the row locks of a security change that updates the
+// user's sessions and, with user, the user row, before LockSession validates
+// the session. LockSession only share-locks those rows; two changes that
+// share-lock a row and then both update it deadlock. Every change that
+// updates a session other than its own (logout and single revokes, password
+// and second-factor changes, signing out the other sessions, removing a
+// passkey) takes these locks first. The order matches LockSession:
+// household, sessions (by id), then the user. Changes that lock the user
+// row first take their own session with lockOwnSession, and operator
+// recovery locks the sessions before the user too, so no transaction holds
+// the user row while it waits for a session.
+func lockAccountRows(ctx context.Context, tx pgx.Tx, id Identity, user bool) error {
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.sessions WHERE user_id=$1 ORDER BY id FOR NO KEY UPDATE", id.UserID); err != nil {
+		return err
+	}
+	if !user {
+		return nil
+	}
+	_, err := tx.Exec(ctx, "SELECT id FROM core.users WHERE id=$1 FOR NO KEY UPDATE", id.UserID)
+	return err
+}
+
+// lockOwnSession takes the household barrier and then the caller's own
+// session row, for a change that locks the user row (passkey ceremonies lock
+// it FOR UPDATE) or a second factor before LockSession validates the
+// session. Without it such a change held the user row while LockSession
+// waited for the session, and a change that had taken the sessions with
+// lockAccountRows waited for the user row: a deadlock. update locks the row
+// for the caller's own later session update instead of share-locking it and
+// upgrading. A missing session locks nothing; LockSession then reports it.
+func lockOwnSession(ctx context.Context, tx pgx.Tx, id Identity, update bool) error {
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
+		return err
+	}
+	query := "SELECT id FROM core.sessions WHERE id=$1 AND user_id=$2 FOR SHARE"
+	if update {
+		query = "SELECT id FROM core.sessions WHERE id=$1 AND user_id=$2 FOR NO KEY UPDATE"
+	}
+	_, err := tx.Exec(ctx, query, id.SessionID, id.UserID)
+	return err
+}
+
 // LockSession linearizes account, membership, and session changes with mutations.
 // Every caller takes the household barrier before authentication row locks.
 func LockSession(ctx context.Context, tx pgx.Tx, id Identity) error {
@@ -738,7 +806,14 @@ func (s *Service) RecoverPassword(ctx context.Context, username, password string
 		return err
 	}
 	var uid string
-	err = tx.QueryRow(ctx, "UPDATE core.users SET password_hash=$2,must_change_password=true,auth_version=auth_version+1,disabled_at=NULL WHERE username_key=lower($1) RETURNING id", username, string(hash)).Scan(&uid)
+	if err = tx.QueryRow(ctx, "SELECT id FROM core.users WHERE username_key=lower($1)", username).Scan(&uid); err != nil {
+		return err
+	}
+	// Sessions before the user row, as lockAccountRows takes them.
+	if _, err = tx.Exec(ctx, "SELECT id FROM core.sessions WHERE user_id=$1 ORDER BY id FOR NO KEY UPDATE", uid); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, "UPDATE core.users SET password_hash=$2,must_change_password=true,auth_version=auth_version+1,disabled_at=NULL WHERE id=$1 RETURNING id", uid, string(hash)).Scan(&uid)
 	if err != nil {
 		return err
 	}

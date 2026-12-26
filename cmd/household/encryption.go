@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,7 +55,7 @@ func runEncryptionKeygen(args []string) error {
 	if statErr != nil || !info.Mode().IsRegular() {
 		return errors.New("could not inspect new encryption key file")
 	}
-	if _, err = file.Write(append(raw, '\n')); err != nil {
+	if err = writeKeyLine(file, raw); err != nil {
 		return errors.New("could not write encryption key file")
 	}
 	if err = file.Sync(); err != nil {
@@ -65,6 +66,16 @@ func runEncryptionKeygen(args []string) error {
 	}
 	complete = true
 	return nil
+}
+
+// writeKeyLine writes the key document and a newline without copying the key
+// bytes, so the caller's wipe covers every copy of them.
+func writeKeyLine(w io.Writer, raw []byte) error {
+	if _, err := w.Write(raw); err != nil {
+		return err
+	}
+	_, err := w.Write([]byte{'\n'})
+	return err
 }
 
 func encryptionBatch(args []string) (int, error) {

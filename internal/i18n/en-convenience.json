@@ -47,7 +47,7 @@
   "Prüfung ausgeschaltet": "Check switched off",
   "Mit HOUSEHOLD_UPDATE_CHECK=true fragt Household einmal täglich bei GitHub nach dem aktuellen Stand.": "With HOUSEHOLD_UPDATE_CHECK=true, Household asks GitHub once a day for the current state.",
   "Prüfung fehlgeschlagen": "Check failed",
-  "GitHub war nicht erreichbar; die Prüfung wird morgen wiederholt.": "GitHub could not be reached; the check is repeated tomorrow.",
+  "GitHub war nicht erreichbar; die Prüfung wird stündlich wiederholt.": "GitHub could not be reached; the check is repeated every hour.",
   "Neuere Version verfügbar": "Newer version available",
   "Lies die Versionshinweise und aktualisiere mit docker compose pull und docker compose up -d.": "Read the release notes and update with docker compose pull and docker compose up -d.",
   "Dieses Passwort ist aus Datenlecks bekannt. Bitte wähle ein anderes.": "This password is known from data breaches. Please choose another one.",

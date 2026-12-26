@@ -182,6 +182,101 @@ func TestAuditExportChainsEveryVisibleEntry(t *testing.T) {
 	}
 }
 
+// auditExportFile is one audit export read back: its lines without the
+// manifest, the entries they carry and the manifest.
+type auditExportFile struct {
+	lines    []string
+	entries  []json.RawMessage
+	manifest struct {
+		Entries    int    `json:"entries"`
+		FinalChain string `json:"final_chain"`
+		Truncated  bool   `json:"truncated"`
+		NextBefore int64  `json:"next_before"`
+	}
+}
+
+func readAuditExport(t *testing.T, f *integrationFixture, query string) auditExportFile {
+	t.Helper()
+	response, body, err := f.request("GET", "/api/v1/core/audit/export.jsonl?"+query, f.token, "", "", nil, nil)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("audit export %q: %v %s %v", query, response, body, err)
+	}
+	var file auditExportFile
+	chain := auditChainStep("", []byte(auditChainSeed))
+	lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
+	for i, raw := range lines {
+		var line struct {
+			Manifest json.RawMessage `json:"manifest"`
+			Entry    json.RawMessage `json:"entry"`
+			Chain    string          `json:"chain"`
+		}
+		if err = json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("line %d: %v", i+1, err)
+		}
+		if line.Manifest != nil {
+			if i != len(lines)-1 {
+				t.Fatal("audit export continues after its manifest")
+			}
+			if err = json.Unmarshal(line.Manifest, &file.manifest); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if chain = auditChainStep(chain, line.Entry); line.Chain != chain {
+			t.Fatalf("chain breaks at line %d", i+1)
+		}
+		file.lines, file.entries = append(file.lines, raw), append(file.entries, line.Entry)
+	}
+	if file.manifest.Entries != len(file.entries) || file.manifest.FinalChain != chain {
+		t.Fatalf("manifest %+v after %d entries", file.manifest, len(file.entries))
+	}
+	return file
+}
+
+func TestAuditExportEndsAtItsSizeBudget(t *testing.T) {
+	f := newIntegrationFixture(t)
+	csrf := f.app.Auth.CSRF(f.token, "session")
+	for i := range 3 {
+		values := url.Values{"username": {fmt.Sprintf("audit-budget-user-%d", i)}, "display_name": {"Audit"}, "role": {"reader"}, "password": {"an audited start password 5521"}}
+		if response, body, err := f.request("POST", "/settings/users", f.token, csrf, "application/x-www-form-urlencoded", strings.NewReader(values.Encode()), nil); err != nil || response.StatusCode >= 400 {
+			t.Fatalf("audited user creation: %v %s %v", response, body, err)
+		}
+	}
+	full := readAuditExport(t, f, "")
+	if len(full.entries) < 3 || full.manifest.Truncated {
+		t.Fatalf("full export: %d entries, truncated %v", len(full.entries), full.manifest.Truncated)
+	}
+	var ids [3]struct {
+		ID int64 `json:"id"`
+	}
+	for i := range ids {
+		if err := json.Unmarshal(full.entries[i], &ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every export records an event; the window ends before the first one.
+	window := "before=" + strconv.FormatInt(ids[0].ID+1, 10)
+	budget := auditExportBudget
+	t.Cleanup(func() { auditExportBudget = budget })
+
+	auditExportBudget = auditManifestRoom + len(full.lines[0]) + len(full.lines[1]) + 2
+	part := readAuditExport(t, f, window)
+	if len(part.lines) != 2 || part.lines[0] != full.lines[0] || part.lines[1] != full.lines[1] ||
+		!part.manifest.Truncated || part.manifest.NextBefore != ids[1].ID {
+		t.Fatalf("export at its budget: %d lines, manifest %+v", len(part.lines), part.manifest)
+	}
+	rest := readAuditExport(t, f, "before="+strconv.FormatInt(part.manifest.NextBefore, 10))
+	if len(rest.entries) == 0 || !bytes.Equal(rest.entries[0], full.entries[2]) {
+		t.Fatal("the continuation does not start with the first entry left out")
+	}
+
+	auditExportBudget = auditManifestRoom + len(full.lines[0])
+	response, body, err := f.request("GET", "/api/v1/core/audit/export.jsonl?"+window, f.token, "", "", nil, nil)
+	if err != nil || response.StatusCode != 422 {
+		t.Fatalf("export whose first entry exceeds the budget: %v %s %v", response, body, err)
+	}
+}
+
 func TestConvenienceRoutesAnswerWithoutSideEffects(t *testing.T) {
 	f := newIntegrationFixture(t)
 	csrf := f.app.Auth.CSRF(f.token, "session")

@@ -31,7 +31,7 @@ Backup work follows the purge pattern. The web role may insert an unclaimed requ
 
 ## Browser and request boundaries
 
-Every HTML response has a new CSP nonce. Scripts are local and nonce-authorized; styles/fonts/images/connect/worker/manifest are local. Frames and plugins are forbidden. HSTS, nosniff, frame denial, a restrictive permissions policy, and same-origin referrers are set. Production rejects an incorrect Host, untrusted HTTPS forwarding, cross-origin unsafe requests and cross-site Fetch Metadata.
+Every HTML response has a new CSP nonce. Scripts are local and nonce-authorized; styles/fonts/images/connect/worker/manifest are local. Frames and plugins are forbidden. HSTS, nosniff, frame denial, a restrictive permissions policy, same-origin referrers, and same-origin opener and resource policies (no cross-origin window keeps a reference to the app, and no other site can embed its responses) are set. Production rejects an incorrect Host, untrusted HTTPS forwarding, cross-origin unsafe requests and cross-site Fetch Metadata.
 
 The only unsafe route without these origin checks is `POST /share`, the share-target fallback: it reads no body, changes nothing and only redirects to `/share`. Shared files stay in the device cache until the member saves them through the normal CSRF-protected upload routes. Static assets are gzip-compressed; HTML and API responses are not, so secrets such as CSRF tokens are never compressed together with attacker-influenced text (BREACH).
 
