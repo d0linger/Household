@@ -1026,9 +1026,13 @@ func reclaimable(entry os.DirEntry, now time.Time) bool {
 }
 
 // removeStalePartials removes partial files of interrupted writes. A write in
-// progress keeps changing its file, and callers hold the repository lock.
+// progress keeps changing its file, and callers hold the repository lock. A
+// missing directory has none: a first offsite copy creates it.
 func removeStalePartials(directory string, now time.Time) error {
 	entries, err := os.ReadDir(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
