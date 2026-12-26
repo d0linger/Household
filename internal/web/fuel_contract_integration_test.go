@@ -275,7 +275,8 @@ func TestFuelContractRefusesEveryFuelRouteUntilAnInspectionPasses(t *testing.T) 
 // TestFuelContractHoldsBackFuelWorkerSteps ticks the real worker with the
 // contract hook false and then true: Fuel notifications, segment projections
 // and capture proposals wait for a current pass, and no Fuel table changes
-// while they wait.
+// while they wait. A notification scan whose verdict is withdrawn before it
+// commits stages nothing.
 func TestFuelContractHoldsBackFuelWorkerSteps(t *testing.T) {
 	f := newIntegrationFixture(t)
 	vehicle, series := fuelModuleNativeVehicle(t, f)
@@ -334,11 +335,163 @@ func TestFuelContractHoldsBackFuelWorkerSteps(t *testing.T) {
 			t.Errorf("a held-back tick changed %s", relation)
 		}
 	}
+	// The scan's start asks once and finds a pass; the verdict is withdrawn
+	// when it asks again before its commit.
+	asked := 0
+	f.app.Store.FuelContracts = func() bool { asked++; return asked == 1 }
+	staged, err := f.app.Store.StageFuelNotifications(f.ctx, 50)
+	f.app.Store.FuelContracts = nil
+	if err != nil || staged != 0 || asked != 2 {
+		t.Fatal("a notification scan whose verdict was withdrawn before its commit", staged, asked, err)
+	}
+	if got := observe(); got != before {
+		t.Fatalf("a notification scan committed after the verdict was withdrawn: %+v, before %+v", got, before)
+	}
 	tick(true)
 	// Recognition is disabled in the fixture, so the proposal is published as
 	// failed; the projection and the notification scan advanced.
 	if got := observe(); got.capture != "failed" || got.segments != "ready" || got.scans != 1 || got.phase != "maintenance" {
 		t.Fatalf("Fuel work did not run with a current pass: %+v", got)
+	}
+}
+
+// TestFuelContractHoldsBackCoreCapturesOfFuelFiles runs Core capture jobs of
+// Fuel files through the real worker, each stage with its own upload. While
+// the verdict is withdrawn the worker claims no Fuel capture but still runs a
+// recipe capture; a verdict withdrawn once a Fuel capture is leased publishes
+// nothing, with recognition disabled and enabled; and the failure recovery
+// leaves a failed Fuel capture extracting. With a current pass each Fuel
+// capture is published as before.
+func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
+	f := newIntegrationFixture(t)
+	vehicle, _ := fuelModuleNativeVehicle(t, f)
+	vid := store.String(vehicle["id"])
+	// The upload queues a Core capture job only while recognition is enabled.
+	f.app.Cfg.OCREnabled = true
+	upload := func() (string, string) {
+		t.Helper()
+		uploaded, _ := fuelContractUpload(t, f, vid, true)
+		capture := strings.TrimPrefix(uploaded.Header.Get("Location"), "/capture/")
+		if uploaded.StatusCode != http.StatusSeeOther || !value.ValidUUID(capture) {
+			t.Fatal("actual Fuel capture upload", uploaded.StatusCode, uploaded.Header.Get("Location"))
+		}
+		var job string
+		if err := f.owner.QueryRow(f.ctx, `SELECT id FROM core.jobs WHERE dedupe_key='capture/'||$1::text AND kind='capture_ocr' AND module_id='fuel'`, capture).Scan(&job); err != nil {
+			t.Fatal("the upload must queue a Core capture job of the Fuel file", err)
+		}
+		return capture, job
+	}
+	type coreCapture struct {
+		capture, job string
+		attempts     int
+		leased       bool
+	}
+	read := func(capture, job string) coreCapture {
+		t.Helper()
+		var c coreCapture
+		if err := f.owner.QueryRow(f.ctx, `SELECT c.state,j.state,j.attempts,coalesce(j.lease_until>clock_timestamp(),false)
+ FROM core.capture_jobs c,core.jobs j WHERE c.id=$1 AND j.id=$2`, capture, job).Scan(&c.capture, &c.job, &c.attempts, &c.leased); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	tick := func(recognition bool, contracts func() bool) {
+		t.Helper()
+		cfg := f.app.Cfg
+		cfg.OCREnabled = recognition
+		background := &worker.Worker{Pool: f.pool, Cfg: cfg, Log: f.app.Log, Contracts: contracts}
+		defer func() { _ = background.Close() }()
+		if err := background.Tick(f.ctx); err != nil {
+			t.Fatal("actual worker tick", err)
+		}
+	}
+	never := func() bool { return false }
+	always := func() bool { return true }
+	// untilLeased holds while the job waits and is withdrawn once the worker
+	// has leased it.
+	untilLeased := func(job string) func() bool {
+		return func() bool {
+			var state string
+			if err := f.owner.QueryRow(f.ctx, "SELECT state FROM core.jobs WHERE id=$1", job).Scan(&state); err != nil {
+				t.Error(err)
+				return false
+			}
+			return state != "running"
+		}
+	}
+	expire := func(job string) {
+		t.Helper()
+		// Owner-only fault injection stands in for the 60 seconds a held lease
+		// takes to run out.
+		if _, err := f.owner.Exec(f.ctx, "UPDATE core.jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1", job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	housekeeping := func() {
+		t.Helper()
+		if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.jobs(household_id,kind,dedupe_key) VALUES($1,'housekeeping','housekeeping/fixture/'||gen_random_uuid()::text)`, f.identity.HouseholdID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := coreCapture{capture: "extracting", job: "running", attempts: 1, leased: true}
+
+	// While the verdict is withdrawn the Fuel capture waits unclaimed, and a
+	// recipe capture runs.
+	capture, job := upload()
+	recipeJob, recipeCapture := seedCaptureWork(t, f, f.app.Store.States()["recipes"].Generation, "extracting", "pending", 0, false)
+	tick(false, never)
+	if got := read(capture, job); got != (coreCapture{capture: "extracting", job: "pending"}) {
+		t.Errorf("a Core capture of a Fuel file was claimed while the verdict was withdrawn: %+v", got)
+	}
+	if got := read(recipeCapture, recipeJob); got.capture != "review" || got.attempts != 1 {
+		t.Errorf("the recipe capture must keep running while Fuel captures wait: %+v", got)
+	}
+	tick(false, always)
+	if got := read(capture, job); got.capture != "review" || got.job != "paused" || got.attempts != 1 {
+		t.Errorf("the Fuel capture was not published once the verdict held: %+v", got)
+	}
+
+	// The verdict holds at the claim and is withdrawn once the job is leased:
+	// with recognition disabled nothing is published.
+	capture, job = upload()
+	tick(false, untilLeased(job))
+	if got := read(capture, job); got != held {
+		t.Errorf("a Fuel capture was published after the verdict was withdrawn: %+v", got)
+	}
+	expire(job)
+	tick(false, always)
+	if got := read(capture, job); got.capture != "review" || got.job != "paused" || got.attempts != 2 {
+		t.Errorf("the held Fuel capture was not published by a later attempt with a current pass: %+v", got)
+	}
+
+	// The same with recognition enabled: its result is not published.
+	capture, job = upload()
+	tick(true, untilLeased(job))
+	if got := read(capture, job); got != held {
+		t.Errorf("a recognized Fuel capture was published after the verdict was withdrawn: %+v", got)
+	}
+	expire(job)
+	tick(true, always)
+	if got := read(capture, job); got.capture != "review" || got.job != "done" || got.attempts != 2 {
+		t.Errorf("the held recognized Fuel capture was not published by a later attempt with a current pass: %+v", got)
+	}
+
+	// The failure recovery leaves a failed Fuel capture extracting while the
+	// verdict is withdrawn and reviews it once the verdict holds.
+	capture, job = upload()
+	// Owner-only fault injection leaves the job as an expired last attempt.
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.jobs SET state='failed',attempts=max_attempts,finished_at=clock_timestamp() WHERE id=$1", job); err != nil {
+		t.Fatal(err)
+	}
+	housekeeping()
+	tick(false, never)
+	if got := read(capture, job); got.capture != "extracting" {
+		t.Errorf("the failure recovery reviewed a Fuel capture while the verdict was withdrawn: %+v", got)
+	}
+	housekeeping()
+	tick(false, always)
+	if got := read(capture, job); got.capture != "review" {
+		t.Errorf("the failure recovery did not review the failed Fuel capture once the verdict held: %+v", got)
 	}
 }
 

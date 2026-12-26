@@ -36,10 +36,11 @@ type Worker struct {
 	Admit func() (func(), bool)
 	// Contracts reports whether the database contract is known to hold, the
 	// verdict the web process follows for Fuel routes. Fuel projections,
-	// capture proposals and the staging of Fuel notifications skip a tick
-	// while it reports false; derived segments and capture proposals are
-	// committed only if it still reports true once they are ready. Nil holds
-	// nothing back, as with Admit.
+	// capture proposals, Core captures of Fuel files and the staging of Fuel
+	// notifications skip a tick while it reports false; derived segments,
+	// capture proposals, Core captures of Fuel files and staged Fuel
+	// notifications are committed only if it still reports true once they are
+	// ready. Nil holds nothing back, as with Admit.
 	Contracts func() bool
 	scan      directoryScan
 }
@@ -47,12 +48,17 @@ type Worker struct {
 // errPaused reports work skipped because a live restore pauses the app.
 var errPaused = errors.New("paused by a live restore")
 
+// fuelHeld reports whether Contracts holds Fuel work back right now.
+func (w *Worker) fuelHeld() bool {
+	return w.Contracts != nil && !w.Contracts()
+}
+
 // fuelWork runs a Fuel step only while the database contract is known to
 // hold. A held-back step succeeds without doing anything: a failure would be
 // logged and counted on every tick of an expected wait.
 func (w *Worker) fuelWork(run func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
-		if w.Contracts != nil && !w.Contracts() {
+		if w.fuelHeld() {
 			return nil
 		}
 		return run(ctx)
@@ -397,11 +403,15 @@ func (w *Worker) outbox(ctx context.Context) error {
 	_, err := audit.Exec(ctx, w.Pool, `INSERT INTO core.event_deliveries(event_id,consumer_id,state,delivered_at) SELECT e.id,'local-projections-v1','done',now() FROM core.outbox_events e JOIN core.module_states m ON m.household_id=e.household_id AND m.module_id=e.module_id AND m.state='enabled' AND m.data_generation=e.module_generation WHERE NOT EXISTS(SELECT 1 FROM core.event_deliveries d WHERE d.event_id=e.id AND d.consumer_id='local-projections-v1') ORDER BY e.created_at LIMIT 100 ON CONFLICT DO NOTHING`)
 	return err
 }
+
+// job claims and runs one due job. While Contracts holds Fuel work back, it
+// claims no Core capture of a Fuel file, as the Fuel steps wait; every other
+// job keeps running.
 func (w *Worker) job(ctx context.Context, exhausted []string) (kind string, jobErr error) {
 	ctx = audit.WithSystem(ctx, "worker")
 	lease := value.UUID()
 	var id string
-	err := w.Pool.QueryRow(ctx, `WITH candidate AS(SELECT j.id FROM core.jobs j WHERE NOT (kind=ANY($2::text[])) AND kind NOT IN('energy_adapter','notification_push_v1','pantry_notification_scan_v1','pantry_low_stock_scan_v1','fuel_notification_scan_v1','finance_notification_scan_v1','meter_notification_scan_v1','document_notification_scan_v1','mealplan_notification_scan_v1','security_notification_source_v1') AND ((state='pending' AND available_at<=now()) OR (state='running' AND lease_until<now())) AND attempts<max_attempts AND (module_id IS NULL OR EXISTS(SELECT 1 FROM core.module_states m WHERE m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation)) ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE core.jobs j SET state='running',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.kind`, lease, exhausted).Scan(&id, &kind)
+	err := w.Pool.QueryRow(ctx, `WITH candidate AS(SELECT j.id FROM core.jobs j WHERE NOT (kind=ANY($2::text[])) AND NOT ($3::boolean AND kind='capture_ocr' AND module_id='fuel') AND kind NOT IN('energy_adapter','notification_push_v1','pantry_notification_scan_v1','pantry_low_stock_scan_v1','fuel_notification_scan_v1','finance_notification_scan_v1','meter_notification_scan_v1','document_notification_scan_v1','mealplan_notification_scan_v1','security_notification_source_v1') AND ((state='pending' AND available_at<=now()) OR (state='running' AND lease_until<now())) AND attempts<max_attempts AND (module_id IS NULL OR EXISTS(SELECT 1 FROM core.module_states m WHERE m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation)) ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE core.jobs j SET state='running',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.kind`, lease, exhausted, w.fuelHeld()).Scan(&id, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -497,7 +507,7 @@ func (w *Worker) run(ctx context.Context, id, kind, lease string) (jobErr error)
 	if err = expireJobs(ctx, tx); err != nil {
 		return err
 	}
-	if err = reviewCaptures(ctx, tx, nil, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."); err != nil {
+	if err = reviewCaptures(ctx, tx, nil, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen.", w.fuelHeld()); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", id, lease); err != nil {
@@ -580,7 +590,7 @@ func (w *Worker) failJob(ctx context.Context, id, lease string) error {
 	if err = recordJobFailure(ctx, tx, id, "worker_job_failed"); err != nil {
 		return err
 	}
-	if err = reviewCaptures(ctx, tx, &id, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."); err != nil {
+	if err = reviewCaptures(ctx, tx, &id, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen.", w.fuelHeld()); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -641,16 +651,18 @@ func expireJobs(ctx context.Context, tx pgx.Tx) error {
 
 // The caller holds the household barrier, so pause/purge cannot invalidate the
 // generation or attachment between checking the job and exposing manual review.
-func reviewCaptures(ctx context.Context, tx pgx.Tx, jobID *string, state, message string) error {
+// holdFuel leaves Core captures of Fuel files extracting while Contracts holds
+// Fuel work back; a later housekeeping run with a current pass reviews them.
+func reviewCaptures(ctx context.Context, tx pgx.Tx, jobID *string, state, message string, holdFuel bool) error {
 	_, err := tx.Exec(ctx, `UPDATE core.capture_jobs c SET state='review',source_text=$3
 		FROM core.jobs j,core.module_states m,core.attachments a
-		WHERE ($1::uuid IS NULL OR j.id=$1) AND j.kind='capture_ocr' AND j.state=$2
+		WHERE ($1::uuid IS NULL OR j.id=$1) AND j.kind='capture_ocr' AND j.state=$2 AND NOT ($4::boolean AND c.module_id='fuel')
 		AND c.id::text=j.payload->>'capture_id' AND c.state='extracting'
 		AND c.household_id=j.household_id AND c.module_id=j.module_id AND c.module_generation=j.module_generation
 		AND m.household_id=c.household_id AND m.module_id=c.module_id AND m.state='enabled' AND m.data_generation=c.module_generation
 		AND a.id=c.source_attachment_id AND a.household_id=c.household_id AND a.module_id=c.module_id
 		AND a.module_generation=c.module_generation AND a.state='ready'
 		AND NOT EXISTS(SELECT 1 FROM core.finance_origin_resources f WHERE f.household_id=c.household_id
-		AND f.resource_type='capture' AND f.resource_id=c.id)`, jobID, state, message)
+		AND f.resource_type='capture' AND f.resource_id=c.id)`, jobID, state, message, holdFuel)
 	return err
 }

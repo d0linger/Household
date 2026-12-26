@@ -21,7 +21,12 @@ type fuelNotificationCursor struct {
 
 // StageFuelNotifications advances one bounded durable page, committing its
 // observations, intents and cursor together. Jobs are consumed only here.
+// While the database contract is not known to hold it stages nothing, and a
+// page whose verdict is withdrawn before it commits is rolled back.
 func (s *Store) StageFuelNotifications(ctx context.Context, limit int) (int, error) {
+	if s.fuelContractHeld() {
+		return 0, nil
+	}
 	limit = max(1, min(limit, 50))
 	ctx, cancel := context.WithTimeout(audit.WithSystem(ctx, "worker"), 15*time.Second)
 	defer cancel()
@@ -151,6 +156,12 @@ func (s *Store) StageFuelNotifications(ctx context.Context, limit int) (int, err
 	_, err = tx.Exec(ctx, `UPDATE core.jobs SET payload=$2,available_at=clock_timestamp(),attempts=0 WHERE id=$1`, job, raw)
 	if err != nil {
 		return 0, err
+	}
+	if s.fuelContractHeld() {
+		// The verdict was withdrawn while the page was read and staged: the
+		// deferred rollback discards its observations, intents and cursor,
+		// and the scan stays due for a tick with a current pass.
+		return 0, nil
 	}
 	return 1, tx.Commit(ctx)
 }
