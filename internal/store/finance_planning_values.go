@@ -9,6 +9,7 @@ import (
 
 	"household/internal/auth"
 	"household/internal/finance"
+	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -161,7 +162,7 @@ func financeContributionCommand(ctx context.Context, tx pgx.Tx, id auth.Identity
 		if err := decodeFinancePayload(c.Payload, &in); err != nil {
 			return nil, err
 		}
-		if c.Version != 0 || !finance.CivilDate(in.OccurredOn) || !financeText(in.Note, 0, 1000) {
+		if c.Version != 0 || !value.Date(in.OccurredOn) || !financeText(in.Note, 0, 1000) {
 			return nil, Invalid{"Ausgleich des Beitrags als neue geprüfte Tatsache erfassen"}
 		}
 		original, err := financeSupportRecord(ctx, tx, id, scope, "goal_contributions", in.OriginalID, true)
@@ -191,7 +192,7 @@ func financeContributionCommand(ctx context.Context, tx pgx.Tx, id auth.Identity
 		return nil, err
 	}
 	amount, err := finance.ParseMinor(in.AmountMinor)
-	if err != nil || amount <= 0 || !finance.CivilDate(in.OccurredOn) || !financeText(in.Note, 0, 1000) ||
+	if err != nil || amount <= 0 || !value.Date(in.OccurredOn) || !financeText(in.Note, 0, 1000) ||
 		in.ContributionKind != "planned" && in.ContributionKind != "manual_recorded" && in.ContributionKind != "ledger_recorded" {
 		return nil, Invalid{"Beitragsart, Datum und positiven Zielbetrag prüfen"}
 	}

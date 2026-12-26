@@ -121,7 +121,7 @@ func TestFuelModuleCaptureLeaseProposalAndExplicitPhotoConfirmation(t *testing.T
 }
 
 func TestFuelModuleCaptureRechecksAuthorityAndBoundedFailure(t *testing.T) {
-	for _, test := range []string{"revoked_session", "changed_attachment", "disabled_extractor", "oversized_output", "failed_extractor"} {
+	for _, test := range []string{"revoked_session", "changed_attachment", "disabled_extractor", "oversized_output", "too_many_lines", "failed_extractor"} {
 		t.Run(test, func(t *testing.T) {
 			f := newIntegrationFixture(t)
 			vehicle, series := fuelModuleNativeVehicle(t, f)
@@ -145,6 +145,8 @@ func TestFuelModuleCaptureRechecksAuthorityAndBoundedFailure(t *testing.T) {
 					}
 				case "oversized_output":
 					return strings.Repeat("1", 65537), nil
+				case "too_many_lines":
+					return strings.Repeat("Zeile\n", 1000) + "Zeile", nil
 				case "failed_extractor":
 					return "must not persist partial text", errors.New("synthetic extraction failure")
 				}
@@ -160,12 +162,42 @@ func TestFuelModuleCaptureRechecksAuthorityAndBoundedFailure(t *testing.T) {
 			if called == (test == "disabled_extractor") {
 				t.Fatal("extractor enablement boundary", test, called)
 			}
-			var state, text, proposal string
+			limit := test == "oversized_output" || test == "too_many_lines"
+			var state, text, proposal, jobVersion string
 			var facts, caps int
-			err = f.owner.QueryRow(f.ctx, `SELECT state,source_text,suggestions::text,(SELECT count(*) FROM fuel.odometer_observations),
- (SELECT count(*) FROM fuel.capture_transitions) FROM fuel.capture_jobs WHERE id=$1`, job.RecordID).Scan(&state, &text, &proposal, &facts, &caps)
-			if err != nil || state == "review" || text != "" || facts != 0 || caps != 0 {
+			err = f.owner.QueryRow(f.ctx, `SELECT state,source_text,suggestions::text,version::text,(SELECT count(*) FROM fuel.odometer_observations),
+ (SELECT count(*) FROM fuel.capture_transitions) FROM fuel.capture_jobs WHERE id=$1`, job.RecordID).Scan(&state, &text, &proposal, &jobVersion, &facts, &caps)
+			if err != nil || (state == "review") != limit || text != "" || facts != 0 || caps != 0 {
 				t.Fatal("failed or unauthorized OCR published content/facts", state, text, proposal, facts, caps, err)
+			}
+			confirmation := store.Record{"job_id": job.RecordID, "job_version": jobVersion,
+				"values": store.Record{"observed_on": "2026-02-01", "reading": "999", "notes": "SYNTHETIC reading taken from the original"}}
+			if limit {
+				// Output no retry can use goes to manual review after one attempt:
+				// an empty proposal that only values read from the original confirm.
+				var code, source, required string
+				var attempts int
+				var empty, warned bool
+				if err = f.owner.QueryRow(f.ctx, `SELECT coalesce(error_code,''),attempts,coalesce(suggestions->>'source',''),
+ suggestions->'values'='{"odometer":null}'::jsonb AND suggestions->'candidates'='{}'::jsonb,coalesce(suggestions->>'requires_confirmation',''),
+ jsonb_path_exists(warnings,'$[*] ? (@.code == "ocr_output_limit")') FROM fuel.capture_jobs WHERE id=$1`, job.RecordID).
+					Scan(&code, &attempts, &source, &empty, &required, &warned); err != nil ||
+					code != "" || attempts != 1 || source != "manual_review" || !empty || required != "true" || !warned {
+					t.Fatal("unusable OCR output was not sent to manual review at once", code, attempts, source, empty, required, warned, proposal, err)
+				}
+				accepted, _, _ := fuelModuleNativeApply(t, f, "capture.confirm", vid, "", 0, confirmation, nil)
+				var exact bool
+				var capture, sourceKind string
+				if err = f.pool.QueryRow(f.ctx, "SELECT reading=999,capture_job_id::text,source_kind FROM fuel.odometer_observations WHERE id=$1", accepted.RecordID).
+					Scan(&exact, &capture, &sourceKind); err != nil || !exact || capture != job.RecordID || sourceKind != "photo" {
+					t.Fatal("manual review of unusable OCR output did not confirm the explicit reading", exact, capture, sourceKind, err)
+				}
+			}
+			if test == "disabled_extractor" || test == "failed_extractor" {
+				// Confirmation stays limited to jobs in review.
+				if _, err = f.app.Store.FuelModulePreview(f.ctx, f.identity, fuelModuleNativeCommand(t, f, "capture.confirm", vid, "", 0, confirmation, nil)); !errors.Is(err, store.ErrConflict) {
+					t.Fatal("a failed capture job accepted a confirmation", state, err)
+				}
 			}
 		})
 	}

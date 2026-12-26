@@ -150,6 +150,10 @@ func fuelModuleNormalizeCoreCommand(action string, input map[string]json.RawMess
 		if (String(out["odometer"]) == "") != (String(out["odometer_series_id"]) == "") {
 			return nil, nil, Invalid{"Kilometerstand zusammen mit seiner Zählerreihe angeben"}
 		}
+		// Checked while normalizing, so the review refuses it as the save does.
+		if String(out["next_due_odometer"]) != "" && String(out["odometer_series_id"]) == "" {
+			return nil, nil, Invalid{"Nächstes Kilometerziel benötigt die ausdrücklich bestätigte Zählerreihe"}
+		}
 	case "vehicle.link_document":
 		if err := require("document_id"); err != nil {
 			return nil, nil, err
@@ -204,8 +208,10 @@ func fuelModuleCoreRecord(ctx context.Context, tx pgx.Tx, id auth.Identity, enti
 	// Costs are append-only for the runtime role. The operation serializes Fuel
 	// changes through household_state; a row lock must not require UPDATE rights
 	// on immutable facts. BeginMutation also prevents concurrent owner purging.
+	// As in fuelModuleFact, the lock allows the key share locks of foreign key
+	// checks: the notification scan inserts observations referencing a plan.
 	if lock && entity != "vehicle_costs" {
-		query += " FOR UPDATE NOWAIT"
+		query += " FOR NO KEY UPDATE NOWAIT"
 	}
 	var raw []byte
 	err := tx.QueryRow(ctx, query, id.HouseholdID, rid).Scan(&raw)
@@ -492,9 +498,6 @@ func (s *Store) fuelModuleApplyCoreCommand(ctx context.Context, tx pgx.Tx, id au
 			return nil, err
 		}
 		continuing := String(data["next_due_on"]) != "" || String(data["next_due_odometer"]) != ""
-		if String(data["next_due_odometer"]) != "" && String(data["odometer_series_id"]) == "" {
-			return nil, Invalid{"Nächstes Kilometerziel benötigt die ausdrücklich bestätigte Zählerreihe"}
-		}
 		err = tx.QueryRow(ctx, `UPDATE fuel.maintenance_plans AS t SET cycle=cycle+1,active=$4,
  due_on=CASE WHEN $4 THEN $5::date ELSE due_on END,due_odometer=CASE WHEN $4 THEN $6::numeric ELSE due_odometer END,
  odometer_series_id=CASE WHEN $6::numeric IS NOT NULL THEN $7::uuid ELSE odometer_series_id END,version=version+1,updated_at=clock_timestamp()

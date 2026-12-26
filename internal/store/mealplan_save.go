@@ -129,10 +129,10 @@ func (s *Store) savePlanningMeal(ctx context.Context, tx pgx.Tx, id auth.Identit
 			return nil, err
 		}
 	}
-	if len(selected) > 0 || in.Meal.Kind != "recipe" {
-		if _, err = tx.Exec(ctx, "DELETE FROM core.resource_links WHERE household_id=$1 AND source_module='mealplan' AND source_type='meals' AND source_id=$2 AND relation='meal_recipe' AND NOT(target_id=ANY($3::uuid[]))", id.HouseholdID, mid, recipes); err != nil {
-			return nil, err
-		}
+	// Components not selected again were removed above, so their recipe links
+	// go too, including every link when a recipe meal keeps no component.
+	if _, err = tx.Exec(ctx, "DELETE FROM core.resource_links WHERE household_id=$1 AND source_module='mealplan' AND source_type='meals' AND source_id=$2 AND relation='meal_recipe' AND NOT(target_id=ANY($3::uuid[]))", id.HouseholdID, mid, recipes); err != nil {
+		return nil, err
 	}
 	for position, item := range selected {
 		input := item.input

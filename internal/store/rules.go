@@ -240,9 +240,20 @@ func (s *Store) validateDomain(ctx context.Context, tx pgx.Tx, id auth.Identity,
 		}
 		var initial, previous string
 		var rollover *string
-		var installed time.Time
-		var removed *time.Time
-		err := tx.QueryRow(ctx, "SELECT initial_reading::text,rollover_value::text,installed_on,removed_on FROM meters.devices WHERE household_id=$1 AND id=$2 FOR UPDATE", id.HouseholdID, data["device_id"]).Scan(&initial, &rollover, &installed, &removed)
+		err := tx.QueryRow(ctx, "SELECT initial_reading::text,rollover_value::text FROM meters.devices WHERE household_id=$1 AND id=$2 FOR UPDATE", id.HouseholdID, data["device_id"]).Scan(&initial, &rollover)
+		if err != nil {
+			return err
+		}
+		// The device period of the register is the window the reading trigger
+		// enforces. It starts at local midnight of the installation day and
+		// ends at local midnight after the removal day, in the register's time
+		// zone, not in UTC.
+		var started time.Time
+		var ended *time.Time
+		err = tx.QueryRow(ctx, "SELECT started_at,ended_at FROM meters.device_registers WHERE household_id=$1 AND register_id=$2 AND device_id=$3", id.HouseholdID, register, data["device_id"]).Scan(&started, &ended)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return bad("Ablesung liegt außerhalb der Gerätelaufzeit")
+		}
 		if err != nil {
 			return err
 		}
@@ -266,7 +277,7 @@ func (s *Store) validateDomain(ctx context.Context, tx pgx.Tx, id auth.Identity,
 				return bad("Zeitpunkt innerhalb der letzten 30 Jahre und vor dem 29. Dezember 2200 (UTC) angeben")
 			}
 		}
-		if measured.Before(installed) || removed != nil && measured.After(removed.Add(24*time.Hour)) {
+		if measured.Before(started) || ended != nil && measured.After(*ended) {
 			return bad("Ablesung liegt außerhalb der Gerätelaufzeit")
 		}
 		reading := quantity("value")
@@ -331,8 +342,15 @@ func (s *Store) validateDomain(ctx context.Context, tx pgx.Tx, id auth.Identity,
 			}
 		}
 		if rid != "" {
+			// The device period is built as the reading trigger builds it: from
+			// local midnight of the installation day to local midnight after
+			// the removal day, inclusive, in each register's zone. A reading at
+			// that end instant belongs to the period.
 			var violates bool
-			err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM meters.readings WHERE household_id=$1 AND device_id=$2 AND (measured_at::date<$3::date OR measured_at::date>nullif($4,'')::date OR (nullif($5,'')::numeric IS NULL AND value<$6::numeric) OR value>=nullif($5,'')::numeric))", id.HouseholdID, rid, String(data["installed_on"]), String(data["removed_on"]), String(data["rollover_value"]), String(data["initial_reading"])).Scan(&violates)
+			err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM meters.readings x JOIN meters.registers r ON r.household_id=x.household_id AND r.id=x.register_id
+ WHERE x.household_id=$1 AND x.device_id=$2 AND (x.measured_at<(($3::date)::timestamp AT TIME ZONE r.timezone)
+ OR x.measured_at>(((nullif($4,'')::date)+1)::timestamp AT TIME ZONE r.timezone)
+ OR (nullif($5,'')::numeric IS NULL AND x.value<$6::numeric) OR x.value>=nullif($5,'')::numeric))`, id.HouseholdID, rid, String(data["installed_on"]), String(data["removed_on"]), String(data["rollover_value"]), String(data["initial_reading"])).Scan(&violates)
 			if err != nil {
 				return err
 			}

@@ -118,8 +118,8 @@ func (s *Store) listFinancial(ctx context.Context, id auth.Identity, e module.En
 	}
 	rows, err := tx.Query(ctx, "SELECT to_jsonb(t) FROM "+pgx.Identifier{"expenses", e.ID}.Sanitize()+
 		" t WHERE t.household_id=$1 AND ($2='' OR t."+pgx.Identifier{e.Primary}.Sanitize()+
-		"::text ILIKE $3) AND "+predicate+" ORDER BY t.created_at DESC,t.id DESC LIMIT $4 OFFSET $5",
-		append([]any{scope.householdID, query, "%" + query + "%", limit, offset}, args...)...)
+		"::text ILIKE $3 ESCAPE '\\') AND "+predicate+" ORDER BY t.created_at DESC,t.id DESC LIMIT $4 OFFSET $5",
+		append([]any{scope.householdID, query, "%" + likeEscape(query) + "%", limit, offset}, args...)...)
 	if err != nil {
 		return nil, err
 	}

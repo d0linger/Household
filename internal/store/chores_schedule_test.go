@@ -66,3 +66,38 @@ func TestChoreCalendarCandidatesRespectVersionWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestChoreLegacySuccessorResolvesFoldsLikeTheWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name, due, zone string
+		days            int
+		want            string
+	}{
+		{"autumn fold takes the earlier instant", "2026-10-24T02:30:00+02:00", "Europe/Berlin", 1, "2026-10-25T00:30:00Z"},
+		{"spring gap moves forward", "2026-03-28T02:30:00+01:00", "Europe/Berlin", 1, "2026-03-29T01:30:00Z"},
+		{"ordinary week keeps the wall clock across the change", "2026-10-20T09:00:00+02:00", "Europe/Berlin", 7, "2026-10-27T08:00:00Z"},
+		{"seconds stay", "2026-10-20T09:00:42+02:00", "Europe/Berlin", 1, "2026-10-21T07:00:42Z"},
+		// A computed successor is not workspace input: the 1900–2200 input
+		// range must not fail the completion, and the fold policy still holds.
+		{"successor after 2200", "2200-12-31T09:00:00+01:00", "Europe/Berlin", 1, "2201-01-01T08:00:00Z"},
+		{"autumn fold after 2200 takes the earlier instant", "2201-10-24T02:30:00+02:00", "Europe/Berlin", 1, "2201-10-25T00:30:00Z"},
+		{"spring gap after 2200 moves forward", "2201-03-28T02:30:00+01:00", "Europe/Berlin", 1, "2201-03-29T01:30:00Z"},
+		// Monrovia moved from -0:44:30 to GMT on 1972-01-07, so that day's
+		// gap ends inside a minute: 00:44:40 is a valid wall time, although
+		// 00:44 is not.
+		{"seconds after a gap that ends inside a minute", "1972-01-06T01:29:10Z", "Africa/Monrovia", 1, "1972-01-07T00:44:40Z"},
+		{"seconds inside a gap that ends inside a minute", "1972-01-06T01:28:50Z", "Africa/Monrovia", 1, "1972-01-07T01:28:50Z"},
+		{"seconds in an autumn fold take the earlier instant", "2026-10-24T02:30:15+02:00", "Europe/Berlin", 1, "2026-10-25T00:30:15Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			due, err := time.Parse(time.RFC3339, tc.due)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := choreLegacySuccessorDue(due, tc.zone, tc.days)
+			if err != nil || got.UTC().Format(time.RFC3339) != tc.want {
+				t.Fatalf("choreLegacySuccessorDue(%s, %d) = %v %v, want %s", tc.due, tc.days, got.UTC(), err, tc.want)
+			}
+		})
+	}
+}

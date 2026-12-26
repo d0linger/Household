@@ -150,6 +150,22 @@ func TestSchemaAndExternalProfiles(t *testing.T) {
 	}
 }
 
+// Tandoor's default export is an outer ZIP of per-recipe ZIPs that each hold
+// recipe.json, with the ingredients nested in the steps.
+func TestParseTandoorZIPReadsStepIngredients(t *testing.T) {
+	t.Parallel()
+	archive := zipBytes(t, "17.zip", zipBytes(t, "recipe.json", []byte(tandoorExport)))
+	items, err := ParseTandoorZIP(archive)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("Tandoor export ZIP: %+v, %v", items, err)
+	}
+	got := items[0].Ingredients
+	if len(got) != 4 || got[0] != (Ingredient{Name: "Tomate", Quantity: "2", Unit: "piece"}) ||
+		got[1] != (Ingredient{Name: "Basilikum", QuantityNote: "1 Bund (Einheit aus Quelle prüfen); frisch"}) {
+		t.Fatalf("Tandoor step ingredients: %+v", got)
+	}
+}
+
 func TestArchiveTraversalAndNestedZIPRejected(t *testing.T) {
 	t.Parallel()
 	if _, err := ParseTandoorZIP(zipBytes(t, "../recipe.json", []byte(`{"name":"bad"}`))); err == nil {

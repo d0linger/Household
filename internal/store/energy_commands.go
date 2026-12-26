@@ -35,6 +35,9 @@ var energyCommandFields = map[string][]string{
 	"import.apply":   {"confirmed"},
 }
 
+// energyBillAmountLimit is the largest Finance entry amount in cents.
+const energyBillAmountLimit = 1000000000000
+
 func energyNormalize(in EnergyCommand) (Record, error) {
 	fields, exists := energyCommandFields[in.Action]
 	if slices.Contains(fields, "register_id") {
@@ -96,6 +99,11 @@ func energyNormalize(in EnergyCommand) (Record, error) {
 			amount, err := strconv.ParseInt(text, 10, 64)
 			if err != nil || amount < 1 || amount > 9000000000000000 || strconv.FormatInt(amount, 10) != text {
 				return nil, Invalid{"Positiven Betrag als ganze Centzahl angeben"}
+			}
+			// A bill becomes a Finance entry on hand-off, and an entry holds at
+			// most 1e12 cents. Refuse a larger bill here instead of at hand-off.
+			if in.Action == "bill.save" && amount > energyBillAmountLimit {
+				return nil, Invalid{"Rechnungsbetrag höchstens 10 Milliarden Euro angeben"}
 			}
 		}
 		out[name] = text

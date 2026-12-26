@@ -9,6 +9,7 @@ import (
 
 	"household/internal/auth"
 	chore "household/internal/chores"
+	"household/internal/civiltime"
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
@@ -347,15 +348,32 @@ func choreSingleEdit(ctx context.Context, tx pgx.Tx, id auth.Identity, current, 
 }
 
 func (s *Store) choreLegacySuccessor(ctx context.Context, tx pgx.Tx, id auth.Identity, current Record, generation int64) error {
+	var due time.Time
+	var zone string
+	var days int
+	err := tx.QueryRow(ctx, `SELECT occurrence.due_at,template.timezone,template.repeat_days FROM chores.task_occurrences occurrence
+ JOIN chores.task_templates template ON template.household_id=occurrence.household_id AND template.id=occurrence.template_id
+ WHERE occurrence.household_id=$1 AND occurrence.id=$2 AND template.active AND template.repeat_days>0`, id.HouseholdID, current["id"]).Scan(&due, &zone, &days)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	next, err := choreLegacySuccessorDue(due, zone, days)
+	if err != nil {
+		return err
+	}
+	// The key keeps its historical local-timestamp text, so a retried
+	// completion still finds the successor it already created.
 	var raw []byte
-	err := tx.QueryRow(ctx, `INSERT INTO chores.task_occurrences AS next(household_id,template_id,occurrence_key,due_at,assignee_id,created_by)
+	err = tx.QueryRow(ctx, `INSERT INTO chores.task_occurrences AS next(household_id,template_id,occurrence_key,due_at,assignee_id,created_by)
  SELECT occurrence.household_id,occurrence.template_id,
  ((occurrence.due_at AT TIME ZONE template.timezone)+make_interval(days=>template.repeat_days))::text,
- ((occurrence.due_at AT TIME ZONE template.timezone)+make_interval(days=>template.repeat_days)) AT TIME ZONE template.timezone,
- occurrence.assignee_id,$3 FROM chores.task_occurrences occurrence JOIN chores.task_templates template
+ $4::timestamptz,occurrence.assignee_id,$3 FROM chores.task_occurrences occurrence JOIN chores.task_templates template
  ON template.household_id=occurrence.household_id AND template.id=occurrence.template_id
  WHERE occurrence.household_id=$1 AND occurrence.id=$2 AND template.active AND template.repeat_days>0
- ON CONFLICT(template_id,occurrence_key) DO NOTHING RETURNING to_jsonb(next)`, id.HouseholdID, current["id"], id.UserID).Scan(&raw)
+ ON CONFLICT(template_id,occurrence_key) DO NOTHING RETURNING to_jsonb(next)`, id.HouseholdID, current["id"], id.UserID, next).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -367,4 +385,25 @@ func (s *Store) choreLegacySuccessor(ctx context.Context, tx pgx.Tx, id auth.Ide
 		return err
 	}
 	return s.publishChoreOccurrence(ctx, tx, id, record, generation, false)
+}
+
+// choreLegacySuccessorDue moves a legacy repeating chore by whole local days
+// and resolves the new wall time, seconds included, like the chores
+// workspace: the earlier instant in a fold and forward across a gap.
+// PostgreSQL's AT TIME ZONE would pick the later instant in a fold. The
+// successor day is computed, not entered, so the workspace's 1900–2200 input
+// range does not apply to it.
+func choreLegacySuccessorDue(due time.Time, zone string, days int) (time.Time, error) {
+	location, err := time.LoadLocation(zone)
+	if err != nil || days < 1 {
+		return time.Time{}, Invalid{"Zeitzone prüfen"}
+	}
+	local := due.In(location)
+	wall := time.Date(local.Year(), local.Month(), local.Day()+days, local.Hour(), local.Minute(), local.Second(), 0, time.UTC)
+	next, _, err := civiltime.ResolveWall(wall, location)
+	if err != nil {
+		return time.Time{}, Invalid{err.Error()}
+	}
+	// Transitions fall on whole seconds, so the fraction cannot cross one.
+	return next.Add(time.Duration(local.Nanosecond())), nil
 }

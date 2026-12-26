@@ -76,7 +76,7 @@ func (s *Store) SaveExpense(ctx context.Context, id auth.Identity, key, requestI
 	}
 	defer rollback(tx)
 	var scope ExpenseBundle
-	if err = readExpenseBundleScope(ctx, tx, id, &scope); err != nil {
+	if _, err = readExpenseBundleScope(ctx, tx, id, &scope); err != nil {
 		return ExpenseEditReceipt{}, err
 	}
 	if scope.Currency != "EUR" {
@@ -104,8 +104,9 @@ func (s *Store) SaveExpense(ctx context.Context, id auth.Identity, key, requestI
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return ExpenseEditReceipt{}, err
 	}
+	var access financialAccess
 	if draft.EntryID != "" {
-		if _, err = lockFinancialPolicy(ctx, tx, id, "entries", draft.EntryID, financialEdit); err != nil {
+		if access, err = lockFinancialPolicy(ctx, tx, id, "entries", draft.EntryID, financialEdit); err != nil {
 			return ExpenseEditReceipt{}, shoppingContention(err)
 		}
 	}
@@ -115,12 +116,9 @@ func (s *Store) SaveExpense(ctx context.Context, id auth.Identity, key, requestI
 	}
 	if draft.EntryID != "" {
 		// RC takes a new snapshot after parent/child locks: the complete binding
-		// set must still agree before reconciling or exposing financial facts.
-		currentScope, scopeErr := readFinancialScope(ctx, tx, id)
-		if scopeErr != nil {
-			return ExpenseEditReceipt{}, scopeErr
-		}
-		if _, err = readFinancialAccessVersion(ctx, tx, currentScope, draft.EntryID); err != nil {
+		// set must still grant the edit, under the policy already held, before
+		// reconciling or exposing financial facts.
+		if err = recheckFinancialTarget(ctx, tx, id, "entries", draft.EntryID, financialEdit, access); err != nil {
 			return ExpenseEditReceipt{}, err
 		}
 	}

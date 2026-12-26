@@ -7,7 +7,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"household/internal/finance"
 	"household/internal/value"
 )
 
@@ -87,7 +86,7 @@ func validateFinanceQuery(q FinanceQuery) error {
 			return Invalid{"Gültigen Monat auswählen"}
 		}
 	}
-	if q.From != "" && !finance.CivilDate(q.From) || q.To != "" && !finance.CivilDate(q.To) ||
+	if q.From != "" && !value.Date(q.From) || q.To != "" && !value.Date(q.To) ||
 		q.From != "" && q.To != "" && q.From > q.To ||
 		q.State != "" && !slices.Contains([]string{"draft", "posted", "refunded", "reversed", "corrected"}, q.State) {
 		return Invalid{"Zeitraum und Buchungszustand prüfen"}
@@ -102,7 +101,7 @@ func validateFinanceQuery(q FinanceQuery) error {
 	}
 	if q.Goal != "" && (q.Pane != "planning" || q.Section != "contributions" || q.ID != "") ||
 		q.Pane == "planning" && q.Section == "contributions" && q.Goal == "" && q.ID == "" ||
-		q.ID != "" && q.Cursor != "" && (q.Pane != "accounts" || q.Section != "") {
+		q.ID != "" && q.Cursor != "" && (q.Pane != "accounts" || q.Section != "" && q.Section != "reconciliations") {
 		return Invalid{"Beitragsliste, Zieldetail und Seitenauswahl getrennt öffnen"}
 	}
 	return nil

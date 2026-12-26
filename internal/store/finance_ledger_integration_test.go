@@ -259,6 +259,14 @@ func TestFinanceLedgerCashTransfersAndCompleteReconciliation(t *testing.T) {
 	if err := f.owner.QueryRow(f.ctx, `SELECT difference_minor::text,posting_count,starts_on::text,opening_minor::text FROM expenses.reconciliations WHERE household_id=$1 AND id=$2`, f.identity.HouseholdID, periodID).Scan(&difference, &count, &storedStart, &storedOpening); err != nil || difference != "0" || count != 5 || storedStart != startsOn || storedOpening != openingMinor {
 		t.Fatal("external statement period did not exclude historical opening or preserve baseline", difference, count, storedStart, storedOpening, err)
 	}
+	_, _, review := financeNativePreview(t, f, "reconciliations", "reopen", id, Int(confirmed["saved_version"]), Record{"reason": "Neue manuelle Prüfung"})
+	var fingerprint string
+	if err := f.owner.QueryRow(f.ctx, `SELECT encode(scope_hash,'hex') FROM expenses.reconciliations WHERE household_id=$1 AND id=$2`, f.identity.HouseholdID, id).Scan(&fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if impact, _ := review["impact"].(Record); impact == nil || impact["original_fingerprint"] != fingerprint || len(fingerprint) != 64 {
+		t.Fatal("reopen review does not name the original fingerprint as hex", review["impact"], fingerprint)
+	}
 	reopened := financeNativeApply(t, f, "reconciliations", "reopen", id, Int(confirmed["saved_version"]), Record{"reason": "Neue manuelle Prüfung"})
 	var originalState, newState string
 	if err := f.owner.QueryRow(f.ctx, `SELECT original.state,reopened.state FROM expenses.reconciliations original JOIN expenses.reconciliations reopened ON reopened.household_id=original.household_id AND reopened.reopens_id=original.id WHERE original.household_id=$1 AND original.id=$2 AND reopened.id=$3`, f.identity.HouseholdID, id, reopened["resource_id"]).Scan(&originalState, &newState); err != nil || originalState != "confirmed" || newState != "reopened" {

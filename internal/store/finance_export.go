@@ -388,25 +388,40 @@ func financeExportLedger(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 			return errors.New("invalid finance row projection")
 		}
 		if query.Pane != "people" || first {
-			for _, record := range rows {
-				group := "entry"
+			groups := make([]string, len(rows))
+			entries := make([]string, 0, len(rows))
+			for i, record := range rows {
+				groups[i] = "entry"
 				if query.Pane == "accounts" {
-					group = "account_balance"
+					groups[i] = "account_balance"
 					if query.Section == "reconciliations" {
-						group = "reconciliation"
+						groups[i] = "reconciliation"
 					}
 				} else if query.Pane == "people" {
-					group = "person_balance"
+					groups[i] = "person_balance"
 				} else if record["resource"] == "cash" {
-					group = "income"
+					groups[i] = "income"
+				} else {
+					entries = append(entries, String(record["id"]))
 				}
-				row := financeExportFlatten(group, record)
-				if group == "entry" || group == "income" {
-					if err = financeExportPayment(ctx, tx, id, scope, record, row); err != nil {
+			}
+			payments, err := financeExportEntryPayments(ctx, tx, id, scope, entries)
+			if err != nil {
+				return err
+			}
+			for i, record := range rows {
+				row := financeExportFlatten(groups[i], record)
+				switch groups[i] {
+				case "entry":
+					for key, value := range payments[String(record["id"])] {
+						row[key] = value
+					}
+				case "income":
+					if err = financeExportIncomePayment(ctx, tx, id, scope, record, row); err != nil {
 						return err
 					}
 				}
-				if err = file.append(group, row); err != nil {
+				if err = file.append(groups[i], row); err != nil {
 					return err
 				}
 			}
@@ -437,85 +452,106 @@ func financeExportLedger(ctx context.Context, tx pgx.Tx, id auth.Identity, scope
 	}
 }
 
-func financeExportPayment(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, record, row Record) error {
+// financeExportIncomePayment adds the account payment of one income row.
+func financeExportIncomePayment(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, record, row Record) error {
 	rid := String(record["id"])
-	if record["resource"] == "cash" {
-		var raw []byte
-		if err := tx.QueryRow(ctx, `SELECT payment_context FROM expenses.cash_events WHERE household_id=$1 AND id=$2 AND event_kind='income'`, id.HouseholdID, rid).Scan(&raw); err != nil {
-			return err
-		}
-		if len(raw) == 0 || string(raw) == "null" {
-			return nil
-		}
-		payment, err := DecodeRecord(raw)
-		if err != nil {
-			return err
-		}
-		account := String(payment["account_id"])
-		if account == "" {
-			return nil
-		}
-		if _, err = financeResourceAccess(ctx, tx, id, scope, "accounts", account, "view"); err != nil {
-			return err
-		}
-		var code string
-		var exponent int
-		if err = tx.QueryRow(ctx, "SELECT currency_code,currency_exponent FROM expenses.accounts WHERE household_id=$1 AND id=$2", id.HouseholdID, account).Scan(&code, &exponent); err != nil {
-			return err
-		}
-		row["account_id"], row["native_currency"], row["native_exponent"], row["payment_native_minor"] = account, code, exponent, payment["native_minor"]
-		if fx := financeExportMap(payment["fx"]); fx != nil {
-			row["payment_fx_numerator"], row["payment_fx_denominator"], row["payment_fx_on"], row["payment_fx_source"] = fx["numerator"], fx["denominator"], fx["effective_on"], fx["source"]
-		}
-		if record["state"] == "posted" {
-			predicate, args, err := financeResourcePredicate(scope, "account_movements", "view", "m", 4)
-			if err != nil {
-				return err
-			}
-			movements, err := financeSQLRecords(ctx, tx, `SELECT jsonb_build_object('native_minor',m.amount_minor::text,'base_minor',m.base_minor::text,'currency',m.currency_code,'exponent',m.currency_exponent) FROM expenses.account_movements m WHERE m.household_id=$1 AND m.event_id=$2 AND m.account_id=$3 AND `+predicate+` LIMIT 2`, append([]any{id.HouseholdID, rid, account}, args...), 2)
-			if err != nil {
-				return err
-			}
-			if len(movements) != 1 {
-				return ErrNotFound
-			}
-			movement := movements[0]
-			row["payment_native_minor"], row["payment_base_minor"], row["native_currency"], row["native_exponent"] = movement["native_minor"], movement["base_minor"], movement["currency"], movement["exponent"]
-		} else {
-			var typed FinancePaymentInput
-			if err = decodeFinancePayload(raw, &typed); err != nil {
-				return err
-			}
-			valued, err := finance.NormalizeMoney(finance.MoneyInput{Currency: code, Exponent: exponent, Minor: typed.NativeMinor, FX: typed.FX}, false, true)
-			if err != nil {
-				return err
-			}
-			if valued.BaseMinor != nil {
-				row["payment_base_minor"] = strconv.FormatInt(*valued.BaseMinor, 10)
-			}
-		}
-		return nil
-	}
-	var exists bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM expenses.entry_finance WHERE household_id=$1 AND entry_id=$2)", id.HouseholdID, rid).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-	if _, err := financeResourceAccess(ctx, tx, id, scope, "entry_finance", rid, "view"); err != nil {
-		return err
-	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, `SELECT jsonb_build_object('account_id',account_id,'native_currency',payment_currency,'native_exponent',payment_exponent,'payment_native_minor',payment_minor::text,'payment_base_minor',payment_base_minor::text,'payment_fx_numerator',payment_fx_numerator::text,'payment_fx_denominator',payment_fx_denominator::text,'payment_fx_on',payment_fx_on::text,'payment_fx_source',payment_fx_source) FROM expenses.entry_finance WHERE household_id=$1 AND entry_id=$2`, id.HouseholdID, rid).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT payment_context FROM expenses.cash_events WHERE household_id=$1 AND id=$2 AND event_kind='income'`, id.HouseholdID, rid).Scan(&raw); err != nil {
 		return err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
 	}
 	payment, err := DecodeRecord(raw)
 	if err != nil {
 		return err
 	}
-	for key, value := range payment {
-		row[key] = value
+	account := String(payment["account_id"])
+	if account == "" {
+		return nil
+	}
+	if _, err = financeResourceAccess(ctx, tx, id, scope, "accounts", account, "view"); err != nil {
+		return err
+	}
+	var code string
+	var exponent int
+	if err = tx.QueryRow(ctx, "SELECT currency_code,currency_exponent FROM expenses.accounts WHERE household_id=$1 AND id=$2", id.HouseholdID, account).Scan(&code, &exponent); err != nil {
+		return err
+	}
+	row["account_id"], row["native_currency"], row["native_exponent"], row["payment_native_minor"] = account, code, exponent, payment["native_minor"]
+	if fx := financeExportMap(payment["fx"]); fx != nil {
+		row["payment_fx_numerator"], row["payment_fx_denominator"], row["payment_fx_on"], row["payment_fx_source"] = fx["numerator"], fx["denominator"], fx["effective_on"], fx["source"]
+	}
+	if record["state"] == "posted" {
+		predicate, args, err := financeResourcePredicate(scope, "account_movements", "view", "m", 4)
+		if err != nil {
+			return err
+		}
+		movements, err := financeSQLRecords(ctx, tx, `SELECT jsonb_build_object('native_minor',m.amount_minor::text,'base_minor',m.base_minor::text,'currency',m.currency_code,'exponent',m.currency_exponent) FROM expenses.account_movements m WHERE m.household_id=$1 AND m.event_id=$2 AND m.account_id=$3 AND `+predicate+` LIMIT 2`, append([]any{id.HouseholdID, rid, account}, args...), 2)
+		if err != nil {
+			return err
+		}
+		if len(movements) != 1 {
+			return ErrNotFound
+		}
+		movement := movements[0]
+		row["payment_native_minor"], row["payment_base_minor"], row["native_currency"], row["native_exponent"] = movement["native_minor"], movement["base_minor"], movement["currency"], movement["exponent"]
+	} else {
+		var typed FinancePaymentInput
+		if err = decodeFinancePayload(raw, &typed); err != nil {
+			return err
+		}
+		valued, err := finance.NormalizeMoney(finance.MoneyInput{Currency: code, Exponent: exponent, Minor: typed.NativeMinor, FX: typed.FX}, false, true)
+		if err != nil {
+			return err
+		}
+		if valued.BaseMinor != nil {
+			row["payment_base_minor"] = strconv.FormatInt(*valued.BaseMinor, 10)
+		}
 	}
 	return nil
+}
+
+// financeExportEntryPayments reads the payment details of one page of entries
+// with one query and checks view access to them with one authority call,
+// instead of three round trips per row. The decision is the one a
+// financeResourceAccess per row makes: an entry without finance details needs
+// no check, and one hidden detail fails the whole export.
+func financeExportEntryPayments(ctx context.Context, tx pgx.Tx, id auth.Identity, scope financialScope, entries []string) (map[string]Record, error) {
+	payments := make(map[string]Record, len(entries))
+	if len(entries) == 0 {
+		return payments, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT entry_id::text,jsonb_build_object('account_id',account_id,'native_currency',payment_currency,'native_exponent',payment_exponent,'payment_native_minor',payment_minor::text,'payment_base_minor',payment_base_minor::text,'payment_fx_numerator',payment_fx_numerator::text,'payment_fx_denominator',payment_fx_denominator::text,'payment_fx_on',payment_fx_on::text,'payment_fx_source',payment_fx_source) FROM expenses.entry_finance WHERE household_id=$1 AND entry_id=ANY($2::uuid[])`, id.HouseholdID, entries)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry string
+		var raw []byte
+		if err = rows.Scan(&entry, &raw); err != nil {
+			return nil, err
+		}
+		payment, decodeErr := DecodeRecord(raw)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		payments[entry] = payment
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	refs := make([]FinanceResourceRef, 0, len(payments))
+	for _, entry := range entries {
+		if _, ok := payments[entry]; ok {
+			refs = append(refs, FinanceResourceRef{Kind: "entry_finance", ID: entry})
+		}
+	}
+	if len(refs) > 0 {
+		if _, err = financeProspectiveAccess(ctx, tx, id, scope, refs, "view"); err != nil {
+			return nil, err
+		}
+	}
+	return payments, nil
 }

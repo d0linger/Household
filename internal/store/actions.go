@@ -126,9 +126,12 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 	}
 	var financeOperation string
 	var financeScope financialScope
+	// ledgerAppended marks a result that the finance ledger already projected
+	// and whose finance origin it already completed.
+	var ledgerAppended bool
 	switch m.ID + "/" + e.ID + "/" + action {
 	case "shopping/items/merge":
-		raw, err = s.mergeShoppingItems(ctx, tx, id, record, data)
+		raw, err = s.mergeShoppingItems(ctx, tx, id, record, data, in.Generation)
 	case "shopping/lists/clone":
 		raw, err = s.copyShoppingList(ctx, tx, id, record, data, in.Generation)
 	case "shopping/lists/activity":
@@ -184,21 +187,8 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 		if String(record["state"]) != "posted" {
 			return nil, Invalid{"nur gebuchte Einträge stornieren"}
 		}
-		newID := value.UUID()
-		financeOperation, financeScope, err = prepareLegacyFinanceMutation(withFinanceOrigin(ctx, "reversal",
-			[]FinanceResourceRef{{Kind: "entries", ID: rid}}), tx, id, "entries", newID, nil)
-		if err != nil {
-			return nil, err
-		}
-		_, err = tx.Exec(ctx, "INSERT INTO expenses.entries(id,household_id,occurred_on,payee,description,amount_minor,kind,reverses_entry_id,created_by) VALUES($1,$2,current_date,$3,$4,$5,'reversal',$6,$7)", newID, id.HouseholdID, record["payee"], "Storno: "+String(record["description"]), -Int(record["amount_minor"]), rid, id.UserID)
-		if err != nil {
-			return nil, err
-		}
-		_, err = tx.Exec(ctx, "INSERT INTO expenses.entry_lines(household_id,entry_id,category_id,amount_minor,note,position,created_by) SELECT household_id,$2,category_id,-amount_minor,note,position,$3 FROM expenses.entry_lines WHERE household_id=$1 AND entry_id=$4", id.HouseholdID, newID, id.UserID, rid)
-		if err != nil {
-			return nil, err
-		}
-		err = tx.QueryRow(ctx, "UPDATE expenses.entries t SET state='posted',posted_at=now() WHERE id=$1 RETURNING to_jsonb(t)", newID).Scan(&raw)
+		raw, err = financeLegacyReverse(ctx, tx, id, rid, in.Version)
+		ledgerAppended = true
 	case "recipes/recipes/shopping":
 		err = s.recipeToShopping(ctx, tx, id, record, data)
 		if err == nil {
@@ -234,12 +224,6 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 		return nil, Invalid{"Rezeptstände und Komponenten ausdrücklich in der Wochenplanung prüfen; die alte Einzelverknüpfung wird nicht mehr gespeichert"}
 	case "mealplan/plans/shopping":
 		return nil, Invalid{"Ganze Mahlzeiten, Vorrat und vorhandene Einkaufszuordnungen zuerst unter /planning-purchases ausdrücklich vergleichen und bestätigen"}
-	case "fuel/fillups/expense":
-		var result Record
-		result, err = s.fuelToExpense(ctx, tx, id, record, data)
-		if err == nil {
-			raw, err = json.Marshal(result)
-		}
 	case "pantry/lots/transfer":
 		err = s.transferStock(ctx, tx, id, record, data)
 		if err == nil {
@@ -272,7 +256,7 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 	if err != nil {
 		return nil, err
 	}
-	if result["id"] != nil {
+	if result["id"] != nil && !ledgerAppended {
 		if err = s.afterWrite(shoppingProducerBefore(ctx, m, e, record), tx, id, m, e, result, in.Generation); err != nil {
 			return nil, err
 		}
@@ -284,6 +268,8 @@ func (s *Store) Action(ctx context.Context, id auth.Identity, m module.Descripto
 		if err = completeFinanceOrigin(ctx, tx, id, financeScope, financeOperation); err != nil {
 			return nil, err
 		}
+	}
+	if financeOperation != "" || ledgerAppended {
 		if err = financeStoreLegacyProof(ctx, tx, id, key, financeProofOperation, e.ID, String(result["id"]), hash[:], in.Generation, Int(result["version"])); err != nil {
 			return nil, err
 		}
@@ -435,54 +421,6 @@ func (s *Store) recipeToShopping(ctx context.Context, tx pgx.Tx, id auth.Identit
 		}
 	}
 	return nil
-}
-
-func (s *Store) fuelToExpense(ctx context.Context, tx pgx.Tx, id auth.Identity, fill, data Record) (Record, error) {
-	generation, err := requireModule(ctx, tx, id, "expenses")
-	if err != nil {
-		return nil, err
-	}
-	existing, linked, err := existingFuelExpense(ctx, tx, id, String(fill["id"]))
-	if err != nil {
-		return nil, err
-	}
-	if linked {
-		return Record{"message": "Bereits verknüpft", "expense_id": existing}, nil
-	}
-	category := String(data["category_id"])
-	if !value.ValidUUID(category) {
-		return nil, Invalid{"Ausgabenkategorie auswählen"}
-	}
-	newID := value.UUID()
-	m, _ := s.Module("expenses")
-	e, _ := m.Entity("entries")
-	operation, scope, err := prepareLegacyFinanceMutation(withFinanceOrigin(ctx, "fuel",
-		[]FinanceResourceRef{{Kind: "shared_fuel_fillups", ID: String(fill["id"])}}), tx, id, "entries", newID, nil)
-	if err != nil {
-		return nil, err
-	}
-	r, err := save(ctx, tx, id, m, e, newID, Record{"occurred_on": fill["occurred_on"], "description": "Tankvorgang: " + String(fill["station"]), "payee": fill["station"], "amount_minor": Int(fill["total_minor"]), "kind": "expense"}, true, 0)
-	if err != nil {
-		return nil, err
-	}
-	_, err = tx.Exec(ctx, "INSERT INTO expenses.entry_lines(household_id,entry_id,category_id,amount_minor,created_by) VALUES($1,$2,$3,$4,$5)", id.HouseholdID, newID, category, fill["total_minor"], id.UserID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = tx.Exec(ctx, "UPDATE expenses.entries SET state='posted',posted_at=now() WHERE id=$1", newID); err != nil {
-		return nil, err
-	}
-	_, err = tx.Exec(ctx, "INSERT INTO core.resource_links(household_id,source_module,source_type,source_id,target_module,target_type,target_id,relation) VALUES($1,'fuel','fillups',$2,'expenses','entries',$3,'fuel_expense')", id.HouseholdID, fill["id"], newID)
-	if err != nil {
-		return nil, err
-	}
-	if err = s.afterWrite(ctx, tx, id, m, e, r, generation); err != nil {
-		return nil, err
-	}
-	if err = completeFinanceOrigin(ctx, tx, id, scope, operation); err != nil {
-		return nil, err
-	}
-	return Record{"message": "Ausgabe einmalig verknüpft", "expense_id": newID}, nil
 }
 
 func (s *Store) transferStock(ctx context.Context, tx pgx.Tx, id auth.Identity, lot, data Record) error {

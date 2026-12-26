@@ -297,15 +297,34 @@ func TestEnergyNativeFreshVersionGenerationAndImportRollback(t *testing.T) {
 	if _, err := f.f.store.EnergyWrite(f.f.ctx, f.f.identity, value.UUID(), value.UUID(), command); !errors.Is(err, ErrConflict) {
 		t.Fatal("wrong generation accepted", err)
 	}
-	csv := "measured_at;value;kind;unit_code\n" + f.start.Add(2*time.Hour).Format(time.RFC3339) + ";20;actual;kWh\n" + f.start.Add(3*time.Hour).Format(time.RFC3339) + ";5;actual;kWh"
-	preview := energyNativeWrite(t, f.f, "import.preview", "", 0, Record{"register_id": f.register, "register_version": "1", "device_id": f.device, "timezone": "Europe/Vienna", "unit_code": "kWh", "delimiter": ";", "csv": csv})
+	importCSV := func(second string) string {
+		return "measured_at;value;kind;unit_code\n" + f.start.Add(2*time.Hour).Format(time.RFC3339) + ";20;actual;kWh\n" + f.start.Add(3*time.Hour).Format(time.RFC3339) + ";" + second + ";actual;kWh"
+	}
+	// The preview checks the file's own order like the apply step does, so a
+	// decreasing counter inside the file is reported on both rows and nothing
+	// is staged.
+	rejected, problems := energyImportPreview(t, f, f.register, f.device, "1", importCSV("5"))
+	if rejected["state"] != "invalid" || len(problems) != 2 || problems[2] != energyImportConflictMessage || problems[3] != energyImportConflictMessage {
+		t.Fatal("contradictory file previewed", rejected)
+	}
+	// A batch staged before the preview checked the file's order, still in
+	// preview state, must not commit part of its rows when the apply fails.
+	preview, problems := energyImportPreview(t, f, f.register, f.device, "1", importCSV("25"))
+	if preview["state"] != "preview" || len(problems) != 0 {
+		t.Fatal("valid file rejected", preview)
+	}
+	if tag, err := f.f.owner.Exec(f.f.ctx, `UPDATE meters.import_rows SET value=5 WHERE household_id=$1 AND batch_id=$2 AND row_number=2`,
+		f.f.identity.HouseholdID, preview["id"]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("stage a contradictory row", err)
+	}
 	_, err := f.f.store.EnergyWrite(f.f.ctx, f.f.identity, value.UUID(), value.UUID(), EnergyCommand{Generation: f.f.store.States()["meters"].Generation, Action: "import.apply", ID: String(preview["id"]), Version: 1, Data: energyRaw(Record{"confirmed": true})})
 	if err == nil {
 		t.Fatal("contradictory staged import accepted")
 	}
-	var count int
+	var count, batches int
 	var state string
-	if err = f.f.owner.QueryRow(f.f.ctx, `SELECT(SELECT count(*) FROM meters.readings WHERE register_id=$1),(SELECT state FROM meters.import_batches WHERE id=$2)`, f.register, preview["id"]).Scan(&count, &state); err != nil || count != 1 || state != "preview" {
-		t.Fatal("partial import committed", count, state, err)
+	if err = f.f.owner.QueryRow(f.f.ctx, `SELECT(SELECT count(*) FROM meters.readings WHERE register_id=$1),(SELECT state FROM meters.import_batches WHERE id=$2),
+ (SELECT count(*) FROM meters.import_batches WHERE register_id=$1)`, f.register, preview["id"]).Scan(&count, &state, &batches); err != nil || count != 1 || state != "preview" || batches != 1 {
+		t.Fatal("partial import committed", count, state, batches, err)
 	}
 }

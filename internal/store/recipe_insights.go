@@ -283,7 +283,7 @@ func recipeBuildInsights(bundle RecipeBundle, catalogs map[string]Record,
 	for _, ingredient := range bundle.Ingredients {
 		catalogID := String(ingredient["catalog_id"])
 		catalog := catalogs[catalogID]
-		line, _, amount := recipeIngredientInsight(ingredient, catalog, selected, base, shoppingGeneration)
+		line, amount := recipeIngredientInsight(ingredient, catalog, selected, base, shoppingGeneration)
 		lines = append(lines, line)
 		conversions = append(conversions, recipeConversionOptions(ingredient, catalog, selected, base)...)
 		if amount == nil {
@@ -344,7 +344,7 @@ func recipeBuildInsights(bundle RecipeBundle, catalogs map[string]Record,
 }
 
 func recipeIngredientInsight(ingredient, catalog Record, selected, base *big.Rat,
-	shoppingGeneration int64) (Record, Record, *big.Rat) {
+	shoppingGeneration int64) (Record, *big.Rat) {
 	line := Record{"ingredient_id": ingredient["id"], "ingredient_name": ingredient["name"],
 		"catalog_id": ingredient["catalog_id"], "catalog_version": catalog["catalog_version"],
 		"binding_id": catalog["binding_id"], "binding_version": catalog["binding_version"],
@@ -352,54 +352,46 @@ func recipeIngredientInsight(ingredient, catalog Record, selected, base *big.Rat
 		"shopping_generation": shoppingGeneration, "store": catalog["price_store"],
 		"observed_on": catalog["price_observed_on"], "unit_code": ingredient["unit_code"],
 		"quantity": ingredient["quantity"]}
-	conversion := Record{"ingredient_id": ingredient["id"], "catalog_id": ingredient["catalog_id"],
-		"catalog_version": catalog["catalog_version"], "source_unit": ingredient["unit_code"],
-		"density_g_per_ml": catalog["density_g_per_ml"],
-		"source":           catalog["density_source"], "source_date": catalog["density_observed_on"],
-		"provenance": ingredient["conversion_provenance"], "status": "unavailable"}
 	var density *big.Rat
 	if raw := String(catalog["density_g_per_ml"]); raw != "" {
 		density, _ = value.Decimal(raw)
-		conversion["status"] = "available"
 	}
 	quantity, ok := recipePositiveDecimal(String(ingredient["quantity"]))
 	if !ok || String(ingredient["unit_code"]) == "" {
 		line["status"] = "unknown_quantity"
-		return line, conversion, nil
+		return line, nil
 	}
 	quantity.Mul(quantity, selected).Quo(quantity, base)
 	if catalog == nil {
 		line["status"] = "unmapped_catalog"
-		return line, conversion, nil
+		return line, nil
 	}
 	if catalog["product_id"] == nil {
 		line["status"] = "unmapped_product"
-		return line, conversion, nil
+		return line, nil
 	}
 	priceMinor, priceErr := strconv.ParseInt(String(catalog["price_minor"]), 10, 64)
 	priceQuantity, quantityOK := recipePositiveDecimal(String(catalog["price_quantity"]))
 	if priceErr != nil || priceMinor <= 0 || priceMinor > 1000000000000 || !quantityOK {
 		line["status"] = "missing_price"
-		return line, conversion, nil
+		return line, nil
 	}
 	converted, conversionOK := recipeConvertQuantity(quantity, String(ingredient["unit_code"]),
 		String(catalog["price_unit_code"]), density)
 	if !conversionOK {
 		line["status"] = "incompatible_unit"
-		return line, conversion, nil
+		return line, nil
 	}
 	amount := new(big.Rat).Mul(new(big.Rat).SetInt64(priceMinor), converted)
 	amount.Quo(amount, priceQuantity)
 	if amount.Cmp(big.NewRat(1000000000000, 1)) > 0 {
 		line["status"] = "amount_too_large"
-		return line, conversion, nil
+		return line, nil
 	}
 	minor, approximate := recipeMoneyMinor(amount)
 	line["status"], line["amount_minor"], line["approximate"] = "priced", minor, approximate
 	line["price_unit_code"], line["price_quantity"] = catalog["price_unit_code"], catalog["price_quantity"]
-	conversion["target_unit"] = catalog["price_unit_code"]
-	conversion["converted"] = recipeDisplayQuantity(converted, String(catalog["price_unit_code"]))
-	return line, conversion, amount
+	return line, amount
 }
 
 func recipeConversionOptions(ingredient, catalog Record, selected, base *big.Rat) []Record {

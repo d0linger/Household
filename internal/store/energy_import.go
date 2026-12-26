@@ -54,6 +54,8 @@ func energyImportCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, key, 
 		}
 		if check["invalid"] == true && len(problems) < 50 {
 			problems = append(problems, energy.CSVProblem{Row: int(Int(check["row_number"])) + 1, Message: "Messzeitpunkt liegt außerhalb des Geräts oder widerspricht einem vorhandenen Messwert/Intervall."})
+		} else if check["conflict"] == true && len(problems) < 50 {
+			problems = append(problems, energy.CSVProblem{Row: int(Int(check["row_number"])) + 1, Message: "Zeile widerspricht einer anderen Zeile dieser Datei: Zählerstände dürfen nicht sinken, Intervalle dürfen sich nicht überschneiden."})
 		}
 	}
 	if len(problems) != 0 {
@@ -95,16 +97,42 @@ func energyPreviewExisting(ctx context.Context, tx pgx.Tx, id auth.Identity, reg
 		}
 		start = append(start, text)
 	}
+	// The apply step inserts new rows in time order and meters.guard_measurement
+	// checks each against the readings present at that moment. The preview
+	// therefore merges stored readings with the requested rows that are not
+	// exact duplicates and checks every new row against its neighbours in that
+	// sequence: a cumulative register without rollover must not decrease
+	// (starting from the device's initial value), a rollover register stays
+	// below its rollover value, and interval rows must not overlap stored or
+	// other requested intervals. "invalid" names a conflict with stored data or
+	// the device, "conflict" one with another row of the same file.
 	return energyRows(ctx, tx, 1000, `WITH requested AS(SELECT a::timestamptz at,v::numeric value,k kind,nullif(s,'')::timestamptz start,n::integer row_number
- FROM unnest($4::text[],$5::text[],$6::text[],$7::text[],$8::text[]) x(a,v,k,s,n))
- SELECT jsonb_build_object('row_number',q.row_number,'duplicate',existing.id IS NOT NULL AND existing.value=q.value AND existing.kind=q.kind
- AND existing.interval_started_at IS NOT DISTINCT FROM q.start,'invalid',q.at>clock_timestamp() OR q.at<d.started_at
+ FROM unnest($4::text[],$5::text[],$6::text[],$7::text[],$8::text[]) x(a,v,k,s,n)),
+ checked AS(SELECT q.*,existing.id existing_id,existing.value existing_value,existing.kind existing_kind,existing.interval_started_at existing_start
+ FROM requested q LEFT JOIN meters.readings existing ON existing.register_id=$2 AND existing.device_id=$3 AND existing.measured_at=q.at),
+ bounds AS(SELECT(SELECT max(r.measured_at) FROM meters.readings r WHERE r.register_id=$2 AND r.device_id=$3 AND r.measured_at<(SELECT min(at) FROM requested)) low,
+ (SELECT min(r.measured_at) FROM meters.readings r WHERE r.register_id=$2 AND r.device_id=$3 AND r.measured_at>(SELECT max(at) FROM requested)) high),
+ sequence AS(SELECT merged.row_number,lag(merged.value) OVER w previous,lag(merged.row_number) OVER w previous_row,
+ lead(merged.value) OVER w following,lead(merged.row_number) OVER w following_row
+ FROM(SELECT r.measured_at at,r.value,NULL::integer row_number FROM meters.readings r,bounds b WHERE r.register_id=$2 AND r.device_id=$3
+ AND r.measured_at>=coalesce(b.low,'-infinity') AND r.measured_at<=coalesce(b.high,'infinity')
+ UNION ALL SELECT at,value,row_number FROM checked WHERE existing_id IS NULL) merged WINDOW w AS(ORDER BY merged.at))
+ SELECT jsonb_build_object('row_number',q.row_number,'duplicate',q.existing_id IS NOT NULL AND q.existing_value=q.value AND q.existing_kind=q.kind
+ AND q.existing_start IS NOT DISTINCT FROM q.start,'invalid',q.at>clock_timestamp() OR q.at<d.started_at
  OR(d.ended_at IS NOT NULL AND q.at>d.ended_at) OR q.start<d.started_at
- OR existing.id IS NOT NULL AND(existing.value<>q.value OR existing.kind<>q.kind OR existing.interval_started_at IS DISTINCT FROM q.start)
- OR q.start IS NOT NULL AND EXISTS(SELECT 1 FROM meters.readings other WHERE other.register_id=$2 AND other.id IS DISTINCT FROM existing.id
-  AND tstzrange(other.interval_started_at,other.measured_at,'[)') && tstzrange(q.start,q.at,'[)')))
- FROM requested q JOIN meters.device_registers d ON d.household_id=$1 AND d.register_id=$2 AND d.device_id=$3
- LEFT JOIN meters.readings existing ON existing.register_id=$2 AND existing.device_id=$3 AND existing.measured_at=q.at
+ OR q.existing_id IS NOT NULL AND(q.existing_value<>q.value OR q.existing_kind<>q.kind OR q.existing_start IS DISTINCT FROM q.start)
+ OR q.start IS NOT NULL AND EXISTS(SELECT 1 FROM meters.readings other WHERE other.register_id=$2 AND other.id IS DISTINCT FROM q.existing_id
+  AND tstzrange(other.interval_started_at,other.measured_at,'[)') && tstzrange(q.start,q.at,'[)'))
+ OR reg.measurement_kind='cumulative' AND(d.rollover_value IS NOT NULL AND q.value>=d.rollover_value
+  OR d.rollover_value IS NULL AND s.row_number IS NOT NULL AND s.previous_row IS NULL AND q.value<coalesce(s.previous,d.initial_value)
+  OR d.rollover_value IS NULL AND s.row_number IS NOT NULL AND s.following_row IS NULL AND q.value>s.following),
+ 'conflict',q.start IS NOT NULL AND EXISTS(SELECT 1 FROM requested o WHERE o.row_number<>q.row_number AND o.start IS NOT NULL
+  AND tstzrange(o.start,o.at,'[)') && tstzrange(q.start,q.at,'[)'))
+ OR reg.measurement_kind='cumulative' AND d.rollover_value IS NULL AND(s.previous_row IS NOT NULL AND q.value<s.previous
+  OR s.following_row IS NOT NULL AND q.value>s.following))
+ FROM checked q JOIN meters.device_registers d ON d.household_id=$1 AND d.register_id=$2 AND d.device_id=$3
+ JOIN meters.registers reg ON reg.household_id=$1 AND reg.id=$2
+ LEFT JOIN sequence s ON s.row_number=q.row_number
  ORDER BY q.row_number LIMIT 1001`, id.HouseholdID, register, device, at, amount, kind, start, number)
 }
 

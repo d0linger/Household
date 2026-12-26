@@ -466,9 +466,21 @@ func fuelSegmentPersist(ctx context.Context, tx pgx.Tx, household string, versio
 	return nil
 }
 
+// fuelContractHeld reports whether FuelContracts holds Fuel background work
+// back. The worker sets the hook to the verdict of the background contract
+// inspection; fuel.module_ready() itself costs too much to evaluate per tick.
+func (s *Store) fuelContractHeld() bool {
+	return s.FuelContracts != nil && !s.FuelContracts()
+}
+
 // Housekeeping advances bounded private projections only. It never invents an
 // actor session, performs a business mutation, or publishes a partial version.
+// While the database contract is not known to hold it neither invalidates nor
+// schedules nor builds anything.
 func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
+	if s.fuelContractHeld() {
+		return nil
+	}
 	if limit <= 0 || limit > 8 {
 		limit = 1
 	}
@@ -480,7 +492,6 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
  WHERE state.status='ready' AND(cutoff.day IS NULL OR cutoff.day>(transaction_timestamp() AT TIME ZONE h.timezone)::date
  OR EXISTS(SELECT 1 FROM fuel.fillups f WHERE f.household_id=state.household_id AND f.vehicle_id=state.vehicle_id
  AND f.occurred_on>cutoff.day AND f.occurred_on<=(transaction_timestamp() AT TIME ZONE h.timezone)::date))
- AND fuel.module_ready()
  ORDER BY state.updated_at LIMIT $1 FOR UPDATE OF state SKIP LOCKED), reset AS(
  UPDATE fuel.segment_state state SET source_version=source_version+1,status='pending',checkpoint='{}',cursor_series=NULL,cursor_day=NULL,
  cursor_odometer=NULL,cursor_id=NULL,updated_at=transaction_timestamp() FROM due
@@ -495,7 +506,6 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
  FROM fuel.segment_state state JOIN core.module_states m ON m.household_id=state.household_id AND m.module_id='fuel' AND m.state='enabled'
  WHERE(state.algorithm_version<>$1 OR state.built_version<>state.source_version)
  AND NOT EXISTS(SELECT 1 FROM fuel.segment_jobs j WHERE j.household_id=state.household_id AND j.vehicle_id=state.vehicle_id)
- AND fuel.module_ready()
  ORDER BY state.updated_at,state.household_id,state.vehicle_id LIMIT $2)
  INSERT INTO fuel.segment_jobs(household_id,vehicle_id,target_version) SELECT household_id,vehicle_id,source_version FROM stale
  ON CONFLICT(household_id,vehicle_id) DO NOTHING`, fuelSegmentAlgorithm, limit)
@@ -512,6 +522,9 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
 }
 
 func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error) {
+	if s.fuelContractHeld() {
+		return false, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -537,7 +550,6 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
 	err = tx.QueryRow(ctx, `SELECT j.household_id,j.vehicle_id,j.target_version FROM fuel.segment_jobs j
  JOIN core.module_states m ON m.household_id=j.household_id AND m.module_id='fuel' AND m.state='enabled'
  WHERE j.next_attempt_at<=transaction_timestamp() AND(j.lease_until IS NULL OR j.lease_until<transaction_timestamp())
- AND fuel.module_ready()
  ORDER BY j.next_attempt_at,j.household_id,j.vehicle_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&household, &vehicle, &target)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -637,6 +649,12 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
  DELETE FROM fuel.consumption_segments cache USING old WHERE cache.id=old.id`, household, vehicle, target, fuelSegmentAlgorithm)
 	if err != nil {
 		return false, err
+	}
+	if s.fuelContractHeld() {
+		// The verdict was withdrawn while the segments were built: the deferred
+		// rollback commits nothing and leaves the job queued, without counting
+		// a failed attempt, for a tick with a current pass.
+		return false, nil
 	}
 	return true, tx.Commit(ctx)
 }

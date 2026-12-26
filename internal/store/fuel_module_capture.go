@@ -25,7 +25,41 @@ var (
 	fuelCaptureQuantityPattern = regexp.MustCompile(`(?i)(?:^|[ \t:=])([0-9.,]+)\s*(kwh|liter|litre|litres|kg|l)\b`)
 	fuelCaptureNumberPattern   = regexp.MustCompile(`[0-9.,]+`)
 	fuelCaptureOdometerPattern = regexp.MustCompile(`(?i)(?:km[- ]?stand|kilometerstand|odometer|mileage)\s*[:=]?\s*([0-9.,]+)|(?:^|[ \t:=])([0-9.,]+)\s*km\b`)
+	// German receipts group thousands with dots: 123.456 km, 1.234,56 EUR.
+	// Cent amounts never have three decimals, so a grouped amount is read only
+	// as grouped. An odometer reading may have up to six decimals: 123.456 is
+	// both 123456 km and 123.456 km, and fuelCaptureOdometerReadings keeps both.
+	// Pump quantities keep their three decimals, so they are never ungrouped.
+	fuelCaptureGroupedOdometer = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,6})?$`)
+	fuelCaptureGroupedMoney    = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{2}$`)
 )
+
+// fuelCaptureUngroup removes German thousands separators from a number that
+// matches grouped and leaves every other number unchanged.
+func fuelCaptureUngroup(number string, grouped *regexp.Regexp) string {
+	if grouped.MatchString(number) {
+		return strings.ReplaceAll(number, ".", "")
+	}
+	return number
+}
+
+// fuelCaptureOdometerReadings returns every valid odometer reading of number:
+// the grouped reading and the decimal one. When both are valid and differ,
+// as for 123.456, the proposal keeps both and becomes ambiguous instead of
+// choosing one; 1.234.567 and 123.456,7 are valid only as grouped.
+func fuelCaptureOdometerReadings(number string) []string {
+	readings := make([]string, 0, 2)
+	for _, text := range []string{fuelCaptureUngroup(number, fuelCaptureGroupedOdometer), number} {
+		reading, err := fuelModuleDecimal(text, false)
+		if err != nil {
+			continue
+		}
+		if canonical := fuelModuleDecimalString(reading); !slices.Contains(readings, canonical) {
+			readings = append(readings, canonical)
+		}
+	}
+	return readings
+}
 
 type fuelCaptureCandidate struct {
 	Value      string `json:"value"`
@@ -116,17 +150,15 @@ func fuelModuleCaptureSuggestions(kind, text, attachment string, previous Record
 			if proposed == "" {
 				proposed = match[2]
 			}
-			number, err := fuelModuleDecimal(proposed, false)
-			if err == nil {
-				add("odometer", fuelModuleDecimalString(number), position, line, "explicit_odometer_label")
+			for _, reading := range fuelCaptureOdometerReadings(proposed) {
+				add("odometer", reading, position, line, "explicit_odometer_label")
 			}
 		}
 		if kind == "odometer" {
 			// A bare display number is a candidate only when the whole trimmed line
 			// is a decimal. Dates, trip labels and unexplained joined digits stay out.
-			trimmed := strings.TrimSpace(line)
-			if number, err := fuelModuleDecimal(trimmed, false); err == nil {
-				add("odometer", fuelModuleDecimalString(number), position, line, "whole_display_number")
+			for _, reading := range fuelCaptureOdometerReadings(strings.TrimSpace(line)) {
+				add("odometer", reading, position, line, "whole_display_number")
 			}
 			continue
 		}
@@ -165,7 +197,7 @@ func fuelModuleCaptureSuggestions(kind, text, attachment string, previous Record
 				if !strings.ContainsAny(proposed, ".,") {
 					continue
 				}
-				minor, err := value.Minor(proposed)
+				minor, err := value.Minor(fuelCaptureUngroup(proposed, fuelCaptureGroupedMoney))
 				if err == nil && minor > 0 {
 					add("total_minor", strconv.FormatInt(minor, 10), position, line, "labelled_total_exact_cents")
 				}

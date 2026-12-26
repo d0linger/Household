@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"household/internal/finance"
+	"household/internal/value"
 )
 
 type FinanceBankRow struct {
@@ -138,7 +139,7 @@ func financeParseBankCSV(raw []byte, profile FinanceBankProfileInput, account, c
 		}
 		layout := map[string]string{"iso": "2006-01-02", "dmy": "02.01.2006", "slash_dmy": "02/01/2006", "slash_mdy": "01/02/2006"}[profile.DateLayout]
 		date, dateErr := time.Parse(layout, get(f.Date))
-		if dateErr != nil || date.Format(layout) != get(f.Date) || !finance.CivilDate(date.Format(time.DateOnly)) {
+		if dateErr != nil || date.Format(layout) != get(f.Date) || !value.Date(date.Format(time.DateOnly)) {
 			row.Error = "Datum entspricht nicht dem gewählten Profil"
 		} else {
 			row.OccurredOn = date.Format(time.DateOnly)

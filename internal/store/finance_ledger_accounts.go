@@ -82,7 +82,7 @@ func financeWriteIncome(ctx context.Context, tx pgx.Tx, id auth.Identity, scope 
 		in.State = "posted"
 	}
 	if !value.ValidUUID(eventID) || expectedVersion < 0 || in.State != "draft" && in.State != "posted" ||
-		!finance.CivilDate(in.OccurredOn) || !financeText(in.Description, 1, 300) || !financeText(in.Payee, 0, 200) {
+		!value.Date(in.OccurredOn) || !financeText(in.Description, 1, 300) || !financeText(in.Payee, 0, 200) {
 		return nil, Invalid{"Einnahme mit Datum, Beschreibung und Zustand prüfen"}
 	}
 	money, err := finance.NormalizeMoney(in.Money, false, in.State == "draft")

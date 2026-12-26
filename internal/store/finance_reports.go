@@ -33,20 +33,44 @@ func financeExpenseSelection(scope financialScope, q FinanceQuery) (string, []an
 	if q.State == "draft" || q.State == "posted" {
 		where += " AND t.state=$8"
 	} else if q.State != "" {
-		relation := map[string]string{"refunded": "refund_of", "reversed": "reversal_of", "corrected": "correction_of"}[q.State]
-		if relation == "" {
-			return "", nil, Invalid{"Buchungszustand erneut auswählen"}
+		state, stateArgs, stateErr := financeEntryStatePredicate(scope, "t", q.State, len(args)+1)
+		if stateErr != nil {
+			return "", nil, stateErr
 		}
-		related, relationArgs, relationErr := financeResourcePredicate(scope, "entry_relations", "view", "er", len(args)+1)
-		if relationErr != nil {
-			return "", nil, relationErr
-		}
-		args = append(args, relationArgs...)
-		args = append(args, relation)
-		where += fmt.Sprintf(` AND EXISTS(SELECT 1 FROM expenses.entry_relations er WHERE er.household_id=t.household_id
- AND er.original_entry_id=t.id AND er.relation=$%d AND %s)`, len(args), related)
+		args = append(args, stateArgs...)
+		where += " AND " + state
 	}
 	return where, args, nil
+}
+
+// financeEntryStatePredicate matches one derived entry state (refunded,
+// reversed or corrected) for the entry alias; its placeholders start at next.
+// The ledger, overview, budgets and exports share it, so a state filter selects
+// the same entries everywhere. Only posted related entries count, and
+// visibility is checked on the related entry. A reversal matches through its
+// reverses_entry_id link or a reversal_of relation, because reversals that the
+// legacy action wrote before it used the guarded reversal have no relation row.
+func financeEntryStatePredicate(scope financialScope, alias, state string, next int) (string, []any, error) {
+	relation := map[string]string{"refunded": "refund_of", "reversed": "reversal_of", "corrected": "correction_of"}[state]
+	if relation == "" {
+		return "", nil, Invalid{"Buchungszustand erneut auswählen"}
+	}
+	// security: alias is interpolated, so only the callers' fixed aliases pass.
+	if alias != "e" && alias != "t" {
+		return "", nil, fmt.Errorf("finance state predicate: unsupported alias %q", alias)
+	}
+	visible, args, err := financeResourcePredicate(scope, "entries", "view", "related", next)
+	if err != nil {
+		return "", nil, err
+	}
+	args = append(args, relation)
+	related := fmt.Sprintf(`EXISTS(SELECT 1 FROM expenses.entry_relations r JOIN expenses.entries related ON related.household_id=r.household_id AND related.id=r.entry_id
+ WHERE r.household_id=%[1]s.household_id AND r.original_entry_id=%[1]s.id AND r.relation=$%[2]d AND related.state='posted' AND %[3]s)`, alias, next+len(args)-1, visible)
+	if state != "reversed" {
+		return related, args, nil
+	}
+	return fmt.Sprintf(`(EXISTS(SELECT 1 FROM expenses.entries related WHERE related.household_id=%[1]s.household_id AND related.reverses_entry_id=%[1]s.id
+ AND related.state='posted' AND %[2]s) OR %[3]s)`, alias, visible, related), args, nil
 }
 
 func financeDateWindow(q FinanceQuery) (string, string, error) {
