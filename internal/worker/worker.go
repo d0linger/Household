@@ -40,7 +40,10 @@ type Worker struct {
 	// notifications skip a tick while it reports false; derived segments,
 	// capture proposals, Core captures of Fuel files and staged Fuel
 	// notifications are committed only if it still reports true once they are
-	// ready. Nil holds nothing back, as with Admit.
+	// ready, and the failure recovery reviews a failed Fuel capture only then.
+	// Each recheck runs right before the commit, so a verdict withdrawn while
+	// the commit itself runs is not caught. Nil holds nothing back, as with
+	// Admit.
 	Contracts func() bool
 	scan      directoryScan
 }
@@ -507,10 +510,11 @@ func (w *Worker) run(ctx context.Context, id, kind, lease string) (jobErr error)
 	if err = expireJobs(ctx, tx); err != nil {
 		return err
 	}
-	if err = reviewCaptures(ctx, tx, nil, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen.", w.fuelHeld()); err != nil {
+	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", id, lease); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", id, lease); err != nil {
+	// The recovery comes last: its Fuel recheck must run right before the commit.
+	if err = w.reviewFailedCaptures(ctx, tx, nil); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -590,7 +594,7 @@ func (w *Worker) failJob(ctx context.Context, id, lease string) error {
 	if err = recordJobFailure(ctx, tx, id, "worker_job_failed"); err != nil {
 		return err
 	}
-	if err = reviewCaptures(ctx, tx, &id, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen.", w.fuelHeld()); err != nil {
+	if err = w.reviewFailedCaptures(ctx, tx, &id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -649,20 +653,53 @@ func expireJobs(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// The caller holds the household barrier, so pause/purge cannot invalidate the
-// generation or attachment between checking the job and exposing manual review.
-// holdFuel leaves Core captures of Fuel files extracting while Contracts holds
-// Fuel work back; a later housekeeping run with a current pass reviews them.
-func reviewCaptures(ctx context.Context, tx pgx.Tx, jobID *string, state, message string, holdFuel bool) error {
+// reviewFailedCaptures opens manual review for the captures whose recognition
+// job failed: the capture of jobID when it is set, otherwise every one. Core
+// captures of Fuel files are reviewed in a savepoint that is kept only if
+// Contracts still holds after their update, so a verdict withdrawn before or
+// meanwhile leaves them extracting for a later housekeeping run with a current
+// pass, and the rest of the caller's transaction, other captures and the job
+// bookkeeping included, still commits. The caller commits right after it.
+func (w *Worker) reviewFailedCaptures(ctx context.Context, tx pgx.Tx, jobID *string) error {
+	const message = "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."
+	if err := reviewCaptures(ctx, tx, jobID, "failed", message, false); err != nil {
+		return err
+	}
+	if w.fuelHeld() {
+		return nil
+	}
+	fuel, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fuel.Rollback(ctx) }()
+	if err = reviewCaptures(ctx, fuel, jobID, "failed", message, true); err != nil {
+		return err
+	}
+	if w.fuelHeld() {
+		// A failed rollback must fail the caller too, or it would commit the
+		// Fuel reviews.
+		return fuel.Rollback(ctx)
+	}
+	return fuel.Commit(ctx)
+}
+
+// reviewCaptures opens manual review for the extracting captures whose
+// recognition job is in state: the capture of jobID when it is set, otherwise
+// every one. fuel selects the Core captures of Fuel files, or every other
+// capture when false. The caller holds the household barrier, so pause/purge
+// cannot invalidate the generation or attachment between checking the job and
+// exposing manual review.
+func reviewCaptures(ctx context.Context, tx pgx.Tx, jobID *string, state, message string, fuel bool) error {
 	_, err := tx.Exec(ctx, `UPDATE core.capture_jobs c SET state='review',source_text=$3
 		FROM core.jobs j,core.module_states m,core.attachments a
-		WHERE ($1::uuid IS NULL OR j.id=$1) AND j.kind='capture_ocr' AND j.state=$2 AND NOT ($4::boolean AND c.module_id='fuel')
+		WHERE ($1::uuid IS NULL OR j.id=$1) AND j.kind='capture_ocr' AND j.state=$2 AND (c.module_id='fuel')=$4::boolean
 		AND c.id::text=j.payload->>'capture_id' AND c.state='extracting'
 		AND c.household_id=j.household_id AND c.module_id=j.module_id AND c.module_generation=j.module_generation
 		AND m.household_id=c.household_id AND m.module_id=c.module_id AND m.state='enabled' AND m.data_generation=c.module_generation
 		AND a.id=c.source_attachment_id AND a.household_id=c.household_id AND a.module_id=c.module_id
 		AND a.module_generation=c.module_generation AND a.state='ready'
 		AND NOT EXISTS(SELECT 1 FROM core.finance_origin_resources f WHERE f.household_id=c.household_id
-		AND f.resource_type='capture' AND f.resource_id=c.id)`, jobID, state, message, holdFuel)
+		AND f.resource_type='capture' AND f.resource_id=c.id)`, jobID, state, message, fuel)
 	return err
 }
