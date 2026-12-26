@@ -155,18 +155,18 @@ func stagedListImports(t *testing.T, f *integrationFixture, name string) int {
 // no slot at all (PR #51, CodeRabbit review round 8). The import, which
 // serves only members who may write, now refuses any other member before its
 // body is read and reads every other import body under slots of its own.
+// Native uploads have parsed under slots of their own since round 13, so the
+// first subtest stalls ordinary forms to fill the form slots (PR #55 review).
 func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 	f := newIntegrationFixture(t)
-	generation := enableDocumentsForUpload(t, f)
 	if state := f.app.Store.States()["shopping"]; state.State != "enabled" {
 		if err := f.app.Store.SetModule(f.ctx, f.identity, "shopping", true, state.Version, value.UUID()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	document, _ := auditCreate(t, f, "documents", "documents", store.Record{"title": "Stalled native forms"})
 	reader := readerSession(t, f, "csv-import-reader")
 
-	t.Run("stalled native forms leave the CSV preview free", func(t *testing.T) {
+	t.Run("stalled forms leave the CSV preview free", func(t *testing.T) {
 		release := make(chan struct{})
 		var once sync.Once
 		releaseStalled := func() { once.Do(func() { close(release) }) }
@@ -177,7 +177,7 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 		}()
 		for i := 0; i < cap(formParses); i++ {
 			body := &stalledBody{read: make(chan struct{}), release: release}
-			request := nativeUpload(t, f, generation, store.String(document["id"]), "stalled.png", nil, func(io.Reader) io.Reader { return body })
+			request := memberForm(t, f, f.token, "/settings/modules/slot-check", false, nil, func(io.Reader) io.Reader { return body })
 			stalled.Add(1)
 			go func() {
 				defer stalled.Done()
@@ -186,8 +186,11 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 			select {
 			case <-body.read:
 			case <-time.After(30 * time.Second):
-				t.Fatal("a native form was not parsed")
+				t.Fatal("a form of the member who may write was not parsed")
 			}
+		}
+		if len(formParses) != cap(formParses) {
+			t.Fatalf("the stalled forms hold %d of %d form slots", len(formParses), cap(formParses))
 		}
 		preview := nativeCSVPreview(t, f, f.token, []byte("name\nSeparate import slots\n"), func(body io.Reader) io.Reader { return body })
 		response := httptest.NewRecorder()
@@ -201,10 +204,10 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 		case <-time.After(30 * time.Second):
 			releaseStalled()
 			<-done
-			t.Fatal("the CSV preview waited for the form slots of four stalled native forms")
+			t.Fatal("the CSV preview waited for the form slots of four stalled forms")
 		}
 		if staged := stagedListImports(t, f, "Separate import slots"); response.Code != http.StatusOK || staged != 1 {
-			t.Fatal("the CSV preview beside four stalled native forms did not stage its batch:", response.Code, staged)
+			t.Fatal("the CSV preview beside four stalled forms did not stage its batch:", response.Code, staged)
 		}
 		releaseStalled()
 		stalled.Wait()

@@ -86,6 +86,13 @@ type pipeIMAP struct {
 	cut uint32
 	// silentSearch completes UID SEARCH without the untagged SEARCH line.
 	silentSearch bool
+	// lower writes every protocol token of the replies it builds in lower
+	// case, which RFC 3501 allows; message data stays as it is.
+	lower bool
+	// greeting replaces the greeting line; "" keeps "* OK scripted IMAP ready".
+	greeting string
+	// completion replaces "OK fetched" after the tag of each UID FETCH reply.
+	completion string
 	// clock, when set, is the session's context: each command takes what
 	// cost says of its time, and once that is used up the server stops
 	// answering, so the client's next read times out.
@@ -144,7 +151,11 @@ func (s *pipeIMAP) pollWithin(t *testing.T, ctx context.Context, cursor Cursor) 
 
 func (s *pipeIMAP) serve(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
-	if _, err := io.WriteString(conn, "* OK scripted IMAP ready\r\n"); err != nil {
+	greeting := "* OK scripted IMAP ready"
+	if s.greeting != "" {
+		greeting = s.greeting
+	}
+	if _, err := io.WriteString(conn, s.tokens(greeting+"\r\n")); err != nil {
 		return
 	}
 	reader := bufio.NewReader(conn)
@@ -190,7 +201,7 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 			if sequence := slices.Index(s.uids, uint32(uid)) + 1; !replaced && sequence > 0 {
 				data = fmt.Sprintf("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", sequence, uid, len(pipeMail(uint32(uid))))
 			}
-			reply = data + tag + " OK fetched\r\n"
+			reply = data + tag + " " + s.fetchCompletion() + "\r\n"
 		case strings.HasPrefix(command, "UID FETCH ") && strings.HasSuffix(command, " (UID BODY.PEEK[])"):
 			uid, parseErr := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(command, "UID FETCH "), " (UID BODY.PEEK[])"), 10, 32)
 			if parseErr != nil {
@@ -203,14 +214,37 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 			data, replaced := s.fetched[uint32(uid)]
 			if sequence := slices.Index(s.uids, uint32(uid)) + 1; !replaced && sequence > 0 {
 				body := pipeMail(uint32(uid))
-				data = fmt.Sprintf("* %d FETCH (UID %d BODY[] {%d}\r\n%s)\r\n", sequence, uid, len(body), body)
+				data = s.tokens(fmt.Sprintf("* %d FETCH (UID %d BODY[] {%d}\r\n", sequence, uid, len(body))) + body + ")\r\n"
 			}
-			reply = data + tag + " OK fetched\r\n"
+			// The body is message data: only the tagged reply is built here.
+			reply = data + s.tokens(tag+" "+s.fetchCompletion()+"\r\n")
+			if _, err = io.WriteString(conn, reply); err != nil {
+				return
+			}
+			continue
 		}
-		if _, err = io.WriteString(conn, reply); err != nil {
+		if _, err = io.WriteString(conn, s.tokens(reply)); err != nil {
 			return
 		}
 	}
+}
+
+// fetchCompletion returns what follows the tag of a UID FETCH reply.
+func (s *pipeIMAP) fetchCompletion() string {
+	if s.completion != "" {
+		return s.completion
+	}
+	return "OK fetched"
+}
+
+// tokens returns reply with its protocol tokens in lower case when the
+// server is set to write them so.
+func (s *pipeIMAP) tokens(reply string) string {
+	if !s.lower {
+		return reply
+	}
+	return strings.NewReplacer("OK", "ok", "FETCH", "fetch", "UIDVALIDITY", "uidvalidity", "UIDNEXT", "uidnext", "UID ", "uid ",
+		"RFC822.SIZE", "rfc822.size", "BODY[]", "body[]", "SEARCH", "search", "EXISTS", "exists", "READ-ONLY", "read-only").Replace(reply)
 }
 
 // search answers "a:b", "a" or "*" (the largest UID in use) like RFC 3501
@@ -376,23 +410,30 @@ func TestIMAPPollRejectsAMessageOverTheLimitByItsSize(t *testing.T) {
 // literal (some servers report RFC822.SIZE inexactly). A body literal over the
 // limit is refused unread; when its response names the requested UID and its
 // body, that message is rejected, the session ends there and the next poll
-// continues after it.
+// continues after it. A flag update of another message before the body
+// changes nothing, also now that such updates are checked on this path.
 func TestIMAPPollRejectsAnOversizedMessageAndMovesOn(t *testing.T) {
 	t.Parallel()
-	server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, fetched: map[uint32]string{
-		6: fmt.Sprintf("* 2 FETCH (UID 6 BODY[] {%d}\r\n", imapMessageLimit+1),
-	}}
-	rows, cursor, commands, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
-	want := []string{"9/5/1", "9/6/0 rejected: IMAP message exceeds the message size limit"}
-	if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.LastUID != 6 || slices.Contains(commands, "UID FETCH 7 (UID BODY.PEEK[])") {
-		t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
-	}
-	if len(rows[1].Bytes) != 0 {
-		t.Fatal("rejected message carried bytes")
-	}
-	rows, cursor, _, err = server.poll(t, cursor)
-	if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/7/1"}) || cursor.LastUID != 7 {
-		t.Fatalf("next poll rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+	for name, data := range map[string]string{
+		"oversized body":                         fmt.Sprintf("* 2 FETCH (UID 6 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"after a flag update of another message": fmt.Sprintf("* 3 FETCH (UID 7 FLAGS (\\Seen))\r\n* 2 FETCH (UID 6 BODY[] {%d}\r\n", imapMessageLimit+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := &pipeIMAP{validity: 9, nextUID: 8, exists: 3, uids: []uint32{5, 6, 7}, fetched: map[uint32]string{6: data}}
+			rows, cursor, commands, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+			want := []string{"9/5/1", "9/6/0 rejected: IMAP message exceeds the message size limit"}
+			if err != nil || !slices.Equal(candidateKeys(rows), want) || cursor.LastUID != 6 || slices.Contains(commands, "UID FETCH 7 (UID BODY.PEEK[])") {
+				t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+			}
+			if len(rows[1].Bytes) != 0 {
+				t.Fatal("rejected message carried bytes")
+			}
+			rows, cursor, _, err = server.poll(t, cursor)
+			if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/7/1"}) || cursor.LastUID != 7 {
+				t.Fatalf("next poll rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
 	}
 }
 
@@ -401,10 +442,11 @@ func TestIMAPPollRejectsAnOversizedMessageAndMovesOn(t *testing.T) {
 func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
 	t.Parallel()
 	for name, data := range map[string]string{
-		"nil body":     "* 1 FETCH (UID 5 BODY[] NIL)\r\n",
-		"expunged":     "",
-		"flags only":   "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n",
-		"expunge note": "* 1 EXPUNGE\r\n",
+		"nil body":          "* 1 FETCH (UID 5 BODY[] NIL)\r\n",
+		"nil in lower case": "* 1 FETCH (UID 5 BODY[] nil)\r\n",
+		"expunged":          "",
+		"flags only":        "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n",
+		"expunge note":      "* 1 EXPUNGE\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -426,22 +468,25 @@ func TestIMAPPollRejectsAMissingBodyAndMovesOn(t *testing.T) {
 func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 	t.Parallel()
 	for name, data := range map[string]string{
-		"body of another UID":        fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
-		"body without a UID":         fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"body naming two UIDs":       fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"oversized another UID":      fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
-		"oversized without a UID":    fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n", imapMessageLimit+1),
-		"oversized naming two UIDs":  fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
-		"oversized another item":     fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n", imapMessageLimit+1),
-		"quoted body":                "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
-		"literal of another item":    fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"literal outside any FETCH":  fmt.Sprintf("* OK [ALERT] {%d}\r\n%s\r\n", len(pipeMail(5)), pipeMail(5)),
-		"UID only among keywords":    fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"oversized, UID in keywords": fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n", imapMessageLimit+1),
-		"body inside an open list":   fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (\\Seen BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
-		"flags beside UID NIL":       "* 1 FETCH (UID 5 UID NIL FLAGS (\\Seen))\r\n",
-		"flags beside UIDs 5 and 6":  "* 1 FETCH (UID 5 UID 6 FLAGS (\\Seen))\r\n",
-		"flags with UID 0":           "* 1 FETCH (UID 0 FLAGS (\\Seen))\r\n",
+		"body of another UID":                   fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(4)), pipeMail(4)),
+		"body without a UID":                    fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"body naming two UIDs":                  fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"oversized another UID":                 fmt.Sprintf("* 1 FETCH (UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized without a UID":               fmt.Sprintf("* 1 FETCH (BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized naming two UIDs":             fmt.Sprintf("* 1 FETCH (UID 5 UID 4 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized another item":                fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n", imapMessageLimit+1),
+		"quoted body":                           "* 1 FETCH (UID 5 BODY[] \"short body\")\r\n",
+		"literal of another item":               fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"literal outside any FETCH":             fmt.Sprintf("* OK [ALERT] {%d}\r\n%s\r\n", len(pipeMail(5)), pipeMail(5)),
+		"UID only among keywords":               fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"oversized, UID in keywords":            fmt.Sprintf("* 1 FETCH (FLAGS (UID 5) BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized after UID NIL":               fmt.Sprintf("* 2 FETCH (UID NIL FLAGS (\\Seen))\r\n* 1 FETCH (UID 5 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"oversized after a body of another UID": fmt.Sprintf("* 2 FETCH (UID 4 BODY[] \"short body\")\r\n* 1 FETCH (UID 5 BODY[] {%d}\r\n", imapMessageLimit+1),
+		"body inside an open list":              fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (\\Seen BODY[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5)),
+		"flags beside UID NIL":                  "* 1 FETCH (UID 5 UID NIL FLAGS (\\Seen))\r\n",
+		"flags beside UIDs 5 and 6":             "* 1 FETCH (UID 5 UID 6 FLAGS (\\Seen))\r\n",
+		"flags with UID 0":                      "* 1 FETCH (UID 0 FLAGS (\\Seen))\r\n",
+		"NIL body without its list":             "* 1 FETCH UID 5 BODY[] NIL\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -525,6 +570,33 @@ func TestIMAPPollIgnoresKeywordsThatLookLikeItems(t *testing.T) {
 // quoted string is one value whatever it holds, the data of a literal is not
 // in the text, and a response cut off after a literal ends there. A response
 // it cannot split fails.
+// IMAP protocol tokens are case-insensitive (RFC 3501, section 9). A size
+// response with "fetch" in lower case passed for no answer, so the message
+// was rejected as missing and the cursor moved past it without its body.
+func TestIMAPPollReadsProtocolTokensInAnyCase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		server *pipeIMAP
+	}{
+		{name: "every token in lower case", server: &pipeIMAP{lower: true, validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}}},
+		{name: "FETCH data in mixed case", server: &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6},
+			sizes:   map[uint32]string{5: fmt.Sprintf("* 1 Fetch (Uid 5 Rfc822.Size %d)\r\n", len(pipeMail(5)))},
+			fetched: map[uint32]string{5: fmt.Sprintf("* 1 fetch (uid 5 Body[] {%d}\r\n%s)\r\n", len(pipeMail(5)), pipeMail(5))}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rows, cursor, commands, err := tc.server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+			if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 {
+				t.Fatalf("rows=%q cursor=%+v commands=%q err=%v", candidateKeys(rows), cursor, commands, err)
+			}
+			if string(rows[0].Bytes) != "%PDF-1.4\nmessage 5\n" {
+				t.Fatalf("message 5 read as %q", rows[0].Bytes)
+			}
+		})
+	}
+}
+
 func TestIMAPFetchItemsSplitsOnlyTopLevelItems(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -567,6 +639,39 @@ func TestIMAPFetchItemsSplitsOnlyTopLevelItems(t *testing.T) {
 	if items, fetch, err := imapFetchItems("* 2 EXISTS"); items != nil || fetch || err != nil {
 		t.Fatalf("status response: items=%q fetch=%v err=%v", items, fetch, err)
 	}
+}
+
+// A tagged completion or a greeting whose status word only began with OK,
+// such as OKAY, counted as OK: a FETCH that such a completion ended without a
+// body rejected its message as missing and moved the cursor past it. Only
+// the word OK, alone or followed by a space, now completes a command or
+// greets; anything else fails the poll and keeps the cursor.
+func TestIMAPPollAcceptsOnlyTheStatusWordOK(t *testing.T) {
+	t.Parallel()
+	for name, server := range map[string]*pipeIMAP{
+		"a tagged OKAY":                   {completion: "OKAY fetched", fetched: map[uint32]string{5: ""}},
+		"a tagged OK without its space":   {completion: "OK[READ-ONLY] fetched"},
+		"a greeting OKAY":                 {greeting: "* OKAY scripted IMAP ready"},
+		"a greeting OK without its space": {greeting: "* OK[CAPABILITY IMAP4rev1] ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server.validity, server.nextUID, server.exists, server.uids = 9, 7, 2, []uint32{5, 6}
+			start := Cursor{UIDValidity: 9, LastUID: 4}
+			rows, cursor, _, err := server.poll(t, start)
+			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+	t.Run("the word OK alone", func(t *testing.T) {
+		t.Parallel()
+		server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, greeting: "* OK", completion: "OK"}
+		rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+		if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 {
+			t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+		}
+	})
 }
 
 // A size request that the server completes without any FETCH for the message
@@ -619,6 +724,11 @@ func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
 		"flags with a leading zero":          "* 1 FETCH (UID 05 FLAGS (\\Seen))\r\n",
 		"flags with a UID over 32 bits":      "* 1 FETCH (UID 4294967301 FLAGS (\\Seen))\r\n",
 		"an unreadable UID beside the size":  "* 2 FETCH (UID NIL FLAGS (\\Seen))\r\n* 1 FETCH (UID 5 RFC822.SIZE 100)\r\n",
+		"a size without its list":            "* 1 FETCH UID 5 RFC822.SIZE 100\r\n",
+		"a size list without its space":      "* 1 FETCH(UID 5 RFC822.SIZE 100)\r\n",
+		"a FETCH without a list":             "* 1 FETCH\r\n",
+		"a size without a message number":    "* FETCH (UID 5 RFC822.SIZE 100)\r\n",
+		"a lower-case size without its list": "* 1 fetch uid 5 rfc822.size 100\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
