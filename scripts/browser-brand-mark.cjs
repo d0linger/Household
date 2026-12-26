@@ -11,7 +11,10 @@ async function weakestContrast(link) {
     const image = await createImageBitmap(new Blob([Uint8Array.from(atob(picture), char => char.charCodeAt(0))]));
     const logo = link.querySelector('.logo'), style = getComputedStyle(logo), box = logo.getBoundingClientRect(), frame = link.getBoundingClientRect();
     const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d', {willReadFrequently: true});
-    const lights = (...area) => {
+    // The picture starts at the full pixel before the link. Take every pixel that the logo touches.
+    const [x, y] = [Math.floor(box.x) - Math.floor(frame.x), Math.floor(box.y) - Math.floor(frame.y)];
+    const area = [x, y, Math.ceil(box.right) - Math.floor(frame.x) - x, Math.ceil(box.bottom) - Math.floor(frame.y) - y];
+    const lights = () => {
       const {data} = canvas.getImageData(...area), found = [];
       for (let i = 0; i < data.length; i += 4) {
         const [r, g, b] = [0, 1, 2].map(part => data[i + part] / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
@@ -20,12 +23,15 @@ async function weakestContrast(link) {
       return found;
     };
     canvas.drawImage(image, 0, 0);
-    const behind = lights(Math.floor(box.x - frame.x), Math.floor(box.y - frame.y), Math.ceil(box.width), Math.ceil(box.height));
+    const behind = lights();
+    // Paint each color over the background itself, so that a translucent one counts as it looks. An unknown color stays
+    // transparent and has no contrast.
     return Math.min(...[style.color, style.getPropertyValue('--brand-accent') || style.getPropertyValue('--accent')].map(color => {
+      canvas.drawImage(image, 0, 0);
+      canvas.fillStyle = 'transparent';
       canvas.fillStyle = color;
-      canvas.fillRect(0, 0, 1, 1);
-      const [own] = lights(0, 0, 1, 1);
-      return Math.min(...behind.map(light => Math.max(own, light) / Math.min(own, light)));
+      canvas.fillRect(...area);
+      return Math.min(...lights().map((own, index) => Math.max(own, behind[index]) / Math.min(own, behind[index])));
     }));
   }, picture);
 }
