@@ -2994,13 +2994,13 @@ Four reviews before the pull request raised these findings, all fixed:
 The CodeRabbit reviews of release pull request #58 raised three more, also fixed:
 
 - [x] Wording: `DESIGN.md` and the comments in `brand-mark.js` promised a different mark after every hard reload. Both now name the condition.
-- [x] Overlapping drawings: the contract test accepted an extra shape in the logo and a rule such as `.logo > use`. It now compares the whole logo and each symbol exactly, counts the shapes of each tab icon, reads every stylesheet and has eleven counter-examples of its own. The `.logo path` rule, unused since the logo became a sprite, is gone.
+- [x] Overlapping drawings: the contract test accepted an extra shape in the logo and a rule such as `.logo > use`. It now compares the whole logo and each symbol exactly, reads every stylesheet and has eleven counter-examples of its own. The `.logo path` rule, unused since the logo became a sprite, is gone.
 - [x] Visible logo: `browser-check.cjs` first asked Chromium which drawing is on top at each point of the brand link. That still accepted a logo without paint (local CodeRabbit review) and one with a part cut off (second review of #58). `browser-brand-mark.cjs` now compares pictures of the link on the sign-in page, in the sidebar and in the phone header. With each mark picked, the link must look like a plain background with the two shapes of that mark's tab icon on it. Two faults set on purpose show in every run that the comparison notices them.
 
 A Gemini review after the release raised two more, also fixed:
 
 - [x] Weak accent: the phone header took the accent of the dark navigation on every page, but it is dark only on the shopping and recipe pages. In Pink Light the accent, such as the whole cat, had a contrast of 1.75:1. Each dark area now sets this accent itself, and the logo takes the theme accent everywhere else (7.01:1 in Pink Light, 6.57:1 in Light). `browser-check.cjs` now demands 3:1 for both logo colors on the sign-in page and, in all four themes, in the sidebar and in the phone header of the overview, settings, recipe and shopping pages. Two more reviews improved this check: it looked only at one corner of the background (local CodeRabbit review), and it misjudged translucent colors, left out the last pixels at two edges and tested the dark areas only in Light (Gemini).
-- [x] Tab icons: the contract test compared only the shapes of the four tab icons, not their colors, size or position. It now compares each file completely.
+- [x] Tab icons: the contract test counted and compared only the shapes of the four tab icons, not their colors, size or position. It now compares each file completely.
 
 Validation:
 
