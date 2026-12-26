@@ -191,14 +191,43 @@ func TestParseMealieIngredientRows(t *testing.T) {
 		requireLosses(t, items[0].Losses, []string{lossFreeTextQuantities, lossCookMinutes},
 			[]string{lossPrepMinutes, lossInexactQuantities})
 	})
-	t.Run("recipe hides amounts", func(t *testing.T) {
+	t.Run("version 1 row keeps a quantity other than the default", func(t *testing.T) {
 		t.Parallel()
-		raw := `{"name":"Tee","recipeIngredient":[{"quantity":1.0,"unit":{"name":"piece"},"food":{"name":"Tee"},"note":"1 Beutel Schwarztee","display":"1 piece Tee 1 Beutel Schwarztee"}],"recipeInstructions":[{"text":"Ziehen lassen"}],"settings":{"disableAmount":true}}`
+		// Mealie shows an unparsed row's quantity before its note unless it is
+		// the default 1: quantity 2 with the note "Dosen Tomaten" displays as
+		// "2 Dosen Tomaten". A row without a note keeps its original line,
+		// which already carries the quantity.
+		raw := `{"name":"Sugo","recipeIngredient":[
+ {"title":"","note":"Dosen Tomaten","unit":null,"food":null,"disableAmount":true,"quantity":2.0,"isFood":false,"display":"2 Dosen Tomaten"},
+ {"title":"","note":"Basilikum","unit":null,"food":null,"disableAmount":true,"quantity":1.0,"isFood":false,"display":"Basilikum"},
+ {"title":"","note":"Prise Zucker","unit":null,"food":null,"quantity":0.5},
+ {"title":"","note":"","unit":null,"food":null,"quantity":3.0,"isFood":false,"originalText":"3 Knoblauchzehen"}],
+ "recipeInstructions":[{"text":"Köcheln"}],"settings":{"disableAmount":false}}`
 		items, err := ParseMealie([]byte(raw))
 		if err != nil || len(items) != 1 {
 			t.Fatalf("parse: %+v, %v", items, err)
 		}
-		requireIngredients(t, items[0].Ingredients, []Ingredient{{Name: "1 Beutel Schwarztee", QuantityNote: "Menge aus Freitext prüfen"}})
+		requireIngredients(t, items[0].Ingredients, []Ingredient{
+			{Name: "2 Dosen Tomaten", QuantityNote: "Menge aus Freitext prüfen"},
+			{Name: "Basilikum", QuantityNote: "Menge aus Freitext prüfen"},
+			{Name: "0.5 Prise Zucker", QuantityNote: "Menge aus Freitext prüfen"},
+			{Name: "3 Knoblauchzehen", QuantityNote: "Menge aus Freitext prüfen"},
+		})
+	})
+	t.Run("recipe hides amounts", func(t *testing.T) {
+		t.Parallel()
+		// Under the recipe setting Mealie shows only each row's note, so a
+		// quantity other than 1 stays hidden as well.
+		raw := `{"name":"Tee","recipeIngredient":[{"quantity":1.0,"unit":{"name":"piece"},"food":{"name":"Tee"},"note":"1 Beutel Schwarztee","display":"1 piece Tee 1 Beutel Schwarztee"},
+ {"quantity":2.0,"unit":null,"food":null,"note":"Zitronenscheiben"}],"recipeInstructions":[{"text":"Ziehen lassen"}],"settings":{"disableAmount":true}}`
+		items, err := ParseMealie([]byte(raw))
+		if err != nil || len(items) != 1 {
+			t.Fatalf("parse: %+v, %v", items, err)
+		}
+		requireIngredients(t, items[0].Ingredients, []Ingredient{
+			{Name: "1 Beutel Schwarztee", QuantityNote: "Menge aus Freitext prüfen"},
+			{Name: "Zitronenscheiben", QuantityNote: "Menge aus Freitext prüfen"},
+		})
 	})
 	t.Run("documented contract fixture", func(t *testing.T) {
 		t.Parallel()

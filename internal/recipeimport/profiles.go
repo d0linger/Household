@@ -230,8 +230,8 @@ func ordered(rows []any) []any {
 // into food, unit and amount.
 type ingredientProfile struct {
 	// mealie applies Mealie's display rules: a row without food and unit, or
-	// one marked as not being a food, is free text in note, and its quantity
-	// is only a default.
+	// one marked as not being a food, is free text in note. Mealie shows its
+	// quantity before the note unless it is the default 1.
 	mealie bool
 	// amountsHidden is Mealie's recipe setting disableAmount, under which
 	// Mealie shows only each row's note.
@@ -407,6 +407,13 @@ func structuredIngredient(m map[string]any, profile ingredientProfile, section *
 	unparsed := profile.mealie && (profile.amountsHidden || truthy(m["disableAmount"]) || known && !isFood ||
 		name == "" && written == "")
 	if unparsed && line != "" {
+		if note != "" && !profile.amountsHidden {
+			// A quantity such as the 2 of "2 Dosen Tomaten" is shown only
+			// here; an original line used instead of a note already has it.
+			if quantity, kind := importQuantity(field(m, "quantity")); kind != quantityAbsent && quantity != "1" {
+				line = quantity + " " + note
+			}
+		}
 		item, more, ok := freeTextIngredient(line, *section)
 		return item, append(notes, more...), ok
 	}
