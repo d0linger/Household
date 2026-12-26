@@ -52,7 +52,7 @@ Die Zwischenstände sind lokal einsehbar. Das erste Shellbild dokumentiert die R
 | [market-bag.webp](../internal/web/static/market-bag.webp) | Mit ImageGen erzeugte, freigestellte Einkaufstasche. 371 × 440, 39.890 Byte. Rein dekorativ in der Einkaufskarte. |
 | [Privates Testfoto](../outputs/visual-fidelity/belege/curry-fixture.jpg) | Das synthetische Curryfoto wurde im isolierten Haushalt als JPEG über die reguläre Anhangsfunktion hochgeladen. Die App lädt die geschützte Vorschau über `/attachments/{id}/preview`. Rezepte ohne Foto verwenden ein Buchsymbol. Vorbereitungs- und Kochzeit erscheinen im Rezeptkopf ab einer erfassten Minute. Der Datenbank-Vorgabewert 0 erzeugt keine Zeitangabe. |
 
-Das neu gezeichnete Hauszeichen verwendet im lokalen Sprite die Kennung `house-mark`, das Kontosymbol `account`. Der botanische Vektor ist ebenfalls eine Projektzeichnung. Für die Projektquellen gilt die [MIT-Lizenz](../LICENSE). Die beiden WebP-Dekorationen und das separate Testfoto wurden für diesen Auftrag generiert. Die Schriftlizenz liegt bei der jeweiligen Betriebssysteminstallation. Das Stylesheet verwendet die dort installierten Familiennamen.
+Die vier Hauszeichen verwenden im lokalen Sprite die Kennungen `house-mark` (Blätterdach), `house-mark-nested`, `house-mark-cat` und `house-mark-pair`, das Kontosymbol verwendet `account`. Der botanische Vektor ist ebenfalls eine Projektzeichnung. Für die Projektquellen gilt die [MIT-Lizenz](../LICENSE). Die beiden WebP-Dekorationen und das separate Testfoto wurden für diesen Auftrag generiert. Die Schriftlizenz liegt bei der jeweiligen Betriebssysteminstallation. Das Stylesheet verwendet die dort installierten Familiennamen.
 
 ## Daten und fachliche Unterschiede
 

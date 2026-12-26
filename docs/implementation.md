@@ -2972,3 +2972,32 @@ Round 2 of the release review (incremental review of e6aa343) raised two IMAP fi
 - [ ] Header-token ordering check (minor, low value, predates #51): the subtest "an import with its token in a header waits for an import slot" watches for a body read for one second only, so a handler that read the body before taking a slot after a longer delay would pass. A deterministic check needs a hook in the wait for a parse slot, like the one `readinessHook` gives readiness probes. That is a production change, kept out of the release and recorded for the follow-ups PR.
 
 Validation of round 2: before the fix, none of the ten new failing cases failed the poll: five size envelopes, one envelope of a `NIL` body, and two tagged and two greeting status words. After it, all of them fail the poll and keep the cursor, the word OK alone still completes a command, and the `documentinput` tests pass, also with the integration tags. golangci-lint reports 0 issues for the package with and without the integration tags, and gosec with the CI tags reports nothing. The other fake IMAP servers of the tests already answer in the exact forms.
+
+## Four rotating logos (2026-12-25)
+
+The Staffel H/H mark is gone, because a double H is a known far-right code. Four marks replace it: Nested, Cat at home, Leaf roof, and Big and small. The app shows one of them at random per browser and draws another on a hard reload, as the sibling projects Parkrr and Treckrr do.
+
+- [x] `brand-mark.js` runs in the head before the first paint and stores its pick per browser. Reloads and page changes keep it. A hard reload bypasses the service worker and picks a different mark, which other open tabs take over. Without a service worker a hard reload cannot be recognized, so the mark stays, as in Parkrr. Without storage Leaf roof stays.
+- [x] The tab icon follows the mark. It uses four local SVG files, because the content security policy blocks the `data:` icons that the sibling projects build.
+- [x] Leaf roof is the default without scripts and the only mark in the PNG icons, push notifications and README banners. In both PNG icons it reaches 35.5% of the width from the center, inside the 40% maskable safe zone.
+- [x] The H/H drafts in `design-preview/hh-brand` are removed. Git history still holds them. `DESIGN.md` forbids marks and abbreviations built from a double H.
+
+Four reviews before the pull request raised these findings, all fixed:
+
+- [x] Dropped worker (first local deep CodeRabbit review): once the browser had dropped the worker, every page change counted as a hard reload and changed the mark. Now only a reload counts, by the navigation type; a probe page confirmed that a head script can read it in Chromium, Firefox and WebKit. Every page without a controller makes the script forget the worker until it is ready again, so repeated reloads without one change the mark at most once.
+- [x] Late worker (independent review): after a first visit and after signing out, hard reloads kept the mark until one ordinary page load, because the worker starts later than the script. The script now notes the worker as soon as it is ready.
+- [x] Tests (independent review): the contract test compared selectors but not whether a mark shows, and accepted a deferred script. It now requires the exact rules and the plain script tag.
+- [x] One mark per browser (second local deep CodeRabbit review): without an active worker a new tab replaced the stored mark, a rule taken from Treckrr. Two tabs could show different marks, against `DESIGN.md`. The mark now stays, and the script no longer needs session storage.
+- [x] Open tabs (third local deep CodeRabbit review): after a hard reload in one tab, other open tabs kept the old mark, so their own hard reload could draw it again. Open tabs and pages from the back/forward cache now follow the stored mark.
+- [x] Wording (independent review): Leaf roof is in the README banners, not in its screenshots. The design preview guideline no longer abbreviates its old component IDs with a double H.
+
+Validation:
+
+- [x] `scripts/brand-mark.test.cjs` covers these rules and keeps template, sprite, stylesheet and tab icons in step. Each of 31 deliberate faults made it fail, and the tests for the four picker findings failed before their fix. Five of the faults, such as a mark drawn twice, got past it until the CodeRabbit review of pull request #56. The offline precache test now reads every attribute, so it also covers the tab icons.
+- [x] Signed in with the synthetic account on an isolated database and app, 28 checks passed in Chrome with the real service worker: page changes, hard reloads (after a first visit, signed in, with a second open tab and after signing out), a dropped worker followed by page changes, F5 and a new tab, and every mark in the sidebar at 1440 pixels and in the phone header at 390, with a clean Axe scan of each.
+- [x] On the sign-in page in Firefox 159, F5 and page changes kept the mark, each of seven hard reloads changed it, and a second open tab followed. `location.reload(true)` stood in for Ctrl+Shift+R. The return from the back/forward cache was only tested in the script tests, and Safari was not tried.
+- [x] `npm test` (579 tests), `go vet` and `go test` of `internal/web`, golangci-lint 2.15.0 and gosec 2.30.0 on that package, `check-localization.cjs`, `check-workflows.cjs`, `build-design-preview.cjs --check` and `check-local-artifacts.cjs --index` passed. gitleaks found nothing in the commit.
+- [ ] The integration shards and the complete browser suite were not run locally. Hosted CI and CodeRabbit results are recorded in the pull request, not here.
+- [ ] The screenshots in `docs/img` are older than these marks and still show a plain house.
+
+What changes for existing installations: no data or schema change. An open browser keeps the previous offline page and tab icon until its user applies the offered update or closes every Household window. An app icon on a home screen changes when the device refreshes it; whether that needs a reinstall was not checked. An older image shows the previous logo again.
