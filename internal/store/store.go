@@ -762,9 +762,15 @@ func String(v any) string {
 	return fmt.Sprint(v)
 }
 func Int(v any) int64 { n, _ := strconv.ParseInt(String(v), 10, 64); return n }
+
+// rollbackTimeout bounds a rollback. It runs when the caller's context may
+// already have ended, so it cannot use that context, and a connection that
+// stops answering must not hold the caller forever: pgx closes a connection
+// whose rollback runs out of time instead of returning it to the pool.
+const rollbackTimeout = 3 * time.Second
+
 func rollback(tx pgx.Tx) {
-	err := tx.Rollback(context.Background())
-	if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-		return
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(ctx)
 }
