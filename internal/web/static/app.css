@@ -178,7 +178,6 @@ button.primary:hover,.button.primary:hover {background:var(--accent);color:var(-
 .shopping-board {background:transparent;padding-inline:0}
 .sidebar .brand {font-size:20px;margin-bottom:32px}
 .sidebar .logo {width:30px;height:30px}
-.logo path {stroke:var(--on-accent)}
 .sidebar-bottom {margin-top:24px}
 .sidebar>nav {flex:1}
 .entity-tabs a.current {background:var(--soft);border-radius:8px 8px 0 0}
