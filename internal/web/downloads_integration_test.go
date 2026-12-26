@@ -179,21 +179,57 @@ func TestPreparedDownloads(t *testing.T) {
 		for range cap(exportSlots) {
 			<-exportSlots
 		}
-		// An administrator export in progress holds no member slot; a second
-		// one waits for its own.
+		// A household archive being sent holds the administrators' slot and no
+		// shared one. Another administrator's audit export meanwhile takes a
+		// free shared slot, and members still get theirs.
+		request := httptest.NewRequestWithContext(f.ctx, http.MethodGet, f.server.URL+"/api/v1/core/export.zip", nil)
+		request.AddCookie(&http.Cookie{Name: f.app.cookieName(), Value: f.token})
+		archive := &blockedWriter{header: http.Header{}, writing: make(chan struct{}), release: make(chan struct{})}
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			f.app.Handler().ServeHTTP(archive, request)
+		}()
+		select {
+		case <-archive.writing:
+		case <-sent:
+			t.Fatalf("household export answered %d without a body", archive.status)
+		case <-time.After(time.Minute):
+			close(archive.release)
+			t.Fatal("household export never started its body")
+		}
+		admin, shared := len(adminExportSlots), len(exportSlots)
+		response, body, err := f.request(http.MethodGet, "/api/v1/core/audit/export.jsonl", f.token, "", "", nil, nil)
+		member, memberBody, memberErr := f.request(http.MethodGet, "/api/v1/m/shopping/stores/export.csv", f.token, "", "", nil, nil)
+		close(archive.release)
+		<-sent
+		if admin != cap(adminExportSlots) || shared != 0 || archive.status != http.StatusOK {
+			t.Errorf("household export being sent held %d administrator and %d shared slots and answered %d", admin, shared, archive.status)
+		}
+		if err != nil || response.StatusCode != http.StatusOK || len(body) == 0 {
+			t.Errorf("audit export while a household export was sent: %v %d bytes %v", response, len(body), err)
+		}
+		if memberErr != nil || member.StatusCode != http.StatusOK || len(memberBody) == 0 {
+			t.Errorf("member export while a household export was sent: %v %d bytes %v", member, len(memberBody), memberErr)
+		}
+
+		// Only with the administrators' slot and every shared slot taken does
+		// an administrator export wait.
 		for range cap(adminExportSlots) {
 			adminExportSlots <- struct{}{}
 		}
-		response, body, err := f.request(http.MethodGet, "/api/v1/core/audit/export.jsonl", f.token, "", "", nil, nil)
-		member, memberBody, memberErr := f.request(http.MethodGet, "/api/v1/m/shopping/stores/export.csv", f.token, "", "", nil, nil)
+		for range cap(exportSlots) {
+			exportSlots <- struct{}{}
+		}
+		response, body, err = f.request(http.MethodGet, "/api/v1/core/audit/export.jsonl", f.token, "", "", nil, nil)
+		for range cap(exportSlots) {
+			<-exportSlots
+		}
 		for range cap(adminExportSlots) {
 			<-adminExportSlots
 		}
 		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "5" {
-			t.Errorf("audit export with the administrator slot taken: %v %s %v", response, body, err)
-		}
-		if memberErr != nil || member.StatusCode != http.StatusOK || len(memberBody) == 0 {
-			t.Errorf("member export with the administrator slot taken: %v %d bytes %v", member, len(memberBody), memberErr)
+			t.Errorf("audit export with every slot taken: %v %s %v", response, body, err)
 		}
 	})
 

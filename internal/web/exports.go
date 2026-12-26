@@ -60,14 +60,13 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, auth.ErrRecent)
 		return
 	}
-	select {
-	case adminExportSlots <- struct{}{}:
-		defer func() { <-adminExportSlots }()
-	default:
+	release := takeAdminExportSlot()
+	if release == nil {
 		w.Header().Set("Retry-After", "5")
 		s.fail(w, r, store.ErrBusy)
 		return
 	}
+	defer release()
 	s.Store.Gate.RLock()
 	// The gate guards the reads; sending the finished archive does not need it.
 	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
@@ -186,14 +185,13 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrForbidden)
 		return
 	}
-	select {
-	case adminExportSlots <- struct{}{}:
-		defer func() { <-adminExportSlots }()
-	default:
+	release := takeAdminExportSlot()
+	if release == nil {
 		w.Header().Set("Retry-After", "5")
 		s.fail(w, r, store.ErrBusy)
 		return
 	}
+	defer release()
 	// A supplied before cursor continues a truncated export; readAudit validates it.
 	query := r.URL.Query()
 	var lines bytes.Buffer

@@ -30,6 +30,24 @@ var exportSlots = make(chan struct{}, 2)
 // slowly to an administrator does not hold a slot members need.
 var adminExportSlots = make(chan struct{}, 1)
 
+// takeAdminExportSlot admits a household or audit export into the
+// administrators' slot or, while another administrator export holds that one,
+// into a free shared slot, which the single shared pool used to admit it to.
+// It returns the release function, or nil when every slot is taken.
+func takeAdminExportSlot() func() {
+	select {
+	case adminExportSlots <- struct{}{}:
+		return func() { <-adminExportSlots }
+	default:
+	}
+	select {
+	case exportSlots <- struct{}{}:
+		return func() { <-exportSlots }
+	default:
+		return nil
+	}
+}
+
 // exportBudget is the largest generic CSV export served in one response.
 const exportBudget = 16 << 20
 
