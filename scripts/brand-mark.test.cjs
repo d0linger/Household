@@ -184,7 +184,7 @@ function checkLogoFiles({page, sprite, css, ...icons}) {
   const link = `<link rel="icon" href="${asset('icon.svg')}" ${listed.map(mark => `data-${mark}="${asset(tabIcon(mark))}"`).join(' ')}>`;
   assert.deepEqual(page.match(/<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon\b[^>]*>/g), [link]);
   // All drawings are hidden, then the picked mark shows or, without a pick, Leaf roof. No other rule names a drawing
-  // or a mark or reaches into the logo. browser-check.cjs asks a real browser what any remaining rule leaves visible.
+  // or a mark or reaches into the logo. browser-brand-mark.cjs compares pictures to notice any other rule that matters.
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]*)\{([^{}]*)\}/g)]
     .map(([, selectors, body]) => [selectors.split(',').map(selector => selector.trim()).sort(), body])
     .filter(([selectors]) => selectors.some(selector => /\buse\b|data-(brand-)?mark|\.logo[\s>+~]/.test(selector)));
