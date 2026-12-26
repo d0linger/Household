@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"household/internal/audit"
 	"household/internal/auth"
 	"household/internal/store"
 	"household/internal/value"
@@ -71,6 +73,90 @@ func sanitizeUpload(data []byte) ([]byte, string, error) {
 	return clean.Bytes(), kind, nil
 }
 
+// A parsed multipart body stays in memory, up to the 12 MiB request limit, or
+// in temporary files until its handler returns, so bodies are parsed under
+// slots. require parses a native form, whose CSRF token is inside the body,
+// under a form slot before the handler checks whether the user may write. A
+// handler parses a multipart body whose token came in a header on its first
+// form access, so require holds a form slot for such a body until the handler
+// returns, unless the handler takes a parse slot of its own after its write
+// check (ownParseSlot). The form slots of members who may write are
+// formParses, those of every other member readerParses. A native upload of a
+// member who may write parses under nativeUploadParses, so neither other
+// forms nor, before its CSRF check, the upload slots make it wait. The CSV
+// import serves only members who may write: require refuses the import of any
+// other member unread and reads every other import body, whether its token
+// comes inside it or in a header, under one of importParses, so neither
+// stalled forms elsewhere nor the imports of readers hold the capacity of CSV
+// previews. An upload handler takes one of uploadParses only after its write
+// check, also for a native form, so form traffic of users who cannot upload
+// never holds the capacity of authorized uploads. The recipe import page sends
+// its token in a header, so the recipe import handler parses such a body
+// itself, under one of recipeParses after its write check; a native form that
+// require already parsed under a form slot takes no second slot.
+var (
+	formParses         = make(chan struct{}, 4)
+	readerParses       = make(chan struct{}, 4)
+	nativeUploadParses = make(chan struct{}, 4)
+	importParses       = make(chan struct{}, 4)
+	uploadParses       = make(chan struct{}, 4)
+	recipeParses       = make(chan struct{}, 4)
+)
+
+// waitParseSlot takes a slot of pool. It reports false, without a slot, when
+// the request ended first.
+func waitParseSlot(ctx context.Context, pool chan struct{}) bool {
+	select {
+	case pool <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// multipartForm reports whether ParseMultipartForm reads r's body as a
+// multipart form.
+func multipartForm(r *http.Request) bool {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && media == "multipart/form-data"
+}
+
+// archiveUpload reports whether r is the backup archive upload, which streams
+// its body under its own limit.
+func archiveUpload(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/v1/core/backup/upload"
+}
+
+// csvImportPattern routes the CSV import of a module entity, which its
+// native form sends.
+const csvImportPattern = "POST /api/v1/m/{module}/{entity}/import"
+
+// csvImport reports whether r is the CSV import, which only members who may
+// write can use.
+func csvImport(r *http.Request) bool {
+	return r.Pattern == csvImportPattern
+}
+
+// fileUpload reports whether r is an upload of a file to a record, a
+// document or a meter reading, whose handler takes an upload slot.
+func fileUpload(r *http.Request) bool {
+	switch r.Pattern {
+	case "POST /api/v1/m/{module}/{entity}/{id}/attachments",
+		"POST /api/v1/documents/{id}/original",
+		"POST /api/v1/meters/readings/{id}/photo":
+		return true
+	}
+	return false
+}
+
+// ownParseSlot reports whether the handler of r parses a multipart body whose
+// token came in a header under a parse slot of its own, taken after its write
+// check: the uploads and the recipe import. The archive upload streams its
+// body and never parses it as a form.
+func ownParseSlot(r *http.Request) bool {
+	return fileUpload(r) || r.Pattern == "POST /api/v1/recipe-imports/previews" || archiveUpload(r)
+}
+
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	s.Store.Gate.RLock()
 	defer s.Store.Gate.RUnlock()
@@ -88,6 +174,21 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
+	// The first form access parses the whole body, unless require already
+	// parsed a native form, under a native upload slot for a member who may
+	// write. Either way the authorized upload holds an upload slot of its own
+	// until it returns, and the slot is free again only after the body's
+	// temporary files are removed; this deferred call runs after the uploaded
+	// file is closed.
+	if !waitParseSlot(r.Context(), uploadParses) {
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		<-uploadParses
+	}()
 	generation, _ := strconv.ParseInt(r.FormValue("generation"), 10, 64)
 	energyPhoto := r.Pattern == "POST /api/v1/meters/readings/{id}/photo"
 	var photoRevision int64
@@ -243,9 +344,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	committed := false
+	// The file stays once the attachment row may be committed.
+	keep := false
 	defer func() {
-		if !committed {
+		if !keep {
 			_ = root.Remove(key)
 		}
 	}()
@@ -314,13 +416,15 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		err = tx.Commit(r.Context())
+		// A closed request must not cut the commit short; after a commit with
+		// an unknown outcome the file stays for the orphan scan to judge.
+		err = audit.CommitDetached(r.Context(), tx)
+		keep = err == nil || !audit.CommitFailed(err)
 	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	committed = true
 	if m.ID == "documents" {
 		writeJSON(w, http.StatusCreated, documentReceipt)
 		return

@@ -48,6 +48,15 @@ func healthURL(listen string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port) + "/health/ready", nil
 }
 
+// recoverArguments reads household recover USERNAME [--reset-mfa]. The new
+// password comes from the configuration, like every other secret.
+func recoverArguments(args []string) (username string, resetMFA bool, err error) {
+	if len(args) == 1 || (len(args) == 2 && args[1] == "--reset-mfa") {
+		return args[0], len(args) == 2, nil
+	}
+	return "", false, errors.New("usage: household recover USERNAME [--reset-mfa]; new password from HOUSEHOLD_ADMIN_PASSWORD or HOUSEHOLD_ADMIN_PASSWORD_FILE")
+}
+
 func run(log *slog.Logger) error {
 	command := "serve"
 	if len(os.Args) > 1 {
@@ -181,8 +190,9 @@ func run(log *slog.Logger) error {
 		return runBackupHealth(ctx, pool)
 	}
 	if command == "recover" {
-		if len(os.Args) != 3 && (len(os.Args) != 4 || os.Args[3] != "--reset-mfa") {
-			return errors.New("usage: household recover USERNAME; password supplied through HOUSEHOLD_ADMIN_PASSWORD_FILE")
+		username, resetMFA, err := recoverArguments(os.Args[2:])
+		if err != nil {
+			return err
 		}
 		a, err := auth.New(pool, cfg)
 		if err != nil {
@@ -191,7 +201,7 @@ func run(log *slog.Logger) error {
 		if !auth.PasswordValid(cfg.AdminPassword) {
 			return errors.New("recovery password must contain at least 14 characters and at most 72 bytes")
 		}
-		return a.RecoverPassword(ctx, os.Args[2], cfg.AdminPassword, len(os.Args) == 4)
+		return a.RecoverPassword(ctx, username, cfg.AdminPassword, resetMFA)
 	}
 	if command != "serve" {
 		return errors.New("unknown command; use init, setup, start, serve, migrate, healthcheck, recover, version, backup, backup-loop, backup-health, restore-check, restore, restore-rollback, purge, push-keygen, encryption-keygen, encryption-reencrypt or encryption-retirement-check")
@@ -207,12 +217,16 @@ func run(log *slog.Logger) error {
 	server := &http.Server{Addr: cfg.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10}
 	background := &worker.Worker{Pool: pool, Log: log, Cfg: cfg, Push: app.Push, Admit: app.AdmitWork}
 	app.CheckRestoreOnce(ctx)
+	// Readiness reports ready only after this background contract inspection
+	// passed; the start-up gate above ran the same inspection once already.
+	readinessDone := make(chan struct{})
+	go func() { defer close(readinessDone); app.WatchReadiness(ctx) }()
 	go app.WatchRestores(ctx)
 	go app.HoldPresence(ctx)
 	go app.WatchUpdates(ctx)
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); background.Run(ctx) }()
-	defer func() { stop(); <-workerDone }()
+	defer func() { stop(); <-workerDone; <-readinessDone }()
 	result := make(chan error, 1)
 	go func() {
 		log.Info("household listening", "address", cfg.Listen, "origin", cfg.Origin)

@@ -40,7 +40,8 @@ func runInit(args []string, out io.Writer) error {
 	flags.SetOutput(io.Discard)
 	files := flags.Bool("files", false, "create .local/secrets instead of printing .env")
 	development := flags.Bool("development", false, "local development settings")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
+	// --development only shapes the printed .env; the test secrets have no variant.
+	if flags.Parse(args) != nil || flags.NArg() != 0 || (*files && *development) {
 		return errors.New("usage: household init [--development] > .env, or household init --files")
 	}
 	if !*files {
@@ -190,14 +191,34 @@ HOUSEHOLD_ADMIN_USERNAME=admin
 # HOUSEHOLD_METERS_MQTT_PASSWORD=
 # Kontakt für Push-Dienste; leer verwendet die Adresse aus Abschnitt 1.
 # HOUSEHOLD_WEB_PUSH_VAPID_CONTACT=mailto:ich@example.org
-# Externe Sicherung (S3-kompatibel, restic-REST oder eingebundener Pfad), nur für den Sicherungsdienst.
-# Eigenes, langes Passwort wählen und getrennt vom Server aufbewahren.
-# HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY=s3:https://s3.eu-central-1.amazonaws.com/mein-bucket/household
+# Externe Sicherung, nur für den Sicherungsdienst. Entweder die Zeilen HOUSEHOLD_S3_…
+# oder HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY verwenden, nie beides. In beiden Fällen ein
+# eigenes Passwort mit mindestens 16 Zeichen wählen und getrennt vom Server aufbewahren.
 # HOUSEHOLD_BACKUP_OFFSITE_PASSWORD=
+# S3-kompatibel, etwa AWS, Backblaze B2, Wasabi, Hetzner, MinIO oder Garage:
+# HOUSEHOLD_S3_ENDPOINT=s3.eu-central-1.amazonaws.com
+# HOUSEHOLD_S3_BUCKET=mein-bucket
+# HOUSEHOLD_S3_PREFIX=household
+# HOUSEHOLD_S3_REGION=eu-central-1
+# HOUSEHOLD_S3_USE_SSL=true
+# HOUSEHOLD_S3_ACCESS_KEY=
+# HOUSEHOLD_S3_SECRET_KEY=
+# Statt S3: ein restic-REST-Server (rest:https://…) oder ein Pfad, den du beim Dienst
+# backup unter volumes einbindest, zum Beispiel /offsite:
+# HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY=rest:https://backup.example.org/household
+# HOUSEHOLD_BACKUP_REST_USERNAME=
+# HOUSEHOLD_BACKUP_REST_PASSWORD=
+# Die ältere zusammengefasste S3-Form bleibt gültig: oben s3:https://adresse/bucket/ordner
+# eintragen und statt HOUSEHOLD_S3_… diese Schlüssel verwenden.
 # HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID=
 # HOUSEHOLD_BACKUP_S3_SECRET_ACCESS_KEY=
 # HOUSEHOLD_BACKUP_S3_REGION=eu-central-1
-# Warnungen des Sicherungsdienstes nach außen (ntfy, Webhook oder E-Mail über TLS):
+# Neue Sicherungen sind datierte, verschlüsselte Dateien; ein restic-REST-Ziel nutzt restic.
+# Nur wer auch lokal, auf S3 und im Pfad wieder restic schreiben will, setzt:
+# HOUSEHOLD_BACKUP_FORMAT=restic
+# Warnungen des Sicherungsdienstes nach außen (ntfy, Webhook oder E-Mail über TLS),
+# mit diesem Namen der Installation im Betreff (Standard: Household):
+# HOUSEHOLD_ALERT_NAME=Household
 # HOUSEHOLD_ALERT_NTFY_URL=https://ntfy.sh/mein-geheimes-thema
 # HOUSEHOLD_ALERT_NTFY_TOKEN=
 # HOUSEHOLD_ALERT_WEBHOOK_URL=https://example.org/hook

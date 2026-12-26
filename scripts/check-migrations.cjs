@@ -11,7 +11,11 @@ for (const name of files) {
   if (expected[name] !== actual) throw Error('Migration checksum mismatch: ' + name);
 }
 if (process.env.MIGRATION_BASE) {
-  const changed = execFileSync('git', ['diff', '--name-only', '--diff-filter=MD', process.env.MIGRATION_BASE, 'HEAD', '--', base], {encoding:'utf8'}).trim();
-  if (changed) throw Error('Existing migrations must not be modified or deleted:\n' + changed);
+  // golang-migrate tracks only version numbers, so every shipped file is immutable.
+  // Without rename detection a rename (with or without edits) shows as the deletion
+  // of the old path, and the lower-case filter reports every status except a pure
+  // addition: modifications, deletions, type changes and unmerged paths alike.
+  const changed = execFileSync('git', ['diff', '--name-only', '--no-renames', '--diff-filter=a', process.env.MIGRATION_BASE, 'HEAD', '--', base], {encoding:'utf8'}).trim();
+  if (changed) throw Error('Existing migrations must not be modified, renamed, deleted or replaced:\n' + changed);
 }
 console.log('Verified ' + files.length + ' migration checksums' + (process.env.MIGRATION_BASE ? ' and immutable history.' : '.'));

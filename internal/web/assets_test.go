@@ -108,10 +108,8 @@ func TestServiceWorkerPrecacheCoversRenderedOfflineShells(t *testing.T) {
 					t.Fatal(err)
 				}
 				for node := range document.Descendants() {
+					// Any attribute may name an asset: brand-mark.js reads its tab icons from data attributes.
 					for _, attribute := range node.Attr {
-						if attribute.Key != "src" && attribute.Key != "href" {
-							continue
-						}
 						asset := strings.SplitN(attribute.Val, "#", 2)[0]
 						if strings.HasPrefix(asset, "/assets/") {
 							needed[asset] = true

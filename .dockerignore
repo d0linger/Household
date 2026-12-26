@@ -1,6 +1,7 @@
 .git
 .env*
-!.env.example
+# Tests never reach the image; leaving them out keeps test edits from invalidating the build layers.
+**/*_test.go
 .cache
 .local
 outputs

@@ -32,17 +32,40 @@ func (w *cappedOutput) Write(p []byte) (int, error) {
 	return w.b.Write(p)
 }
 
+// documentTools maps each allowed local tool to its fixed path, where the
+// runtime image (Alpine poppler-utils and tesseract-ocr) and CI install it,
+// so a PATH entry cannot substitute another program.
+var documentTools = map[string]string{
+	"pdftotext":   "/usr/bin/pdftotext",
+	"pdfinfo":     "/usr/bin/pdfinfo",
+	"pdftoppm":    "/usr/bin/pdftoppm",
+	"pdfseparate": "/usr/bin/pdfseparate",
+	"pdfunite":    "/usr/bin/pdfunite",
+	"tesseract":   "/usr/bin/tesseract",
+}
+
+// toolWaitDelay bounds how long a finished or cancelled tool may keep its
+// output pipes open, for example through a child process it left behind.
+const toolWaitDelay = time.Second
+
 func localTool(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if name != "pdftotext" && name != "pdfinfo" && name != "pdftoppm" && name != "pdfseparate" && name != "pdfunite" && name != "tesseract" {
+	path, ok := documentTools[name]
+	if !ok {
 		return nil, errors.New("unsupported document tool")
 	}
+	return runTool(ctx, path, args...)
+}
+
+// runTool runs the program at path with bounded time and output.
+func runTool(ctx context.Context, path string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	output := &cappedOutput{limit: 96000}
 	diagnostic := &cappedOutput{limit: 4096}
-	// security: name is the closed local executable allowlist; no shell or user-supplied option is used.
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 G702 -- closed executable allowlist and separate arguments
+	// security: path comes from the closed documentTools allowlist; no shell or user-supplied option is used.
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 G702 -- closed executable allowlist and separate arguments
 	cmd.Stdout, cmd.Stderr = output, diagnostic
+	cmd.WaitDelay = toolWaitDelay
 	if err := cmd.Run(); err != nil {
 		return nil, errors.New("local document tool unavailable, rejected input, or resource limit reached")
 	}

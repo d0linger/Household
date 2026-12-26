@@ -8,6 +8,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -28,8 +29,6 @@ import (
 	"household/internal/store"
 	"household/internal/value"
 	"household/internal/webpush"
-
-	"golang.org/x/crypto/hkdf"
 )
 
 type notificationDocumentDelivery struct {
@@ -203,9 +202,7 @@ func notificationDocumentClear(raw []byte, key *ecdh.PrivateKey, authText string
 		return nil, errors.New("invalid controlled receiver authentication")
 	}
 	derive := func(secret, salt, info []byte, size int) ([]byte, error) {
-		out := make([]byte, size)
-		_, err := io.ReadFull(hkdf.New(sha256.New, secret, salt, info), out)
-		return out, err
+		return hkdf.Key(sha256.New, secret, salt, string(info), size)
 	}
 	info := append([]byte("WebPush: info\x00"), key.PublicKey().Bytes()...)
 	info = append(info, server.Bytes()...)
