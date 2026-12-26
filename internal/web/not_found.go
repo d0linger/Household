@@ -32,9 +32,13 @@ func (s *Server) unknownPages(mux *http.ServeMux) http.Handler {
 // unknownPath answers an address no route serves. The API answers JSON. A
 // request without a session gets the public page directly, so probes such
 // as /favicon.ico never pass through the sign-in page and its challenge
-// cookie. A session passes the usual checks and sees its own layout.
+// cookie. So does a request outside the restore drain, an unknown address
+// below an exempt path such as /assets/: resolving its session would read,
+// and could renew, it in the database while a live restore waits only for
+// the requests it counts. A session passes the usual checks and sees its own
+// layout.
 func (s *Server) unknownPath(w http.ResponseWriter, r *http.Request) {
-	if _, err := r.Cookie(s.cookieName()); err != nil || strings.HasPrefix(r.URL.Path, "/api/") {
+	if _, err := r.Cookie(s.cookieName()); err != nil || strings.HasPrefix(r.URL.Path, "/api/") || !admitted(r) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}

@@ -1,12 +1,15 @@
 package web
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"household/internal/auth"
 )
 
 // Only the mux's own 404 for GET and HEAD becomes the application's answer;
@@ -51,6 +54,37 @@ func TestUnknownPagesOnlyReplaceTheMuxNotFound(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), request)
 	if seen != "GET /known" || request.Pattern != "GET /known" {
 		t.Errorf("routed request: handler saw %q, caller sees %q, want the pattern on the same request", seen, request.Pattern)
+	}
+}
+
+// Exempt paths such as /assets/ skip the restore drain, so an unknown address
+// there answers the public page even with a session cookie: resolving the
+// session would read, and could renew, it in the database while a live
+// restore waits for the requests it counts.
+func TestUnknownPagesResolveNoSessionOnExemptPaths(t *testing.T) {
+	t.Parallel()
+	// Without Auth, looking up a well-formed session token panics.
+	s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	h := s.maintenanceGate(s.unknownPages(http.NewServeMux()))
+	for _, path := range []string{"/assets/unknown", "/assets/a/b/c"} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://localhost"+path, nil)
+			request = request.WithContext(context.WithValue(request.Context(), admissionKey, &admission{}))
+			request.AddCookie(&http.Cookie{Name: s.cookieName(), Value: auth.RandomToken()})
+			request.Header.Set("Accept", "application/json")
+			response := httptest.NewRecorder()
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						t.Fatalf("GET %s resolved the session: %v", path, p)
+					}
+				}()
+				h.ServeHTTP(response, request)
+			}()
+			if response.Code != http.StatusNotFound || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
+				t.Errorf("GET %s = %d %q, want the public 404", path, response.Code, response.Header().Get("Content-Type"))
+			}
+		})
 	}
 }
 

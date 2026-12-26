@@ -57,6 +57,16 @@ func TestNotFoundStates(t *testing.T) {
 		}
 	})
 
+	t.Run("an unknown asset address with a session", func(t *testing.T) {
+		// Assets are outside the restore drain, so no session is resolved
+		// there: the page is the public one.
+		for _, path := range []string{"/assets/does-not-exist", "/assets/a/b/c"} {
+			if status, body := page(t, path, f.token, html); status != http.StatusNotFound || !strings.Contains(body, notFound) || strings.Contains(body, `<aside class="sidebar">`) {
+				t.Errorf("%s with a session: status %d, want a 404 in the public layout", path, status)
+			}
+		}
+	})
+
 	t.Run("an unknown API address", func(t *testing.T) {
 		response, body, err := f.request(http.MethodGet, "/api/v1/does-not-exist", f.token, "", "", nil, html)
 		if err != nil {

@@ -102,6 +102,13 @@ func (s *Server) maintenanceGate(next http.Handler) http.Handler {
 // route pattern on that request for the request log and metrics.
 type admission struct{ release func() }
 
+// admitted reports whether the request holds a part in the restore drain.
+// maintenanceGate passes exempt paths on without one.
+func admitted(r *http.Request) bool {
+	held, ok := r.Context().Value(admissionKey).(*admission)
+	return ok && held.release != nil
+}
+
 // releaseAdmission ends the request's part in the restore drain before the
 // handler returns. Call it only once the request no longer uses the database,
 // such as before sending a download that was built in memory.
