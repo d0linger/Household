@@ -359,7 +359,7 @@ func financeExportCategories(ctx context.Context, tx pgx.Tx, id auth.Identity, s
 	for rows.Next() {
 		count++
 		if count > financeExportRowsLimit {
-			return Invalid{"Kategorieexport überschreitet10000Gruppen; keine Teil-Datei"}
+			return Invalid{"Kategorieexport überschreitet 10000 Gruppen; keine Teil-Datei"}
 		}
 		var category, label, minor string
 		if err = rows.Scan(&category, &label, &minor); err != nil {

@@ -440,7 +440,7 @@ func (s *Server) financeBankCreateAPI(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		s.fail(w, r, store.Invalid{Message: "Bankdatei ist größer als1MiB"})
+		s.fail(w, r, store.Invalid{Message: "Bankdatei ist größer als 1 MiB"})
 		return
 	}
 	out, err := s.Store.FinanceBankPreview(r.Context(), identity(r), r.Header.Get("Idempotency-Key"), trace(r), values.Get("account"), values.Get("profile"), generation, raw)

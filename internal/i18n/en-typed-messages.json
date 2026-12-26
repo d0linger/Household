@@ -23,7 +23,7 @@
   "Nicht als geeignete Person in diesem Vorlagenstand hinterlegt": "Not listed as eligible in this template version",
   "Für diesen Hinweis fehlen genügend tatsächlich gemessene Intervalle.": "There are not enough actually measured intervals for this notice.",
   "Der auf 24 Stunden normierte Verbrauch überschreitet die ausdrücklich eingestellte Grenze. Messwerte und Zeitraum prüfen.": "Consumption normalised to 24 hours exceeds the explicitly configured limit. Review measurements and the period.",
-  "Für die Grundlast fehlen genügend Nächte mit mindestens80%gemessener Zeitabdeckung.": "There are not enough nights with at least 80% measured time coverage to assess the base load.",
+  "Für die Grundlast fehlen genügend Nächte mit mindestens 80 % gemessener Zeitabdeckung.": "There are not enough nights with at least 80% measured time coverage to assess the base load.",
   "Die geschätzte nächtliche Grundlast überschreitet die eingestellte Grenze in ausreichend abgedeckten Nächten. Geräte und Messreihe prüfen.": "The estimated night-time base load exceeds the configured limit on nights with sufficient coverage. Review devices and the measurement series.",
   "Anmeldung erforderlich": "Sign-in required",
   "Nicht gefunden": "Not found",

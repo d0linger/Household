@@ -116,7 +116,7 @@ func (s *Store) MutatePlanningCalendarFeed(ctx context.Context, id auth.Identity
 				return nil, err
 			}
 			if count >= 20 {
-				return nil, Invalid{"Höchstens20 aktive Kalenderfreigaben pro Person. Alte Freigaben zuerst widerrufen."}
+				return nil, Invalid{"Höchstens 20 aktive Kalenderfreigaben pro Person. Alte Freigaben zuerst widerrufen."}
 			}
 			secret := make([]byte, 32)
 			if _, err := rand.Read(secret); err != nil {
@@ -225,7 +225,7 @@ func readPlanningCalendar(ctx context.Context, tx pgx.Tx, household, pid, week s
 		}
 		if len(out.Events) >= planningMealLimit {
 			rows.Close()
-			return out, Invalid{"Kalenderwoche überschreitet42 Mahlzeiten; Auswahl prüfen"}
+			return out, Invalid{"Kalenderwoche überschreitet 42 Mahlzeiten; Auswahl prüfen"}
 		}
 		seen[mid] = true
 		slotNames := map[string]string{"breakfast": "Frühstück", "lunch": "Mittagessen", "dinner": "Abendessen", "snack": "Zwischenmahlzeit"}

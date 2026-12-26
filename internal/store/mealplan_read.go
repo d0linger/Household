@@ -124,7 +124,7 @@ func readPlanningWeek(ctx context.Context, q planningQuerier, id auth.Identity, 
 	}
 	for _, meal := range week.Meals {
 		if len(meal.Participants) > 100 {
-			return week, Invalid{"Mahlzeit enthält mehr als100 gespeicherte Teilnehmer"}
+			return week, Invalid{"Mahlzeit enthält mehr als 100 gespeicherte Teilnehmer"}
 		}
 		if len(meal.Components) > planningComponentLimit {
 			return week, Invalid{"Mahlzeit überschreitet die Komponentengrenze"}
@@ -165,7 +165,7 @@ func readPlanningMeal(ctx context.Context, q planningQuerier, id auth.Identity, 
 		return meal, Invalid{"Mahlzeit überschreitet die Komponentengrenze"}
 	}
 	if len(meal.Participants) > 100 {
-		return meal, Invalid{"Mahlzeit enthält mehr als100 gespeicherte Teilnehmer"}
+		return meal, Invalid{"Mahlzeit enthält mehr als 100 gespeicherte Teilnehmer"}
 	}
 	return meal, nil
 }

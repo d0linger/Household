@@ -51,7 +51,7 @@ func readSuggestionCandidates(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 			ingredients += candidate.count
 		}
 		if bytes > suggestionByteLimit || ingredients > planningIngredientLimit {
-			return Invalid{"Bewertete Auswahl auf500 Zutaten und16MiB begrenzen; Suche eingrenzen"}
+			return Invalid{"Bewertete Auswahl auf 500 Zutaten und 16 MiB begrenzen; Suche eingrenzen"}
 		}
 		out.Candidates = append(out.Candidates, candidate)
 		out.AfterCreated, out.AfterID = candidate.created, candidate.RecipeID
@@ -109,7 +109,7 @@ func readSuggestionIngredients(ctx context.Context, tx pgx.Tx, id auth.Identity,
 		ingredients = append(ingredients, sourceIngredient{candidate: index, data: ingredient})
 		if len(ingredients) > planningIngredientLimit {
 			rows.Close()
-			return nil, Invalid{"Mehr als500 Zutaten in der bewerteten Auswahl"}
+			return nil, Invalid{"Mehr als 500 Zutaten in der bewerteten Auswahl"}
 		}
 	}
 	err = rows.Err()

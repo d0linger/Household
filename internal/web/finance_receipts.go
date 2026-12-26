@@ -116,7 +116,7 @@ func financeReceiptImage(raw []byte, media string) (image.Config, error) {
 	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 20_000_000/config.Height ||
 		(media == "image/png" && format != "png") || (media == "image/jpeg" && format != "jpeg") ||
 		(media != "image/png" && media != "image/jpeg") {
-		return image.Config{}, store.Invalid{Message: "Belegbild ist ungültig oder größer als20Megapixel"}
+		return image.Config{}, store.Invalid{Message: "Belegbild ist ungültig oder größer als 20 Megapixel"}
 	}
 	return config, nil
 }

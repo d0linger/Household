@@ -110,7 +110,7 @@ func (s *Store) energySaveManagement(ctx context.Context, tx pgx.Tx, id auth.Ide
 				return nil, err
 			}
 			if enabled >= 16 {
-				return nil, Invalid{"Höchstens16gleichzeitig aktive Adapterquellen sind unterstützt"}
+				return nil, Invalid{"Höchstens 16 gleichzeitig aktive Adapterquellen sind unterstützt"}
 			}
 		}
 		if _, exists := data["enabled"]; !exists || !strings.HasPrefix(String(data["source_name"]), "sensor.") && data["adapter"] == "home_assistant" {
