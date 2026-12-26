@@ -2667,6 +2667,44 @@ Validation on this branch:
 
 Recorded and not changed here: the offline queue review formats dates in Europe/Vienna, which equals the database default, and no code path changes a household's zone. Generic saves format times with RFC 3339 and drop fractions of a second. The recipe picker shows raw unit codes. Two deliberately identical offline creates from one page share one key and are queued once, and nothing confirms the conflict review after it closes. An entry whose send was interrupted, for example by closing the tab, keeps its sending mark. It can still be reviewed, sent or discarded, but a later save of its form queues a separate entry instead of replacing it. 41 other browser scripts do not yet use the `wcag21a` axe tag.
 
+## Frontend integrity, batch 2 (2026-12-24)
+
+The remaining commits of the frontend audit branch (`fix/frontend-integrity`, da78980 to f20a561), after batch 1, and the German Go messages of G130.4 (e7a9807). Each fix ran its new unit or browser test before and after the change.
+
+Drafts, retries and races:
+
+- [x] The documents workspace tracks each form's draft on its own, so a save clears only its own form, and the deadline, rule, batch and scan editors are tracked too. Downloads, new-tab and modified clicks pass the navigation guard without a question (G040, G116.9c).
+- [x] The meters, finance and chores workspaces reload when the browser restores them from its back/forward cache, so state and access checks come from the server again (G045, G116.3, G116.8a).
+- [x] Only the answer for the newest planning week renders, and the refresh waits while a week loads (G046).
+- [x] The vehicle uploader settles on every answer before it checks the window context, so a stored file no longer stays "not confirmed" (G041).
+- [x] A confirmed documents retry always replaces the conflict panel. A definite refusal of a first attempt ends the request, while a request whose answer was lost stays pending even through a refused retry (G116.9b). The planning extensions and reservations keep such a request pending and locked as well and ask to reload and check the saved state (B-N01).
+- [x] An unreadable answer, such as an HTML error page of a proxy, shows a readable error in shopping, checkout and documents instead of a parse error (G116.9a, B-N03).
+- [x] An offline shopping filter typed during another action renders when that action ends, and the error of a failed action stays visible meanwhile (G044).
+- [x] A cooking history reload starts at the newest page (G116.14, latent). Finance "load more" buttons leave after their page has loaded, and focus moves to the next button or the list (G116.2). Backup copy buttons get their label back after repeated copies (G116.15). Cancelling a conflicted reservation review focuses the refresh button (G116.12).
+- [x] The share target keeps a file whose stored name is cut inside an emoji (G116.6), and image previews release their files once shown (G116.16).
+- [x] The barcode camera uses the first supported code in a frame and keeps looking past unsupported codes (G116.11).
+- [x] The saved chores series editor names the fixed person (G116.7b). The service worker checks the sender's origin for every message type (G048).
+
+Language and values:
+
+- [x] Stored values read naturally (F-N10): quantities without stored trailing zeros and with the page-language separator, durations in their two largest units, and one portion in the singular. This covers checkout (plan, change review, price sources and recorded amounts), cooking (session, history and finish review), the pantry comparison, meter costs, the reading editor, step timers and booking dates. Meter forms show the UTC offset choice only when the local time does not map to exactly one offset.
+- [x] English script pages use one money style ("€1,234.56"), page-language decimals and medium civil dates; German output is unchanged (G018, G116.19b, G116.19c). Server-rendered amounts are changed separately.
+- [x] German copy keeps a space between words and numbers, in the scripts and pages and in the 29 messages of the Go packages, and a localization test now checks every catalog source (G130.4). German copy counts one entry in the singular and uses German words where it said "Shopping" or "Tabellenpage", and reference fields name what is searched (F-N18). The desktop sidebar names the role in the page language (G116.19d).
+
+Not changed in this batch:
+
+- [ ] F-N12 is deferred: it touches about 33 pages and overlaps the redesign.
+- [ ] G116.17 is fixed only for the generic time fields (batch 1). `localDate` in `app.js` still shows dates and times of the record view, the offline queue review and the related and report tables in Europe/Vienna.
+- G047 and G116.20 are skipped as the audit advises; G130.1, G042, G116.5 and G130.3 were outside this batch.
+
+Validation:
+
+- [x] At f20a561: `npm test` (568 tests), `go test` of the web and i18n packages, gofmt, `go vet` with and without the integration tags, golangci-lint on the web, store and value packages (0 issues), `check-localization` (6749 messages) and the catalog build check (8900 translations) pass. `TestChoreHTTPSeriesNamesTheFixedAssignee` passed against isolated PostgreSQL 18 at 859acaf; the later commits change only scripts, templates, a service worker string and unit tests, and no integration test ran after them.
+- [x] Browser checks against servers built from the batch, with isolated PostgreSQL on 127.0.0.1:55438 and the app on 127.0.0.1:8104: meters workspace (122 checks), cooking (150), cooking stock (34), ingredient pantry (29), expense editor (44), recipe workspace (109), recipe expansion (61), meal plan extensions (95, with its English pass), daily pantry (36), shopping repurchase (7), pantry (27), barcode (10), reservations (41), backup (33), chores workspace (78), planning (44), shopping merge (13), finance workspace (302), shopping extensions (37), the main check (129) and, after f20a561, shopping checkout (38). The meters workspace check failed once in a bounded wait for its background projection and passed on the rerun.
+- [x] An English probe at 1440 and 390 pixels checked the module list count, the cooking history and the meter costs.
+- [x] For e7a9807: `npm test` (598 tests), the localization checks, `go vet` with and without the integration tags and the unit tests of the store, web, energy and i18n packages pass. The new catalog test listed exactly the 29 messages on the previous strings.
+- [ ] Not run in a browser: the fuel module check (it needs the Docker harness), documents processing (no `pdftoppm` or `tesseract` here), the localization check (it needs the notification fixture) and the English shopping offline, recipe insights and settings pages.
+
 ## Frontend integrity, batch 2: review fixes (2026-12-25)
 
 Fixes from the review of the second frontend batch on `fix/frontend-integrity`, after merging the first batch's review fixes (e509dbd). Each item names the test that failed on the previous code. The documents tests run the whole shipped `documents-workspace.js` in a Node vm against a fake documents server with exact-version locks, version raises and Idempotency-Key replays (`scripts/documents-workspace-navigation.test.cjs`).
