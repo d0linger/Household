@@ -360,8 +360,10 @@ func TestFuelContractHoldsBackFuelWorkerSteps(t *testing.T) {
 // the verdict is withdrawn the worker claims no Fuel capture but still runs a
 // recipe capture; a verdict withdrawn once a Fuel capture is leased publishes
 // nothing, with recognition disabled and enabled; and the failure recovery
-// leaves a failed Fuel capture extracting. With a current pass each Fuel
-// capture is published as before.
+// leaves a failed Fuel capture extracting, also when the verdict is withdrawn
+// between its update of the capture and its commit, in housekeeping and when
+// a last attempt fails, while the rest of that recovery still commits. With a
+// current pass each Fuel capture is published as before.
 func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 	f := newIntegrationFixture(t)
 	vehicle, _ := fuelModuleNativeVehicle(t, f)
@@ -395,13 +397,16 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 		}
 		return c
 	}
-	tick := func(recognition bool, contracts func() bool) {
-		t.Helper()
+	tickErr := func(recognition bool, contracts func() bool) error {
 		cfg := f.app.Cfg
 		cfg.OCREnabled = recognition
 		background := &worker.Worker{Pool: f.pool, Cfg: cfg, Log: f.app.Log, Contracts: contracts}
 		defer func() { _ = background.Close() }()
-		if err := background.Tick(f.ctx); err != nil {
+		return background.Tick(f.ctx)
+	}
+	tick := func(recognition bool, contracts func() bool) {
+		t.Helper()
+		if err := tickErr(recognition, contracts); err != nil {
 			t.Fatal("actual worker tick", err)
 		}
 	}
@@ -427,11 +432,30 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	housekeeping := func() {
+	// untilLocked holds until an uncommitted update of the worker locks the
+	// capture: the verdict is withdrawn after the failure recovery updated a
+	// Fuel capture and before it commits.
+	untilLocked := func(capture string) func() bool {
+		return func() bool {
+			var id string
+			err := f.owner.QueryRow(f.ctx, "SELECT id FROM core.capture_jobs WHERE id=$1 FOR UPDATE SKIP LOCKED", capture).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false
+			}
+			if err != nil {
+				t.Error(err)
+				return false
+			}
+			return true
+		}
+	}
+	housekeeping := func() string {
 		t.Helper()
-		if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.jobs(household_id,kind,dedupe_key) VALUES($1,'housekeeping','housekeeping/fixture/'||gen_random_uuid()::text)`, f.identity.HouseholdID); err != nil {
+		var id string
+		if err := f.owner.QueryRow(f.ctx, `INSERT INTO core.jobs(household_id,kind,dedupe_key) VALUES($1,'housekeeping','housekeeping/fixture/'||gen_random_uuid()::text) RETURNING id`, f.identity.HouseholdID).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
+		return id
 	}
 	held := coreCapture{capture: "extracting", job: "running", attempts: 1, leased: true}
 
@@ -492,6 +516,52 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 	tick(false, always)
 	if got := read(capture, job); got.capture != "review" {
 		t.Errorf("the failure recovery did not review the failed Fuel capture once the verdict held: %+v", got)
+	}
+
+	// The verdict is withdrawn between housekeeping's update of a failed Fuel
+	// capture and its commit: the Fuel capture stays extracting, while a
+	// failed recipe capture is reviewed and the housekeeping job ends.
+	capture, job = upload()
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.jobs SET state='failed',attempts=max_attempts,finished_at=clock_timestamp() WHERE id=$1", job); err != nil {
+		t.Fatal(err)
+	}
+	recipeJob, recipeCapture = seedCaptureWork(t, f, f.app.Store.States()["recipes"].Generation, "extracting", "failed", 5, false)
+	recovery := housekeeping()
+	tick(false, untilLocked(capture))
+	if got := read(capture, job); got.capture != "extracting" {
+		t.Errorf("housekeeping reviewed a Fuel capture after the verdict was withdrawn: %+v", got)
+	}
+	if got := read(recipeCapture, recipeJob); got.capture != "review" {
+		t.Errorf("the held Fuel capture must not hold back the recovery of other captures: %+v", got)
+	}
+	var recoveryState string
+	if err := f.owner.QueryRow(f.ctx, "SELECT state FROM core.jobs WHERE id=$1", recovery).Scan(&recoveryState); err != nil || recoveryState != "done" {
+		t.Errorf("the held Fuel capture must not hold back the housekeeping job: %q, %v", recoveryState, err)
+	}
+	housekeeping()
+	tick(false, always)
+	if got := read(capture, job); got.capture != "review" {
+		t.Errorf("housekeeping did not review the held Fuel capture with a current pass: %+v", got)
+	}
+
+	// The same when a last attempt fails: the job failure is recorded and the
+	// Fuel capture stays extracting until housekeeping finds a current pass.
+	capture, job = upload()
+	// Owner-only fault injection: a malformed storage key fails the attempt
+	// before recognition, as in seedCaptureWork, and this is the last one.
+	if _, err := f.owner.Exec(f.ctx, `UPDATE core.jobs SET attempts=max_attempts-1,payload=jsonb_set(payload,'{storage_key}','"invalid-fixture-key"') WHERE id=$1`, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := tickErr(true, untilLocked(capture)); err == nil {
+		t.Error("the malformed storage key must fail the last attempt")
+	}
+	if got := read(capture, job); got != (coreCapture{capture: "extracting", job: "failed", attempts: 5}) {
+		t.Errorf("the failed last attempt reviewed a Fuel capture after the verdict was withdrawn: %+v", got)
+	}
+	housekeeping()
+	tick(false, always)
+	if got := read(capture, job); got.capture != "review" {
+		t.Errorf("housekeeping did not review the Fuel capture of the failed attempt with a current pass: %+v", got)
 	}
 }
 

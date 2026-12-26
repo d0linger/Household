@@ -135,12 +135,14 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 		if err != nil {
 			return err
 		}
-		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen.", w.fuelHeld()); err != nil {
+		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen.", module == "fuel"); err != nil {
 			return err
 		}
 		if module == "fuel" && w.fuelHeld() {
 			// The Fuel contract verdict was withdrawn after the claim: publish
-			// nothing, as after recognition below.
+			// nothing, as after recognition below. This is the only read of
+			// the verdict on this path, so the job and its capture are kept or
+			// rolled back together.
 			return nil
 		}
 		return tx.Commit(ctx)
