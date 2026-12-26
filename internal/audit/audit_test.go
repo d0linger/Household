@@ -2,9 +2,15 @@ package audit
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net"
 	"testing"
 
 	"household/internal/value"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestContextIdentity(t *testing.T) {
@@ -60,5 +66,59 @@ func TestSystemContextGeneratesIndependentRequestIDs(t *testing.T) {
 	second, err := validated(context.Background())
 	if err != nil || second.requestID == first.requestID {
 		t.Fatal("independent transactions reused an implicit request ID")
+	}
+}
+
+// commitRecorder records the context a commit runs with.
+type commitRecorder struct {
+	pgx.Tx
+	err      error
+	deadline bool
+}
+
+func (c *commitRecorder) Commit(ctx context.Context) error {
+	c.err = ctx.Err()
+	_, c.deadline = ctx.Deadline()
+	return nil
+}
+
+// A closed request or a stopping worker cut the commit of files it had
+// written short (G003); the commit now outlives the caller's context, bounded
+// by its own deadline.
+func TestCommitDetachedOutlivesTheCallerContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var tx commitRecorder
+	if err := CommitDetached(ctx, &tx); err != nil || tx.err != nil || !tx.deadline {
+		t.Fatalf("commit error=%v, commit context error=%v, bounded=%v", err, tx.err, tx.deadline)
+	}
+}
+
+// Only an error the server reported for the commit, or a transaction that had
+// already failed, proves that nothing was committed.
+func TestCommitFailed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		err    error
+		failed bool
+	}{
+		{"server rejected the commit", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR", Code: "23514"}, true},
+		{"wrapped server rejection", fmt.Errorf("commit: %w", &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}), true},
+		{"server without unlocalized severity", &pgconn.PgError{Severity: "ERROR", Code: "23505"}, true},
+		{"session ended after a commit", &pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "57P01"}, false},
+		{"transaction had already failed", pgx.ErrTxCommitRollback, true},
+		{"deadline expired", context.DeadlineExceeded, false},
+		{"caller canceled", context.Canceled, false},
+		{"connection lost", io.ErrUnexpectedEOF, false},
+		{"connection closed", net.ErrClosed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := CommitFailed(tc.err); got != tc.failed {
+				t.Fatalf("CommitFailed(%v) = %v, want %v", tc.err, got, tc.failed)
+			}
+		})
 	}
 }

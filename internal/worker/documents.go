@@ -28,8 +28,10 @@ type documentWork struct {
 }
 
 func (w *Worker) documentJob(ctx context.Context, job, lease string) error {
-	ctx, cancel := context.WithTimeout(audit.WithSystem(ctx, "worker"), 48*time.Second)
-	defer cancel()
+	ctx, stopTimeout := context.WithTimeout(audit.WithSystem(ctx, "worker"), 48*time.Second)
+	defer stopTimeout()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	var work documentWork
 	err := w.Pool.QueryRow(ctx, `SELECT p.id,p.household_id,p.document_id,coalesce(p.version_id::text,''),p.operation,p.module_generation,p.requested_by,p.input
  FROM documents.processing p JOIN core.jobs j ON j.id=p.job_id JOIN core.module_states m ON m.household_id=p.household_id AND m.module_id='documents'
@@ -58,25 +60,13 @@ func (w *Worker) documentJob(ctx context.Context, job, lease string) error {
 	joined := make(chan struct{})
 	go func() {
 		defer close(joined)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				probe, stop := context.WithTimeout(ctx, 2*time.Second)
-				var current bool
-				e := w.Pool.QueryRow(probe, `SELECT EXISTS(SELECT 1 FROM documents.processing p JOIN core.jobs j ON j.id=p.job_id JOIN core.module_states m ON m.household_id=p.household_id AND m.module_id='documents' WHERE p.id=$1 AND p.state='running' AND j.lease_token=$2 AND j.state='running' AND j.lease_until>clock_timestamp() AND m.state='enabled' AND m.data_generation=p.module_generation)`, work.ID, lease).Scan(&current)
-				stop()
-				if e != nil || !current {
-					cancel()
-					return
-				}
-			}
-		}
+		documentHeartbeat(ctx, cancel, done, time.Second, func(ctx context.Context) (bool, error) {
+			probe, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			var current bool
+			e := w.Pool.QueryRow(probe, `SELECT EXISTS(SELECT 1 FROM documents.processing p JOIN core.jobs j ON j.id=p.job_id JOIN core.module_states m ON m.household_id=p.household_id AND m.module_id='documents' WHERE p.id=$1 AND p.state='running' AND j.lease_token=$2 AND j.state='running' AND j.lease_until>clock_timestamp() AND m.state='enabled' AND m.data_generation=p.module_generation)`, work.ID, lease).Scan(&current)
+			return current, e
+		})
 	}()
 	defer func() { close(done); <-joined }()
 	result := document.Extracted{}
@@ -145,15 +135,71 @@ func (w *Worker) documentJob(ctx context.Context, job, lease string) error {
 		}
 	}
 	if ctx.Err() != nil {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer stop()
-		return w.retireDocumentJob(cleanup, job, lease, "processing_interrupted")
+		return w.endInterruptedDocumentJob(ctx, job, lease)
 	} // Cancellation/revocation leaves no output or indexed partial text.
 	status := "complete"
 	if err != nil {
 		status = "local_processing_failed"
 	}
 	return w.finishDocumentJob(ctx, root, job, lease, work, result, derived, status)
+}
+
+// errDocumentLeaseLost ends the work of a document job that is no longer
+// current: its lease, processing row or module generation changed.
+var errDocumentLeaseLost = errors.New("document job no longer current")
+
+// errDocumentHeartbeatUnavailable ends the work after repeated failed probes.
+// The job then retries with backoff instead of failing for good.
+var errDocumentHeartbeatUnavailable = errors.New("document job heartbeat unavailable")
+
+// documentHeartbeatFailures is how many probes in a row may fail before the
+// work stops.
+const documentHeartbeatFailures = 3
+
+// documentHeartbeat probes every interval until done closes or ctx ends. A
+// job that is no longer current stops at once (errDocumentLeaseLost). A
+// failed probe is tolerated, because one transient database error must not
+// end the job; documentHeartbeatFailures failures in a row stop the work with
+// errDocumentHeartbeatUnavailable.
+func documentHeartbeat(ctx context.Context, cancel context.CancelCauseFunc, done <-chan struct{}, interval time.Duration, probe func(context.Context) (bool, error)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			current, err := probe(ctx)
+			switch {
+			case err == nil && !current:
+				cancel(errDocumentLeaseLost)
+				return
+			case err != nil:
+				failures++
+				if failures >= documentHeartbeatFailures {
+					cancel(errDocumentHeartbeatUnavailable)
+					return
+				}
+			default:
+				failures = 0
+			}
+		}
+	}
+}
+
+// endInterruptedDocumentJob ends a job whose work context ended early. A job
+// whose lease could not be confirmed retries with backoff; a revoked,
+// cancelled or timed-out job fails for good and leaves no partial output.
+func (w *Worker) endInterruptedDocumentJob(ctx context.Context, job, lease string) error {
+	if errors.Is(context.Cause(ctx), errDocumentHeartbeatUnavailable) {
+		return errDocumentHeartbeatUnavailable
+	}
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	return w.retireDocumentJob(cleanup, job, lease, "processing_interrupted")
 }
 
 func checkDocumentOriginal(root *os.Root, key string, size int64, expected []byte) error {
@@ -188,6 +234,11 @@ func (w *Worker) finishDocumentJob(ctx context.Context, root *os.Root, job, leas
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('household/documents/'||$1::text,0))", work.Household); err != nil {
 		return err
 	}
+	// Lock the job before its processing row, like a cancel, a retry, a failed
+	// attempt and a lease expiry do; the reverse order could deadlock with them.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM core.jobs WHERE id=$1 FOR UPDATE`, job); err != nil {
+		return err
+	}
 	var current bool
 	err = tx.QueryRow(ctx, `SELECT true FROM documents.processing p JOIN core.jobs j ON j.id=p.job_id JOIN core.module_states m ON m.household_id=p.household_id AND m.module_id='documents'
  JOIN core.memberships member ON member.household_id=p.household_id AND member.user_id=p.requested_by JOIN core.users u ON u.id=member.user_id
@@ -200,9 +251,10 @@ func (w *Worker) finishDocumentJob(ctx context.Context, root *os.Root, job, leas
 		return err
 	}
 	written := []string{}
-	committed := false
+	// The results stay once the rows that refer to them may be committed.
+	keep := false
 	defer func() {
-		if !committed {
+		if !keep {
 			for _, key := range written {
 				_ = root.Remove(key)
 			}
@@ -279,9 +331,9 @@ func (w *Worker) finishDocumentJob(ctx context.Context, root *os.Root, job, leas
 		}
 	}
 	if err == nil {
-		err = tx.Commit(ctx)
+		err = audit.CommitDetached(ctx, tx)
+		keep = err == nil || !audit.CommitFailed(err)
 	}
-	committed = err == nil
 	return err
 }
 
@@ -291,9 +343,15 @@ func (w *Worker) retireDocumentJob(ctx context.Context, job, lease, code string)
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `UPDATE documents.processing p SET state='failed',status_code=$3,updated_at=clock_timestamp() FROM core.jobs j WHERE p.job_id=j.id AND j.id=$1 AND j.kind='document_processing' AND j.lease_token=$2 AND j.state='running' AND p.state IN('pending','running')`, job, lease, code)
-	if err == nil {
-		_, err = tx.Exec(ctx, `UPDATE core.jobs SET state='failed',last_error='document job no longer authorized or interrupted',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND kind IN('document_processing','document_input') AND state='running'`, job, lease)
+	// The job first, then its processing row: the order every transaction
+	// that ends or controls a document job uses.
+	var kind string
+	err = tx.QueryRow(ctx, `UPDATE core.jobs SET state='failed',last_error='document job no longer authorized or interrupted',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND kind IN('document_processing','document_input') AND state='running' RETURNING kind`, job, lease).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // The job no longer runs under this lease; nothing to retire.
+	}
+	if err == nil && kind == "document_processing" {
+		_, err = tx.Exec(ctx, `UPDATE documents.processing SET state='failed',status_code=$2,updated_at=clock_timestamp() WHERE job_id=$1 AND state IN('pending','running')`, job, code)
 	}
 	if err != nil {
 		return err

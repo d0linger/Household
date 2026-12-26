@@ -91,4 +91,52 @@ type Cursor struct {
 	// SettlingFile identifies the observed file where the platform allows it,
 	// so a replacement with the same name, size and time settles anew.
 	SettlingFile string `json:"settling_file,omitempty"`
+	// PaperlessRejected lists recent Paperless originals that cannot be
+	// imported, by a digest of their keys, so the sweep does not download
+	// them again until the document changes. A list written before keys named
+	// the document's revision holds document ids, which match no digest: each
+	// such document is downloaded and rejected once more.
+	PaperlessRejected []int64 `json:"paperless_rejected,omitempty"`
+	// PaperlessPassed lists recent Paperless documents the sweep passes over
+	// until it has been through all tagged documents: those whose original
+	// was missing.
+	PaperlessPassed []int64 `json:"paperless_passed,omitempty"`
+	// PaperlessFailed lists recent Paperless documents whose original
+	// download failed, by id, the one that failed longest ago first, until a
+	// download of the original succeeds or ends in a verdict on it. Each pass
+	// asks for them after its other originals, and one remembered from an
+	// earlier poll no longer holds the sweep's page: the sweep tries it again
+	// in its next round.
+	PaperlessFailed []int64 `json:"paperless_failed,omitempty"`
+	// PaperlessSource identifies the Paperless instance the cursor belongs
+	// to, so that its document lists are cleared and the sweep starts over
+	// when the source moves to another one. Import receipts name their
+	// instance themselves.
+	PaperlessSource string `json:"paperless_source,omitempty"`
+	// PaperlessSweepFirst reports whether the next Paperless poll serves the
+	// sweep before the newest documents. Each poll that asks Paperless for
+	// anything hands the turn to the other pass, also one that fails as a
+	// whole, so neither pass can hold back the other for longer than one
+	// poll.
+	PaperlessSweepFirst bool `json:"paperless_sweep_first,omitempty"`
+	// PaperlessUnrevised counts the ends of sweeps through all tagged
+	// documents until which each Paperless poll reports documents listed
+	// without a revision (errPaperlessNoRevision): a poll that lists one sets
+	// it to 2, and each end of a sweep takes 1 off. So the report holds from
+	// the poll that lists such a document, whatever page the sweep reads
+	// after it, until a sweep has ended without listing one, and the source
+	// does not pass through ready in between.
+	PaperlessUnrevised int `json:"paperless_unrevised,omitempty"`
+	// PaperlessFailing counts the ends of sweeps until which each Paperless
+	// poll reports an original whose download failed and that has not come
+	// since (errPaperlessStillFailing), as PaperlessUnrevised does for a
+	// document without a revision: a poll in which such a download fails, or
+	// whose limits keep it from asking again for one, sets it to 2, and each
+	// end of a sweep takes 1 off. Polls report it only while PaperlessFailed
+	// remembers such an original.
+	PaperlessFailing int `json:"paperless_failing,omitempty"`
+	// sweepHold is what the poll that returned the cursor replaced when it
+	// moved the Paperless sweep past its page, so that RetryPaperless can
+	// take the move back. It is not stored with the cursor.
+	sweepHold *paperlessHold
 }
