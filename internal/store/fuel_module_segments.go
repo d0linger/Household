@@ -683,6 +683,8 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
 // starve every later vehicle; it matches the failed revision, so a new
 // invalidation is never penalized. Like every Fuel write of the worker it
 // commits only if the contract verdict still holds right before the commit.
+// It updates the state before the job, the order in which a fill-up save's
+// trigger locks them, so the two wait for each other instead of deadlocking.
 // The record is best effort: a build that fails again records it later.
 func (s *Store) fuelSegmentFailed(ctx context.Context, household, vehicle string, target int64) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -690,13 +692,13 @@ func (s *Store) fuelSegmentFailed(ctx context.Context, household, vehicle string
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err = tx.Exec(ctx, `UPDATE fuel.segment_state SET status='failed',updated_at=transaction_timestamp()
+ WHERE household_id=$1 AND vehicle_id=$2 AND source_version=$3 AND status<>'ready'`, household, vehicle, target); err != nil {
+		return
+	}
 	if _, err = tx.Exec(ctx, `UPDATE fuel.segment_jobs SET state='failed',attempts=least(attempts+1,1000),lease_until=NULL,
  next_attempt_at=transaction_timestamp()+make_interval(secs=>least(attempts+1,60)*30),updated_at=transaction_timestamp()
  WHERE household_id=$1 AND vehicle_id=$2 AND target_version=$3`, household, vehicle, target); err != nil {
-		return
-	}
-	if _, err = tx.Exec(ctx, `UPDATE fuel.segment_state SET status='failed',updated_at=transaction_timestamp()
- WHERE household_id=$1 AND vehicle_id=$2 AND source_version=$3 AND status<>'ready'`, household, vehicle, target); err != nil {
 		return
 	}
 	if s.fuelContractHeld() {

@@ -487,12 +487,13 @@ func fuelModuleCoreAttachment(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 	}
 	var raw []byte
 	// source_text reuses only text the local recognizer produced, which alone
-	// carries a confidence: a manual-review message is no OCR text.
+	// carries a confidence: a manual-review message is no OCR text. Older
+	// versions also set a confidence on the failure message, which $7 names.
 	err := tx.QueryRow(ctx, `SELECT jsonb_build_object('id',a.id,'module_id',a.module_id,'module_generation',a.module_generation,
  'resource_type',a.resource_type,'resource_id',a.resource_id,'media_type',a.media_type,'size_bytes',a.size_bytes,
  'sha256',encode(a.sha256,'hex'),'storage_key',a.storage_key,'created_at',a.created_at,
  'source_text',coalesce((SELECT CASE WHEN octet_length(c.source_text)<=65536 THEN c.source_text END FROM core.capture_jobs c WHERE c.household_id=a.household_id AND c.module_id='fuel'
- AND c.module_generation=a.module_generation AND c.source_attachment_id=a.id AND c.state='review' AND c.confidence IS NOT NULL AND c.expires_at>transaction_timestamp()
+ AND c.module_generation=a.module_generation AND c.source_attachment_id=a.id AND c.state='review' AND c.confidence IS NOT NULL AND c.source_text<>$7 AND c.expires_at>transaction_timestamp()
  ORDER BY c.created_at DESC,c.id DESC LIMIT 1),''))
  FROM core.attachments a JOIN core.module_states ms ON ms.household_id=a.household_id AND ms.module_id='fuel'
  AND ms.state='enabled' AND ms.data_generation=a.module_generation JOIN fuel.vehicles v ON v.household_id=a.household_id AND v.id=a.resource_id
@@ -501,7 +502,7 @@ func fuelModuleCoreAttachment(ctx context.Context, tx pgx.Tx, id auth.Identity, 
  AND core.finance_artifact_visible($1,$3,$4,$5,$6,'attachment',a.id,'view')
  AND(SELECT s.classification FROM core.financial_artifact_scope_versions v JOIN core.financial_requirement_sets s ON s.household_id=v.household_id AND s.id=v.set_id
  WHERE v.household_id=a.household_id AND v.artifact_kind='attachment' AND v.object_id=a.id ORDER BY v.revision DESC LIMIT 1)='nonfinancial'`, id.HouseholdID, attachmentID,
-		id.UserID, id.MembershipID, id.SessionID, id.AuthVersion).Scan(&raw)
+		id.UserID, id.MembershipID, id.SessionID, id.AuthVersion, CaptureRecognitionFailedText).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

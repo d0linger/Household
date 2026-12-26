@@ -37,11 +37,16 @@ type Worker struct {
 	// Contracts reports whether the database contract is known to hold, the
 	// verdict the web process follows for Fuel routes. Fuel projections,
 	// capture proposals, Core captures of Fuel files and the staging of Fuel
-	// notifications skip a tick while it reports false, and every Fuel write
-	// of the worker commits only if it still reports true right before the
-	// commit, including the failure recovery's review of a failed Fuel
-	// capture. A verdict withdrawn while the commit itself runs is not
-	// caught. Nil holds nothing back, as with Admit.
+	// notifications skip a tick while it reports false. Every transaction of
+	// the worker that writes Fuel data or a Core capture of a Fuel file, the
+	// claim of such a capture and the failure recovery's review of one
+	// included, reads it as its last step before the commit and rolls that
+	// write back if it reports false; a verdict withdrawn after that read,
+	// while the commit runs, is not caught. Core bookkeeping that only refers
+	// to Fuel rows is not held: the expiry, failure and retirement records of
+	// Fuel capture jobs, outbox deliveries, reminders, the delivery of
+	// notifications staged earlier, thumbnails and file cleanup. Nil holds
+	// nothing back, as with Admit.
 	Contracts func() bool
 	scan      directoryScan
 }
@@ -411,8 +416,12 @@ func (w *Worker) outbox(ctx context.Context) error {
 func (w *Worker) job(ctx context.Context, exhausted []string) (kind string, jobErr error) {
 	ctx = audit.WithSystem(ctx, "worker")
 	lease := value.UUID()
-	var id string
-	err := w.Pool.QueryRow(ctx, `WITH candidate AS(SELECT j.id FROM core.jobs j WHERE NOT (kind=ANY($2::text[])) AND NOT ($3::boolean AND kind='capture_ocr' AND module_id='fuel') AND kind NOT IN('energy_adapter','notification_push_v1','pantry_notification_scan_v1','pantry_low_stock_scan_v1','fuel_notification_scan_v1','finance_notification_scan_v1','meter_notification_scan_v1','document_notification_scan_v1','mealplan_notification_scan_v1','security_notification_source_v1') AND ((state='pending' AND available_at<=now()) OR (state='running' AND lease_until<now())) AND attempts<max_attempts AND (module_id IS NULL OR EXISTS(SELECT 1 FROM core.module_states m WHERE m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation)) ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE core.jobs j SET state='running',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.kind`, lease, exhausted, w.fuelHeld()).Scan(&id, &kind)
+	id, kind, err := w.claim(ctx, lease, exhausted, w.fuelHeld())
+	if errors.Is(err, errFuelClaimHeld) {
+		// The verdict was withdrawn while the claim ran: claim another kind,
+		// so the held Fuel capture does not end the claim loop of the tick.
+		id, kind, err = w.claim(ctx, lease, exhausted, true)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -420,6 +429,30 @@ func (w *Worker) job(ctx context.Context, exhausted []string) (kind string, jobE
 		return "", claimError{err}
 	}
 	return kind, w.run(ctx, id, kind, lease)
+}
+
+// errFuelClaimHeld reports a claim of a Core capture of a Fuel file that was
+// rolled back because Contracts no longer held right before its commit.
+var errFuelClaimHeld = errors.New("claim of a Fuel capture held back")
+
+// claim leases one due job, and no Core capture of a Fuel file when holdFuel
+// is set. A claim charges one of the job's attempts, so the claim of a Fuel
+// capture commits only if Contracts still holds right before the commit; a
+// claim held back this way rolls back with errFuelClaimHeld, charging nothing.
+func (w *Worker) claim(ctx context.Context, lease string, exhausted []string, holdFuel bool) (id, kind string, err error) {
+	tx, err := w.Pool.Begin(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var fuelCapture bool
+	if err = tx.QueryRow(ctx, `WITH candidate AS(SELECT j.id FROM core.jobs j WHERE NOT (kind=ANY($2::text[])) AND NOT ($3::boolean AND kind='capture_ocr' AND module_id='fuel') AND kind NOT IN('energy_adapter','notification_push_v1','pantry_notification_scan_v1','pantry_low_stock_scan_v1','fuel_notification_scan_v1','finance_notification_scan_v1','meter_notification_scan_v1','document_notification_scan_v1','mealplan_notification_scan_v1','security_notification_source_v1') AND ((state='pending' AND available_at<=now()) OR (state='running' AND lease_until<now())) AND attempts<max_attempts AND (module_id IS NULL OR EXISTS(SELECT 1 FROM core.module_states m WHERE m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation)) ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE core.jobs j SET state='running',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.kind,j.kind='capture_ocr' AND j.module_id IS NOT DISTINCT FROM 'fuel'`, lease, exhausted, holdFuel).Scan(&id, &kind, &fuelCapture); err != nil {
+		return "", "", err
+	}
+	if fuelCapture && w.fuelHeld() {
+		return "", "", errFuelClaimHeld
+	}
+	return id, kind, tx.Commit(ctx)
 }
 
 // run executes one claimed job and records a failure (including a panic) so the
@@ -512,10 +545,7 @@ func (w *Worker) run(ctx context.Context, id, kind, lease string) (jobErr error)
 		return err
 	}
 	// The recovery comes last: its Fuel recheck must run right before the commit.
-	if err = w.reviewFailedCaptures(ctx, tx, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return w.commitReviewingFailedCaptures(ctx, tx, nil)
 }
 
 func prunePantryDrafts(ctx context.Context, tx pgx.Tx) error {
@@ -592,10 +622,7 @@ func (w *Worker) failJob(ctx context.Context, id, lease string) error {
 	if err = recordJobFailure(ctx, tx, id, "worker_job_failed"); err != nil {
 		return err
 	}
-	if err = w.reviewFailedCaptures(ctx, tx, &id); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return w.commitReviewingFailedCaptures(ctx, tx, &id)
 }
 
 // Lease churn is operational state, but terminal job failures are retained as
@@ -651,35 +678,37 @@ func expireJobs(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// reviewFailedCaptures opens manual review for the captures whose recognition
-// job failed: the capture of jobID when it is set, otherwise every one. Core
-// captures of Fuel files are reviewed in a savepoint that is kept only if
-// Contracts still holds after their update, so a verdict withdrawn before or
-// meanwhile leaves them extracting for a later housekeeping run with a current
-// pass, and the rest of the caller's transaction, other captures and the job
-// bookkeeping included, still commits. The caller commits right after it.
-func (w *Worker) reviewFailedCaptures(ctx context.Context, tx pgx.Tx, jobID *string) error {
+// commitReviewingFailedCaptures opens manual review for the captures whose
+// recognition job failed, the capture of jobID when it is set, otherwise every
+// one, and commits tx. Core captures of Fuel files are reviewed in a savepoint
+// that is rolled back if Contracts no longer holds right before the commit, so
+// a verdict withdrawn before or meanwhile leaves them extracting for a later
+// housekeeping run with a current pass, while the rest of tx, other captures
+// and the job bookkeeping included, still commits. The savepoint is never
+// released: the commit right after the verdict covers it.
+func (w *Worker) commitReviewingFailedCaptures(ctx context.Context, tx pgx.Tx, jobID *string) error {
 	const message = "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."
 	if err := reviewCaptures(ctx, tx, jobID, "failed", message, false); err != nil {
 		return err
 	}
 	if w.fuelHeld() {
-		return nil
+		return tx.Commit(ctx)
 	}
 	fuel, err := tx.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = fuel.Rollback(ctx) }()
 	if err = reviewCaptures(ctx, fuel, jobID, "failed", message, true); err != nil {
 		return err
 	}
 	if w.fuelHeld() {
-		// A failed rollback must fail the caller too, or it would commit the
-		// Fuel reviews.
-		return fuel.Rollback(ctx)
+		// A failed rollback must fail the caller too, or the commit would keep
+		// the Fuel reviews.
+		if err = fuel.Rollback(ctx); err != nil {
+			return err
+		}
 	}
-	return fuel.Commit(ctx)
+	return tx.Commit(ctx)
 }
 
 // reviewCaptures opens manual review for the extracting captures whose
