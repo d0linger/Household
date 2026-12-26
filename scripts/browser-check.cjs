@@ -191,6 +191,40 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
   await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===before,'The unanswered send saved nothing');
   await silent.close();await other.close();
  }
+ // A send whose answer stops after a successful status ends after its time limit too: without the whole answer the entry stays queued with Send and Discard back.
+ {
+  const http=require('node:http'),stalled=[];
+  // Answers with a successful status and the first bytes of a body, then sends nothing more until the check ends.
+  const stall=http.createServer((request,response)=>{request.resume();stalled.push(response);response.writeHead(200,{'Content-Type':'application/json','Content-Length':'64'});response.write('{"');});
+  await new Promise(resolve=>stall.listen(0,'127.0.0.1',resolve));
+  const stallURL=`http://127.0.0.1:${stall.address().port}/stalled-answer`;
+  const stamp=Date.now(),reviewed='Halbe Antwort '+stamp,slow=await context.newPage();
+  slow.on('pageerror',error=>report.errors.push(String(error)));
+  await page.goto(itemURL);must((await queueEntries()).length===0,'Stalled answer check starts without pending changes');const before=await editForm.locator('[name=name]').inputValue();
+  await context.setOffline(true);await editForm.locator('[name=name]').fill(reviewed);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();const [queued]=await waitForQueue(1);await context.setOffline(false);
+  const isEntry=url=>url.pathname===queued.url;
+  // The slow tab's PATCH goes to the stalling server instead of Household. Its clock is fake, so the time limit passes at once.
+  await slow.route(isEntry,route=>route.request().method()==='PATCH'?route.continue({url:stallURL}):route.continue().catch(()=>{}));
+  await slow.clock.install();
+  await slow.goto(base+'/settings');await slow.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();
+  const entry=slow.locator('.queue-entry').filter({hasText:reviewed}),send=entry.getByRole('button',{name:'Geprüft übertragen',exact:true}),discard=entry.getByRole('button',{name:'Verwerfen',exact:true});
+  await entry.waitFor();
+  // The status arrives before the clock moves, so the limit cuts off the body, not the request.
+  const answered=slow.waitForResponse(response=>response.request().method()==='PATCH'&&(isEntry(new URL(response.url()))||response.url().startsWith(stallURL)));await send.click();const answer=await answered;
+  must(answer.status()===200,'The stalled answer arrives with a successful status');
+  await slow.clock.fastForward(40000);
+  must(await send.isDisabled()&&await discard.isDisabled()&&(await queueEntries()).some(item=>item.name===reviewed),'A send whose answer stalls keeps its entry locked while it waits');
+  await slow.clock.fastForward(6000);
+  // A build that takes the cut-off answer for a success removes the row, so the row is counted before its buttons are read.
+  for(let attempt=0;attempt<100&&await entry.count()&&await send.isDisabled();attempt++)await slow.waitForTimeout(50);
+  must(await entry.count()>0&&await send.isEnabled()&&await discard.isEnabled()&&(await slow.locator('#toast').textContent())==='Der Server hat nicht innerhalb von 45 Sekunden geantwortet. · Eintrag bleibt zur Prüfung erhalten.'&&(await queueEntries()).some(item=>item.name===reviewed),'A send whose answer stalls after a successful status ends after 45 seconds, keeps the entry and returns Send and Discard');
+  await discard.click();
+  for(let attempt=0;attempt<100&&await entry.count();attempt++)await slow.waitForTimeout(50);
+  must(!(await entry.count())&&(await queueEntries()).length===0,'The entry of the stalled send can be discarded afterwards');
+  for(const response of stalled.splice(0))response.destroy();await new Promise(resolve=>stall.close(resolve));
+  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===before,'The stalled send saved nothing');
+  await slow.close();
+ }
  // A browser without Web Locks queues nothing, so it never holds work it cannot send safely; an entry queued earlier stays discardable there.
  {
   const stamp=Date.now(),refused='Ohne Sperren '+stamp,earlier='Vorher vorgemerkt '+stamp,plain=await context.newPage(),plainForm=plain.locator('form[data-method=PATCH]');

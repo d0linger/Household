@@ -348,19 +348,22 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if (method !== 'POST' || !/^\/api\/v1\/m\/[^/]+\/[^/]+$/.test(url)) return;
     form.reset(); all('[data-time]', form).forEach(localTime);
   }
-  // A reviewed send ends after sendLimit without an answer, so it releases the
-  // entry's Web Lock and leaves the entry queued under its key: sending it
-  // again repeats nothing, because the server answers a known key with its
-  // first result. The server stops writing after 30 seconds, so the limit never
-  // cuts off an answer that is still coming.
+  // A reviewed send ends after sendLimit without a complete answer, so it
+  // releases the entry's Web Lock and leaves the entry queued under its key:
+  // sending it again repeats nothing, because the server answers a known key
+  // with its first result. The server stops writing after 30 seconds, so the
+  // limit never cuts off an answer that is still coming.
   const sendLimit = 45000;
   async function request(url, method, body, key, limit = 0) {
     const controller = limit ? new AbortController() : null, timer = controller ? setTimeout(() => controller.abort(), limit) : 0;
+    // The limit covers the answer's body too: a body cut off after a successful
+    // status is no answer, so the caller keeps its entry instead of deleting it.
+    const unanswered = () => new Error((_householdText_app_js('Der Server hat nicht innerhalb von %s Sekunden geantwortet.', limit / 1000)));
     try {
       let response;
       try {response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body),...(controller ? {signal: controller.signal} : {})});}
-      catch (error) {if (controller?.signal.aborted) throw new Error((_householdText_app_js('Der Server hat nicht innerhalb von %s Sekunden geantwortet.', limit / 1000))); throw error;}
-      const result = await response.json().catch(() => ({error:(_householdText_app_js('Unerwartete Serverantwort'))}));
+      catch (error) {if (controller?.signal.aborted) throw unanswered(); throw error;}
+      const result = await response.json().catch(() => {if (controller?.signal.aborted) throw unanswered(); return {error:(_householdText_app_js('Unerwartete Serverantwort'))};});
       if (!response.ok) {const error = new Error(result.error || (_householdText_app_js('Vorgang fehlgeschlagen'))); error.status = response.status; throw error;}
       return result;
     } finally {clearTimeout(timer);}
