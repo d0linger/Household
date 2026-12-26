@@ -12,6 +12,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -565,10 +567,111 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 	}
 }
 
+// TestFuelCaptureReusesOnlyRecognizedCoreText stages Fuel captures from files
+// whose Core capture is in manual review. The message of a Core capture that
+// recognized nothing, with recognition disabled or failed, is not reused as
+// OCR text, so the Fuel capture asks for recognition; text the recognizer
+// produced is still reused.
+func TestFuelCaptureReusesOnlyRecognizedCoreText(t *testing.T) {
+	f := newIntegrationFixture(t)
+	vehicle, series := fuelModuleNativeVehicle(t, f)
+	vid, sid := store.String(vehicle["id"]), store.String(series["id"])
+	// The upload queues a Core capture job only while recognition is enabled.
+	f.app.Cfg.OCREnabled = true
+	f.app.Store.FuelOCREnabled = true
+	upload := func() (string, string) {
+		t.Helper()
+		uploaded, _ := fuelContractUpload(t, f, vid, true)
+		capture := strings.TrimPrefix(uploaded.Header.Get("Location"), "/capture/")
+		if uploaded.StatusCode != http.StatusSeeOther || !value.ValidUUID(capture) {
+			t.Fatal("actual Fuel capture upload", uploaded.StatusCode, uploaded.Header.Get("Location"))
+		}
+		var attachment string
+		if err := f.owner.QueryRow(f.ctx, `SELECT source_attachment_id FROM core.capture_jobs WHERE id=$1`, capture).Scan(&attachment); err != nil {
+			t.Fatal(err)
+		}
+		return capture, attachment
+	}
+	tick := func(recognition bool) {
+		t.Helper()
+		cfg := f.app.Cfg
+		cfg.OCREnabled = recognition
+		background := &worker.Worker{Pool: f.pool, Cfg: cfg, Log: f.app.Log}
+		defer func() { _ = background.Close() }()
+		if err := background.Tick(f.ctx); err != nil {
+			t.Fatal("actual worker tick", err)
+		}
+	}
+	reviewed := func(capture string) {
+		t.Helper()
+		var state, text string
+		if err := f.owner.QueryRow(f.ctx, `SELECT state,coalesce(source_text,'') FROM core.capture_jobs WHERE id=$1`, capture).Scan(&state, &text); err != nil || state != "review" {
+			t.Fatal("test requires a Core capture in manual review", state, text, err)
+		}
+	}
+	stage := func(attachment string) (string, string) {
+		t.Helper()
+		result := fuelModuleCaptureStage(t, f, vid, sid, attachment)
+		var state, text string
+		if err := f.owner.QueryRow(f.ctx, `SELECT state,source_text FROM fuel.capture_jobs WHERE id=$1`, result.RecordID).Scan(&state, &text); err != nil {
+			t.Fatal(err)
+		}
+		return state, text
+	}
+
+	// Recognition disabled: the Core capture keeps a manual-review message.
+	capture, attachment := upload()
+	tick(false)
+	reviewed(capture)
+	if state, text := stage(attachment); state != "queued" || text != "" {
+		t.Errorf("a Fuel capture reused the message of a Core capture with recognition disabled: %s %q", state, text)
+	}
+
+	// Recognition fails: it leaves its message without a confidence. The job
+	// reads a file that is no image, so recognition fails with and without a
+	// recognizer in the test environment.
+	capture, attachment = upload()
+	unreadable := value.UUID()
+	// Owner-only fault injection: the capture job reads a file that is no image.
+	if err := os.WriteFile(filepath.Join(f.app.Cfg.UploadDir, unreadable), []byte("SYNTHETIC no image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `UPDATE core.jobs SET payload=jsonb_set(payload,'{storage_key}',to_jsonb($2::text))
+ WHERE dedupe_key='capture/'||$1::text AND kind='capture_ocr' AND module_id='fuel'`, capture, unreadable); err != nil {
+		t.Fatal(err)
+	}
+	tick(true)
+	reviewed(capture)
+	var confident bool
+	var message string
+	if err := f.owner.QueryRow(f.ctx, `SELECT confidence IS NOT NULL,source_text FROM core.capture_jobs WHERE id=$1`, capture).Scan(&confident, &message); err != nil ||
+		confident || !strings.HasPrefix(message, "Lokale Texterkennung fehlgeschlagen") {
+		t.Errorf("a failed recognition must leave its message without a confidence: %t %q %v", confident, message, err)
+	}
+	if state, text := stage(attachment); state != "queued" || text != "" {
+		t.Errorf("a Fuel capture reused the message of a Core capture whose recognition failed: %s %q", state, text)
+	}
+
+	// Text the recognizer produced is reused.
+	capture, attachment = upload()
+	tick(false)
+	reviewed(capture)
+	// Owner-only fault injection stands in for a recognizer that read the file.
+	if _, err := f.owner.Exec(f.ctx, `UPDATE core.capture_jobs SET source_text='Kilometerstand: 1234 km',confidence='{"requires_review":true}' WHERE id=$1`, capture); err != nil {
+		t.Fatal(err)
+	}
+	if state, text := stage(attachment); state != "review" || text != "Kilometerstand: 1234 km" {
+		t.Errorf("a Fuel capture must reuse the text the recognizer produced: %s %q", state, text)
+	}
+}
+
 // TestFuelContractCaptureRechecksTheVerdictBeforePublishing withdraws the
-// verdict after a capture job was leased: once through the worker, once while
-// recognition runs. Nothing is published until a later attempt finds a
-// current pass; each held attempt costs one of the job's five.
+// verdict before a capture job's claim commits, which charges no attempt, and
+// after the job was leased: once through the worker, once while recognition
+// runs, once while the result is published. Nothing is published until a
+// later attempt finds a current pass; each attempt held after its claim costs
+// one of the job's five. A verdict withdrawn before an expiry commits leaves
+// the job as it was.
 func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 	f := newIntegrationFixture(t)
 	vehicle, series := fuelModuleNativeVehicle(t, f)
@@ -608,6 +711,24 @@ func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	recognizer := func(recognized *int) func(context.Context, store.FuelCaptureSource) (string, error) {
+		return func(context.Context, store.FuelCaptureSource) (string, error) {
+			*recognized++
+			return "Kilometerstand: 1234 km", nil
+		}
+	}
+
+	// The verdict holds when the housekeeping starts and is withdrawn before
+	// the claim commits: no attempt is charged and nothing is recognized.
+	claimAsked, recognized := 0, 0
+	f.app.Store.FuelContracts = func() bool { claimAsked++; return claimAsked == 1 }
+	if err := f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, recognizer(&recognized)); err != nil {
+		t.Fatal("capture housekeeping with a verdict withdrawn at the claim", err)
+	}
+	if got, err := read(); err != nil || got != staged || recognized != 0 || claimAsked != 2 {
+		t.Fatalf("a claim committed after the verdict was withdrawn: %+v, staged %+v, recognized %d, asked %d, %v", got, staged, recognized, claimAsked, err)
+	}
+	f.app.Store.FuelContracts = nil
 
 	// The worker's verdict holds when its tick starts and is withdrawn once
 	// the job is leased.
@@ -629,7 +750,7 @@ func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 	expire()
 	holds := true
 	f.app.Store.FuelContracts = func() bool { return holds }
-	recognized := 0
+	recognized = 0
 	err = f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, func(context.Context, store.FuelCaptureSource) (string, error) {
 		recognized++
 		holds = false
@@ -640,19 +761,19 @@ func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 	}
 	held(2)
 
-	// The verdict holds through recognition and is withdrawn while the result
-	// is published: the publication is rolled back.
+	// The verdict holds through the claim and recognition and is withdrawn
+	// while the result is published: the publication is rolled back.
 	expire()
 	asked := 0
-	f.app.Store.FuelContracts = func() bool { asked++; return asked <= 2 }
+	f.app.Store.FuelContracts = func() bool { asked++; return asked <= 3 }
 	if err = f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, func(context.Context, store.FuelCaptureSource) (string, error) {
 		return "Kilometerstand: 1234 km", nil
 	}); err != nil {
 		t.Fatal("capture housekeeping with a verdict withdrawn at publication", err)
 	}
 	held(3)
-	if asked != 3 {
-		t.Fatalf("the start, the end of recognition and the publication must each ask for the verdict once: asked %d times", asked)
+	if asked != 4 {
+		t.Fatalf("the start, the claim, the end of recognition and the publication must each ask for the verdict once: asked %d times", asked)
 	}
 
 	// A later attempt with a current pass publishes its proposal.
@@ -670,14 +791,40 @@ func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 		Scan(&state, &reading, &attempts); err != nil || state != "review" || reading != "1234" || attempts != 4 {
 		t.Fatal("the proposal was not published once the verdict held again", state, reading, attempts, err)
 	}
+
+	// A job whose attempts are used up is expired: the verdict is withdrawn
+	// before the expiry commits, and the job stays queued.
+	spent := fuelModuleCaptureStage(t, f, vid, sid, attachment)
+	// Owner-only fault injection: the job used up its five attempts.
+	if _, err = f.owner.Exec(f.ctx, `UPDATE fuel.capture_jobs SET attempts=5,version=version+1 WHERE id=$1`, spent.RecordID); err != nil {
+		t.Fatal(err)
+	}
+	expiryAsked := 0
+	recognized = 0
+	f.app.Store.FuelContracts = func() bool { expiryAsked++; return expiryAsked == 1 }
+	if err = f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, recognizer(&recognized)); err != nil {
+		t.Fatal("capture housekeeping with a verdict withdrawn at the expiry", err)
+	}
+	if err = f.owner.QueryRow(f.ctx, `SELECT state FROM fuel.capture_jobs WHERE id=$1`, spent.RecordID).Scan(&state); err != nil || state != "queued" || expiryAsked != 2 {
+		t.Fatal("an expiry committed after the verdict was withdrawn", state, expiryAsked, err)
+	}
+	f.app.Store.FuelContracts = nil
+	if err = f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, recognizer(&recognized)); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.owner.QueryRow(f.ctx, `SELECT state FROM fuel.capture_jobs WHERE id=$1`, spent.RecordID).Scan(&state); err != nil || state != "expired" || recognized != 0 {
+		t.Fatal("the spent job was not expired once the verdict held", state, recognized, err)
+	}
 }
 
 // TestFuelContractHoldsBackSegmentProjections runs the projection
 // housekeeping with the store's contract verdict false and then true. While
 // it is false, a queued rebuild is not claimed, a due ready projection is not
 // invalidated and a stale projection without a job is not scheduled; a verdict
-// withdrawn while segments are built commits nothing. With a current pass each
-// of them runs as before.
+// withdrawn while segments are built commits nothing, and neither does one
+// withdrawn before the invalidation or scheduling commits, before a job's
+// retargeting commits or before a failed build is recorded. With a current
+// pass each of them runs as before.
 func TestFuelContractHoldsBackSegmentProjections(t *testing.T) {
 	f := newIntegrationFixture(t)
 	vehicle, series := fuelModuleNativeVehicle(t, f)
@@ -774,21 +921,104 @@ func TestFuelContractHoldsBackSegmentProjections(t *testing.T) {
 		t.Fatal("a stale projection with a current pass", got)
 	}
 
-	// The verdict holds for the housekeeping and the claim and is withdrawn
-	// before the built segments commit.
+	// The verdict holds for the housekeeping, its two bookkeeping steps and
+	// the claim and is withdrawn before the built segments commit.
 	fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -1), "300", "5", "500", "SYNTHETIC later")
 	queued := read()
 	asked := 0
-	f.app.Store.FuelContracts = func() bool { asked++; return asked <= 2 }
+	f.app.Store.FuelContracts = func() bool { asked++; return asked <= 4 }
 	held("verdict withdrawn while segments were built", 1)
-	if asked != 3 {
-		t.Fatalf("the housekeeping, the claim and the commit must each ask for the verdict once: asked %d times", asked)
+	if asked != 5 {
+		t.Fatalf("the housekeeping, its two bookkeeping steps, the claim and the commit must each ask for the verdict once: asked %d times", asked)
 	}
 	if got := read(); got != queued {
 		t.Fatalf("a build was committed after the verdict was withdrawn: %+v, before %+v", got, queued)
 	}
 	f.app.Store.FuelContracts = func() bool { return holds }
-	if got := housekeeping(); got.status != "ready" || got.source != queued.source || got.built != got.source || got.jobs != 0 {
-		t.Fatal("the rebuild after the verdict returned", got, queued)
+	rebuilt := housekeeping()
+	if rebuilt.status != "ready" || rebuilt.source != queued.source || rebuilt.built != rebuilt.source || rebuilt.jobs != 0 {
+		t.Fatal("the rebuild after the verdict returned", rebuilt, queued)
+	}
+
+	// withdrawnAfter holds for the first n reads of the verdict and is
+	// withdrawn from then on; each stage checks how often it was read.
+	withdrawnAfter := func(n int) *int {
+		count := 0
+		f.app.Store.FuelContracts = func() bool { count++; return count <= n }
+		return &count
+	}
+	// The verdict holds when the housekeeping starts and is withdrawn before
+	// its invalidation of a due ready projection commits.
+	inject(`UPDATE fuel.segment_state SET checkpoint=jsonb_set(checkpoint,'{as_of}','"2000-01-01"') WHERE household_id=$1 AND vehicle_id=$2`)
+	count := withdrawnAfter(1)
+	held("due ready projection withdrawn before its invalidation committed", 8)
+	if *count != 2 {
+		t.Fatalf("the housekeeping and its invalidation must each ask for the verdict once: asked %d times", *count)
+	}
+	f.app.Store.FuelContracts = func() bool { return holds }
+	if got := housekeeping(); got.source != rebuilt.source+1 || got.status != "ready" || got.built != got.source || got.jobs != 0 {
+		t.Fatal("the due ready projection after the verdict returned", got, rebuilt)
+	}
+
+	// The same before the scheduling of a stale projection commits.
+	inject(`UPDATE fuel.segment_state SET built_version=built_version-1 WHERE household_id=$1 AND vehicle_id=$2`)
+	count = withdrawnAfter(2)
+	held("stale projection withdrawn before its scheduling committed", 8)
+	if *count != 3 {
+		t.Fatalf("the housekeeping, its invalidation and its scheduling must each ask for the verdict once: asked %d times", *count)
+	}
+	f.app.Store.FuelContracts = func() bool { return holds }
+	if got := housekeeping(); got.status != "ready" || got.built != got.source || got.jobs != 0 {
+		t.Fatal("the stale projection after the verdict returned", got)
+	}
+
+	// A queued job whose projection moved on is retargeted before it is
+	// built: the verdict is withdrawn before that retargeting commits.
+	fuelModuleReadNativeFill(t, f, vid, sid, today, "400", "5", "500", "SYNTHETIC retarget")
+	inject(`UPDATE fuel.segment_state SET source_version=source_version+1 WHERE household_id=$1 AND vehicle_id=$2`)
+	moved := read()
+	count = withdrawnAfter(4)
+	held("job retargeting withdrawn before its commit", 8)
+	if *count != 5 {
+		t.Fatalf("the housekeeping, its two bookkeeping steps, the claim and the retargeting must each ask for the verdict once: asked %d times", *count)
+	}
+	f.app.Store.FuelContracts = func() bool { return holds }
+	if got := housekeeping(); got.status != "ready" || got.source != moved.source || got.built != got.source || got.jobs != 0 {
+		t.Fatal("the retargeted rebuild after the verdict returned", got, moved)
+	}
+
+	// A build fails because the household is locked, and the verdict is
+	// withdrawn before the failure is recorded: the job stays as it was.
+	fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -10), "50", "5", "500", "SYNTHETIC failure")
+	failing := read()
+	lock, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Owner-only fault injection: the build's NOWAIT household lock fails.
+	if _, err = lock.Exec(f.ctx, "SELECT id FROM core.households WHERE id=$1 FOR UPDATE", f.identity.HouseholdID); err != nil {
+		_ = lock.Rollback(f.ctx)
+		t.Fatal(err)
+	}
+	before := tables()
+	count = withdrawnAfter(4)
+	buildErr := f.app.Store.FuelModuleHousekeeping(f.ctx, 1)
+	if err = lock.Rollback(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if buildErr == nil {
+		t.Error("the build must fail while the household is locked")
+	}
+	if *count != 5 {
+		t.Errorf("the housekeeping, its two bookkeeping steps, the claim and the failure record must each ask for the verdict once: asked %d times", *count)
+	}
+	for relation, digest := range tables() {
+		if digest != before[relation] {
+			t.Errorf("a failed build recorded its failure in %s after the verdict was withdrawn", relation)
+		}
+	}
+	f.app.Store.FuelContracts = func() bool { return holds }
+	if got := housekeeping(); got.status != "ready" || got.source != failing.source || got.built != got.source || got.jobs != 0 {
+		t.Fatal("the rebuild after the failed attempt and the returned verdict", got, failing)
 	}
 }

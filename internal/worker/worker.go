@@ -37,13 +37,11 @@ type Worker struct {
 	// Contracts reports whether the database contract is known to hold, the
 	// verdict the web process follows for Fuel routes. Fuel projections,
 	// capture proposals, Core captures of Fuel files and the staging of Fuel
-	// notifications skip a tick while it reports false; derived segments,
-	// capture proposals, Core captures of Fuel files and staged Fuel
-	// notifications are committed only if it still reports true once they are
-	// ready, and the failure recovery reviews a failed Fuel capture only then.
-	// Each recheck runs right before the commit, so a verdict withdrawn while
-	// the commit itself runs is not caught. Nil holds nothing back, as with
-	// Admit.
+	// notifications skip a tick while it reports false, and every Fuel write
+	// of the worker commits only if it still reports true right before the
+	// commit, including the failure recovery's review of a failed Fuel
+	// capture. A verdict withdrawn while the commit itself runs is not
+	// caught. Nil holds nothing back, as with Admit.
 	Contracts func() bool
 	scan      directoryScan
 }

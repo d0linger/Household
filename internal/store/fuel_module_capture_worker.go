@@ -70,6 +70,11 @@ func (s *Store) fuelModuleCaptureClaim(ctx context.Context) (fuelCaptureLease, e
 		if err != nil {
 			return fuelCaptureLease{}, err
 		}
+		if s.fuelContractHeld() {
+			// The verdict was withdrawn before the expiry committed: the
+			// deferred rollback leaves the job for a tick with a current pass.
+			return fuelCaptureLease{}, nil
+		}
 		return fuelCaptureLease{}, tx.Commit(ctx)
 	}
 	// Expired/exhausted jobs must reach the verified terminal transition even
@@ -140,13 +145,19 @@ func (s *Store) fuelModuleCaptureClaim(ctx context.Context) (fuelCaptureLease, e
 		// refused claim is terminal like every other lost authority.
 		return expire()
 	}
+	if s.fuelContractHeld() {
+		// The verdict was withdrawn before the claim committed: the deferred
+		// rollback charges no attempt and takes no lease.
+		return fuelCaptureLease{}, nil
+	}
 	return out, tx.Commit(ctx)
 }
 
 // FuelModuleCaptureHousekeeping processes at most one local proposal. It never
 // confirms values or creates business facts, and performs OCR outside a DB tx.
-// While the database contract is not known to hold it claims and publishes
-// nothing.
+// While the database contract is not known to hold it claims, expires and
+// publishes nothing; each of these commits only if the verdict still holds
+// right before the commit.
 func (s *Store) FuelModuleCaptureHousekeeping(ctx context.Context, enabled bool, extract func(context.Context, FuelCaptureSource) (string, error)) error {
 	if s.fuelContractHeld() {
 		return nil

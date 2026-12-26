@@ -216,7 +216,9 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE core.capture_jobs SET extracted_values=$2,source_text=$3,confidence='{\"requires_review\":true}',state='review' WHERE id=$1 AND state='extracting'", capture, raw, text); err != nil {
+	// Only recognizer output carries a confidence; the failure message in
+	// source_text must not pass for recognized text when it is reused.
+	if _, err = tx.Exec(ctx, "UPDATE core.capture_jobs SET extracted_values=$2,source_text=$3,confidence=CASE WHEN $4::boolean THEN '{\"requires_review\":true}'::jsonb END,state='review' WHERE id=$1 AND state='extracting'", capture, raw, text, ocrErr == nil); err != nil {
 		return err
 	}
 	if err = store.CompleteFinanceArtifactJob(ctx, tx, operation); err != nil {
