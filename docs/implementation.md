@@ -2997,6 +2997,11 @@ The CodeRabbit reviews of release pull request #58 raised three more, also fixed
 - [x] Overlapping drawings: the contract test accepted an extra shape in the logo and a rule such as `.logo > use`. It now compares the whole logo and each symbol exactly, counts the shapes of each tab icon, reads every stylesheet and has ten counter-examples of its own. The `.logo path` rule, unused since the logo became a sprite, is gone.
 - [x] Visible logo: `browser-check.cjs` first asked Chromium which drawing is on top at each point of the brand link. That still accepted a logo without paint (local CodeRabbit review) and one with a part cut off (second review of #58). `browser-brand-mark.cjs` now compares pictures of the link on the sign-in page, in the sidebar and in the phone header. With each mark picked, the link must look like a plain background with the two shapes of that mark's tab icon on it. Two faults set on purpose show in every run that the comparison notices them.
 
+A Gemini review after the release raised two more, also fixed:
+
+- [x] Weak accent: the phone header took the accent of the dark navigation on every page, but it is dark only on the shopping and recipe pages. In Pink Light the accent, such as the whole cat, had a contrast of 1.75:1. Each dark area now sets this accent itself, and the logo takes the theme accent everywhere else (7.01:1 in Pink Light, 6.57:1 in Light). `browser-check.cjs` now demands 3:1 for both logo colors, also in the phone header in all four themes and on the dark settings pages.
+- [x] Tab icons: the contract test compared only the shapes of the four tab icons, not their colors, size or position. It now compares each file completely.
+
 Validation:
 
 - [x] `scripts/brand-mark.test.cjs` covers these rules and keeps template, sprite, stylesheets and tab icons in step. Each of 42 deliberate faults made it fail, and the tests for the four picker findings failed before their fix. Five of the faults, such as a mark drawn twice, got past it until the CodeRabbit review of pull request #56, and nine more until that of #58. The offline precache test now reads every attribute, so it also covers the tab icons.
