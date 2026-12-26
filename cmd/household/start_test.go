@@ -31,3 +31,17 @@ func TestServeEnvironmentDropsBackupRepositoryCredentials(t *testing.T) {
 		t.Fatalf("serve environment = %q", got)
 	}
 }
+
+// The restore target URL can carry restore credentials; only the owner backup
+// service reads it, so serve must not inherit it (or its _FILE form).
+func TestServeEnvironmentDropsRestoreTargets(t *testing.T) {
+	got := serveEnvironment([]string{
+		"PATH=/usr/bin", "HOUSEHOLD_RESTORE_DATABASE_URL=postgres://restore:secret@db/household_restore",
+		"HOUSEHOLD_RESTORE_DATABASE_URL_FILE=/run/secrets/restore_url", "HOUSEHOLD_RESTORE_DATABASE_HOST=db:5432",
+		"HOUSEHOLD_RESTORE_DATABASE_HOST_FILE=/run/secrets/restore_host",
+	}, "app")
+	want := []string{"PATH=/usr/bin", "HOUSEHOLD_DATABASE_USER=household_app", "HOUSEHOLD_DATABASE_PASSWORD=app"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("serve environment = %q", got)
+	}
+}
