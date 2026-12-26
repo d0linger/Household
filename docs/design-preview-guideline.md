@@ -123,7 +123,7 @@ A component export contains the chosen direction, current household dialog, shar
 
 The output is a reviewable HTML prototype, not a React component, Go route, production integration or transfer of household data. It identifies local-only feedback and simulated devices. Copying it into the application does not provide permissions, persistence or domain logic.
 
-New preferences use a versioned contract distinct from the previous component gallery. Old v1 preferences and downloads are not silently mapped from HH component IDs to DS direction IDs. They can remain stored; the new laboratory does not reinterpret them as new choices.
+New preferences use a versioned contract distinct from the previous component gallery. Old v1 preferences and downloads are not silently mapped from its component IDs to DS direction IDs. They can remain stored; the new laboratory does not reinterpret them as new choices.
 
 If storage is denied or corrupt, browsing and comparison remain usable for the session. Communicate the limitation and preserve JSON export as the portable save path. No server-side or cross-device persistence is implied.
 
