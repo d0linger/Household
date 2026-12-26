@@ -97,11 +97,11 @@ func (s *Server) offlineRecipes(w http.ResponseWriter, r *http.Request) {
 // Installation needs complete public fallback screens, not every module editor.
 // Rendered-shell tests keep this list aligned with template dependencies.
 var offlineShellAssets = [...]string{
-	"i18n-catalog.js", "i18n.js", "theme.js", "app.css", "settings-shell.css", "settings-shell.js", "pantry-device.js", "shopping-extension-ui.js",
+	"i18n-catalog.js", "i18n.js", "theme.js", "brand-mark.js", "app.css", "settings-shell.css", "settings-shell.js", "pantry-device.js", "shopping-extension-ui.js",
 	"shopping-device.js", "push-device.js", "recipe-offline.js", "report-values.js", "app.js",
 	"pantry-extensions.css", "pantry-extension-ui.js", "pantry-scans.js",
 	"shopping-extensions.css", "shopping-offline.js", "recipe-offline.css",
-	"icon.svg", "icons.svg", "icon-192.png", "icon-512.png",
+	"icon.svg", "icon-nested.svg", "icon-cat.svg", "icon-pair.svg", "icons.svg", "icon-192.png", "icon-512.png",
 }
 
 const serviceWorkerRuntime = `const STATIC_ASSETS=new Set(ASSETS.filter(path=>path.startsWith('/assets/')));
