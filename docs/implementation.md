@@ -3008,3 +3008,28 @@ Validation:
 - [ ] The screenshots in `docs/img` are older than these marks and still show a plain house.
 
 What changes for existing installations: no data or schema change. An open browser keeps the previous offline page and tab icon until its user applies the offered update or closes every Household window. An app icon on a home screen changes when the device refreshes it; whether that needs a reinstall was not checked. An older image shows the previous logo again.
+
+## Follow-ups from the audit and release reviews (2026-12-26)
+
+Follow-ups found while the audit branches were reviewed and released, on `dev` 7e1502c. No schema change.
+
+- [x] The first copy to a new mounted offsite destination logged "could not remove interrupted offsite writes before the copy" because the `portable` folder did not exist yet. The cleanup of interrupted copies now treats a missing folder as nothing to remove. `TestRemoveStalePartials` failed on the previous code and passes.
+- [x] English pages showed server-rendered amounts in the German form ("1234.56 €") while the browser showed "€1,234.56" (G116.19c, server part). The `money` template function and the amounts in the audit log now follow the page language: "€1,234.56" and "-€0.05" in English, unchanged in German. The smallest representable amount no longer overflows. `TestLocalizedMoneyTemplate` failed on the previous template function; `TestFormatMoneyIn` and `TestAuditValueInEnglish` cover the formats.
+- [x] `documents-module-contract.md` now says which address changes make another Paperless instance: another host name, port or path. Letter case in the scheme and host, the default HTTPS port 443, a trailing slash and credentials do not, as `TestPaperlessInstanceNormalizesTheAddress` already checks.
+
+Tests and CI:
+
+- [x] A meters notification integration test allowed a two-hour gap, but its newest reading lies one hour before the hour in which the test starts. A run that crossed the next full hour therefore saw stale data. The test now allows three hours; the readings stay one hour apart.
+- [x] A CSV import test filled the import slots, waited one second and took an unread body as proof that the request waited at its slot. On a slow host the request might not have reached the slot yet. A test-only hook now reports the wait at a full pool, the test continues at that moment and then confirms that the body is unread. The hook is unset in production.
+- [x] A failing test shard named neither the package nor the test. Its errors now name the package, the unexpected test, or the failed or skipped test and its action. The new runner test failed on the previous runner.
+- [x] The warm-midnight browser check counted the entries of the admin modules grid template. That view has been a one-column list since d76dfc6, so the check passed at 1440 pixels only because the template has three entries, and failed at 390. It now counts the columns the cards occupy and expects one at both widths. A probe against a server built from this branch found all nine cards on one left edge at both widths.
+- [x] CI tools: golangci-lint 2.16.0, gosec 2.31.0, govulncheck 1.11.0 and Task 0.77.0, whose checksum matches the digest GitHub lists for the release asset. [dependencies.md](dependencies.md) records the comparison: old and new versions of each tool report nothing on this tree.
+
+Validation:
+
+- [x] `go test` and `go vet` of the web package with and without the integration tags, `check-localization`, the quality-tools tests (55), `check-workflows`, actionlint 1.7.12, the shard runner tests (28) and gosec 2.31.0 on the web package pass.
+- [x] Against isolated PostgreSQL 18: `TestNotificationMetersFrequentReadingsUseBoundedActualHourlyHistory` passes (62.5 s) in the database container's network, as in CI, and `TestNativeCSVImportParsesUnderSlotsOfItsOwn` passes (the subtest takes 0.09 s instead of at least one second).
+- [x] A local CodeRabbit deep review found nothing. The Gemini review did not run, because the Gemini CLI asks for a browser sign-in.
+- [ ] Not executed locally: the full integration suite, the race suite, the browser suites and the complete warm-midnight check, which needs the notification fixture.
+
+What changes for existing installations: no data or schema change. English pages show server-rendered amounts in the English form.
