@@ -124,17 +124,24 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE core.jobs j SET state='paused',lease_until=NULL,lease_token=NULL
+		var module string
+		err = tx.QueryRow(ctx, `UPDATE core.jobs j SET state='paused',lease_until=NULL,lease_token=NULL
 			FROM core.module_states m WHERE j.id=$1 AND j.lease_token=$2 AND j.state='running' AND j.lease_until>now()
-			AND m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation`, job, lease)
+			AND m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation
+			RETURNING j.module_id`, job, lease).Scan(&module)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen."); err != nil {
+		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen.", w.fuelHeld()); err != nil {
 			return err
+		}
+		if module == "fuel" && w.fuelHeld() {
+			// The Fuel contract verdict was withdrawn after the claim: publish
+			// nothing, as after recognition below.
+			return nil
 		}
 		return tx.Commit(ctx)
 	}
@@ -215,6 +222,15 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	}
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", job, lease); err != nil {
 		return err
+	}
+	if mid == "fuel" && w.fuelHeld() {
+		// The Fuel contract verdict was withdrawn while recognition ran or the
+		// proposal was prepared, which includes waiting for the household
+		// lock: the deferred rollback publishes nothing. The job keeps its
+		// lease until it runs out after 60 seconds; a later claim with a
+		// current pass runs it again as another of its five attempts, and a
+		// job whose attempts are used up ends through the existing expiry.
+		return nil
 	}
 	return tx.Commit(ctx)
 }
