@@ -46,7 +46,9 @@ func (s *Server) shareFallback(w http.ResponseWriter, r *http.Request) {
 
 // householdExportBudget bounds the whole archive in memory before it is sent,
 // so a failure can still answer with an error status. The archive is built in
-// a downloadBuffer, so the budget also bounds the memory it holds.
+// a downloadBuffer, so the budget also bounds the memory it holds. It bounds
+// the archive, not the export: while an entity is copied into it, that
+// entity's CSV (up to exportBudget) is held as well.
 const householdExportBudget = 96 << 20
 
 // householdExport bundles every enabled module entity as CSV plus a manifest.
