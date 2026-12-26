@@ -102,3 +102,4 @@ jobs:
             /tmp/household.oci.tar
             /tmp/household-candidate.json
           retention-days: 7
+          if-no-files-found: error

@@ -133,6 +133,14 @@ func languageReturn(value string) string {
 }
 
 func (s *Server) language(w http.ResponseWriter, r *http.Request) {
+	// The switch also serves visitors without a session, before any CSRF
+	// check. ParseForm reads only a URL-encoded body, which its own form
+	// sends, and leaves a multipart body unread, so this handler never holds a
+	// parsed multipart body outside the parse slots.
+	if err := r.ParseForm(); err != nil {
+		s.fail(w, r, store.Invalid{Message: "ungültiges Formular"})
+		return
+	}
 	locale := r.FormValue("locale")
 	if !validLocale(locale) {
 		s.fail(w, r, store.Invalid{Message: "Ungültige Sprache"})
