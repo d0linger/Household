@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,9 +29,10 @@ type Worker struct {
 	Log  *slog.Logger
 	Cfg  config.Config
 	Push *webpush.Service
-	// Admit takes part in the live restore drain: a tick runs only when
-	// admitted and releases its admission when it ends, so the web process
-	// confirms a pause only after the running tick stopped writing.
+	// Admit takes part in the live restore drain. Each tick step, each claimed
+	// job and each timer send is admitted on its own and releases its
+	// admission when it ends, so the web process confirms a pause as soon as
+	// the running unit stopped writing, not after a whole tick.
 	Admit func() (func(), bool)
 	scan  directoryScan
 }
@@ -110,20 +112,17 @@ func (w *Worker) Close() error {
 }
 
 func (w *Worker) Tick(ctx context.Context) error {
-	if w.Admit != nil {
-		release, ok := w.Admit()
-		if !ok {
-			return nil
-		}
-		defer release()
-	}
 	ctx = audit.WithRequest(audit.WithSystem(ctx, "worker"), value.UUID())
 	// An unreachable database would fail every step; report it once instead.
-	if err := w.Pool.Ping(ctx); err != nil {
+	err := w.admitted(func() error { return w.Pool.Ping(ctx) })
+	if errors.Is(err, errPaused) {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("database unavailable: %w", err)
 	}
 	records := store.New(w.Pool, modules.Registry())
-	return runSteps(ctx, []step{
+	return w.runSteps(ctx, []step{
 		{"housekeeping schedule", w.scheduleHousekeeping},
 		{"reminders", w.deliver},
 		{"backup notices", w.BackupNotices},
@@ -175,6 +174,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		{"energy adapter scheduling", func(ctx context.Context) error {
 			return records.ScheduleEnergyAdapters(ctx, w.Cfg.MeterFeeds.HAURL != "", w.Cfg.MeterFeeds.MQTTURL != "")
 		}},
+	}, []step{
 		{"jobs", w.jobs},
 	})
 }
@@ -186,13 +186,26 @@ type step struct {
 
 // runSteps runs every step even after another fails, so one broken subsystem
 // cannot starve reminders, jobs or document inputs. Failures keep their names.
-func runSteps(ctx context.Context, steps []step) error {
+// Each step is one admitted unit of the live restore drain; claim loops run
+// after them and admit each claimed unit themselves (see jobs), so admissions
+// never nest. A pause ends the tick at the next admission.
+func (w *Worker) runSteps(ctx context.Context, steps, claimLoops []step) error {
 	var failures []error
-	for _, st := range steps {
+	for i, st := range slices.Concat(steps, claimLoops) {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := guarded(ctx, st.run); err != nil {
+		run := func() error { return guarded(ctx, st.run) }
+		var err error
+		if i < len(steps) {
+			err = w.admitted(run)
+		} else {
+			err = run()
+		}
+		if errors.Is(err, errPaused) {
+			break
+		}
+		if err != nil {
 			metrics.Default.Inc("household_worker_step_failures_total")
 			failures = append(failures, fmt.Errorf("%s: %w", st.name, err))
 		}
@@ -266,7 +279,9 @@ func (e claimError) Unwrap() error { return e.err }
 
 // jobs claims up to ten due jobs per tick. A failed job has already been moved to
 // backoff by failJob, so it no longer stops the loop: otherwise one deterministic
-// failure per tick would hold every other job kind behind it.
+// failure per tick would hold every other job kind behind it. Each claim, with
+// the job's run and its recorded result, is one admitted unit of the live
+// restore drain; a pause ends the loop before the next claim.
 func (w *Worker) jobs(ctx context.Context) error {
 	var failed []error
 	claimed := map[string]int{}
@@ -284,8 +299,12 @@ func (w *Worker) jobs(ctx context.Context) error {
 				exhausted = append(exhausted, kind)
 			}
 		}
-		kind, err := w.job(ctx, exhausted)
-		if kind == "" && err == nil {
+		var kind string
+		err := w.admitted(func() (err error) {
+			kind, err = w.job(ctx, exhausted)
+			return err
+		})
+		if errors.Is(err, errPaused) || kind == "" && err == nil {
 			break
 		}
 		if kind != "" {

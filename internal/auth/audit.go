@@ -20,6 +20,9 @@ func (s *Service) RevokeSession(ctx context.Context, id Identity, session, actio
 		return err
 	}
 	defer rollback(ctx, tx)
+	if err = lockAccountRows(ctx, tx, id, false); err != nil {
+		return err
+	}
 	if err = LockSession(ctx, tx, id); err != nil {
 		return err
 	}

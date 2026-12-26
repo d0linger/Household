@@ -55,8 +55,10 @@ func (t BackupTarget) SourceEnvironment() []string {
 
 // BackupServiceVariables are read only by the owner backup service. `start`
 // strips them (and their _FILE forms) so the web process never inherits them.
+// The restore target URL can carry restore credentials (see RestoreTarget).
 var BackupServiceVariables = []string{
 	"RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND",
+	"HOUSEHOLD_RESTORE_DATABASE_URL", "HOUSEHOLD_RESTORE_DATABASE_HOST",
 	"HOUSEHOLD_BACKUP_FORMAT",
 	"HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY", "HOUSEHOLD_BACKUP_OFFSITE_PASSWORD",
 	"HOUSEHOLD_BACKUP_S3_ACCESS_KEY_ID", "HOUSEHOLD_BACKUP_S3_SECRET_ACCESS_KEY", "HOUSEHOLD_BACKUP_S3_REGION",
