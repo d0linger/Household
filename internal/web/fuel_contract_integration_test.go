@@ -417,9 +417,25 @@ func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 	}
 	held(2)
 
+	// The verdict holds through recognition and is withdrawn while the result
+	// is published: the publication is rolled back.
+	expire()
+	asked := 0
+	f.app.Store.FuelContracts = func() bool { asked++; return asked <= 2 }
+	if err = f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, func(context.Context, store.FuelCaptureSource) (string, error) {
+		return "Kilometerstand: 1234 km", nil
+	}); err != nil {
+		t.Fatal("capture housekeeping with a verdict withdrawn at publication", err)
+	}
+	held(3)
+	if asked != 3 {
+		t.Fatalf("the start, the end of recognition and the publication must each ask for the verdict once: asked %d times", asked)
+	}
+
 	// A later attempt with a current pass publishes its proposal.
 	expire()
 	holds = true
+	f.app.Store.FuelContracts = func() bool { return holds }
 	if err = f.app.Store.FuelModuleCaptureHousekeeping(f.ctx, true, func(context.Context, store.FuelCaptureSource) (string, error) {
 		return "Kilometerstand: 1234 km", nil
 	}); err != nil {
@@ -428,7 +444,7 @@ func TestFuelContractCaptureRechecksTheVerdictBeforePublishing(t *testing.T) {
 	var state, reading string
 	var attempts int
 	if err = f.owner.QueryRow(f.ctx, `SELECT state,suggestions->'values'->>'odometer',attempts FROM fuel.capture_jobs WHERE id=$1`, job.RecordID).
-		Scan(&state, &reading, &attempts); err != nil || state != "review" || reading != "1234" || attempts != 3 {
+		Scan(&state, &reading, &attempts); err != nil || state != "review" || reading != "1234" || attempts != 4 {
 		t.Fatal("the proposal was not published once the verdict held again", state, reading, attempts, err)
 	}
 }

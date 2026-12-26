@@ -266,6 +266,13 @@ func (s *Store) FuelModuleCaptureHousekeeping(ctx context.Context, enabled bool,
 	if err != nil {
 		return err
 	}
+	if s.fuelContractHeld() {
+		// The verdict was withdrawn while the result was prepared and
+		// published, which includes waiting for the household lock: the
+		// deferred rollback undoes the publication, and the job keeps its
+		// lease as after a withdrawal during recognition.
+		return nil
+	}
 	return tx.Commit(ctx)
 }
 
