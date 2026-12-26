@@ -1,17 +1,46 @@
 'use strict';
 
+// The lowest contrast of the two logo colors with any point behind the logo. The logo is hidden for the picture, because
+// the phone header has a gradient.
+async function weakestContrast(link) {
+  const show = visibility => link.locator('.logo').evaluate((logo, visibility) => logo.style.setProperty('visibility', visibility), visibility);
+  await show('hidden');
+  const picture = (await link.screenshot({animations: 'disabled', scale: 'css'})).toString('base64');
+  await show('');
+  return link.evaluate(async (link, picture) => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(picture), char => char.charCodeAt(0))]));
+    const logo = link.querySelector('.logo'), style = getComputedStyle(logo), box = logo.getBoundingClientRect(), frame = link.getBoundingClientRect();
+    const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d', {willReadFrequently: true});
+    const lights = (...area) => {
+      const {data} = canvas.getImageData(...area), found = [];
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [0, 1, 2].map(part => data[i + part] / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+        found.push(.2126 * r + .7152 * g + .0722 * b + .05);
+      }
+      return found;
+    };
+    canvas.drawImage(image, 0, 0);
+    const behind = lights(Math.floor(box.x - frame.x), Math.floor(box.y - frame.y), Math.ceil(box.width), Math.ceil(box.height));
+    return Math.min(...[style.color, style.getPropertyValue('--brand-accent') || style.getPropertyValue('--accent')].map(color => {
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+      const [own] = lights(0, 0, 1, 1);
+      return Math.min(...behind.map(light => Math.max(own, light) / Math.min(own, light)));
+    }));
+  }, picture);
+}
+
 // With each mark picked, the brand link must look like a plain background with the two shapes of that mark's tab icon on
 // it. Comparing pictures notices every missing, partial, extra, covered or distorted drawing, whatever causes it.
 module.exports = async function assertBrandMark(page, place, must) {
   const link = page.locator('a:has(.logo):visible');
-  let contrast;
   const matches = async mark => {
     await page.evaluate(mark => {
       const {dataset} = document.documentElement;
       if (mark) dataset.brandMark = mark; else delete dataset.brandMark;
     }, mark);
     const picture = (await link.screenshot({animations: 'disabled', scale: 'css'})).toString('base64');
-    const result = await link.evaluate(async (link, [mark, picture]) => {
+    return link.evaluate(async (link, [mark, picture]) => {
       const image = await createImageBitmap(new Blob([Uint8Array.from(atob(picture), char => char.charCodeAt(0))])), {width, height} = image;
       const canvas = new OffscreenCanvas(width, height).getContext('2d', {willReadFrequently: true}), read = () => canvas.getImageData(0, 0, width, height).data;
       canvas.drawImage(image, 0, 0);
@@ -22,9 +51,6 @@ module.exports = async function assertBrandMark(page, place, must) {
       const icon = await (await fetch(document.querySelector('link[rel="icon"]').dataset[mark])).text();
       const shapes = [...icon.matchAll(/ d="([^"]+)"/g)].map(match => match[1]);
       const logo = link.querySelector('.logo'), style = getComputedStyle(logo), box = logo.getBoundingClientRect(), frame = link.getBoundingClientRect();
-      const light = data => rgb.map(part => data[part] / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
-        .reduce((sum, v, part) => sum + v * [.2126, .7152, .0722][part], 0) + .05;
-      const ground = light(seen), contrasts = [];
       canvas.fillStyle = `rgb(${rgb.map(part => seen[part])})`;
       canvas.fillRect(0, 0, width, height);
       const scale = parseFloat(style.width) / 100;
@@ -32,8 +58,6 @@ module.exports = async function assertBrandMark(page, place, must) {
       const painted = [style.color, style.getPropertyValue('--brand-accent') || style.getPropertyValue('--accent')].map((color, index) => {
         const before = read();
         canvas.fillStyle = color;
-        const [r, g, b] = canvas.fillStyle.match(/\w\w/g).map(hex => parseInt(hex, 16)), own = light([r, g, b]);
-        contrasts.push(Math.max(own, ground) / Math.min(own, ground));
         canvas.fill(new Path2D(shapes[index]));
         const after = read();
         let count = 0;
@@ -54,10 +78,8 @@ module.exports = async function assertBrandMark(page, place, must) {
       };
       const expected = read();
       // The smallest shape, the cat in the phone header, paints about 60 pixels.
-      return {same: Math.min(...painted) > 20 && strays(seen, expected) + strays(expected, seen) === 0, contrast: Math.min(...contrasts)};
+      return Math.min(...painted) > 20 && strays(seen, expected) + strays(expected, seen) === 0;
     }, [mark || 'leaf', picture]);
-    contrast = result.contrast;
-    return result.same;
   };
 
   const picked = await page.evaluate(() => {
@@ -66,7 +88,7 @@ module.exports = async function assertBrandMark(page, place, must) {
   });
   must(picked, 'Tab icon shows the picked logo: ' + place);
   for (const mark of ['nested', 'cat', 'leaf', 'pair', '']) must(await matches(mark), `Only the ${mark || 'default'} logo shows: ${place}`);
-  must(contrast >= 3, `Both logo colors have a contrast >=3:1: ${place}`);
+  must(await weakestContrast(link) >= 3, `Both logo colors have a contrast >=3:1: ${place}`);
   // The comparison itself must notice a logo that is there but not painted, or only in part.
   for (const [property, fault] of [['fill-opacity', '0'], ['clip-path', 'inset(0 25% 0 0)']]) {
     const set = value => link.locator('.logo').evaluate((logo, [property, value]) => logo.style.setProperty(property, value), [property, value]);
