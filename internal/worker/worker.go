@@ -34,11 +34,30 @@ type Worker struct {
 	// admission when it ends, so the web process confirms a pause as soon as
 	// the running unit stopped writing, not after a whole tick.
 	Admit func() (func(), bool)
-	scan  directoryScan
+	// Contracts reports whether the database contract is known to hold, the
+	// verdict the web process follows for Fuel routes. Fuel projections,
+	// capture proposals and the staging of Fuel notifications skip a tick
+	// while it reports false; derived segments and capture proposals are
+	// committed only if it still reports true once they are ready. Nil holds
+	// nothing back, as with Admit.
+	Contracts func() bool
+	scan      directoryScan
 }
 
 // errPaused reports work skipped because a live restore pauses the app.
 var errPaused = errors.New("paused by a live restore")
+
+// fuelWork runs a Fuel step only while the database contract is known to
+// hold. A held-back step succeeds without doing anything: a failure would be
+// logged and counted on every tick of an expected wait.
+func (w *Worker) fuelWork(run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if w.Contracts != nil && !w.Contracts() {
+			return nil
+		}
+		return run(ctx)
+	}
+}
 
 // admitted runs one database write as admitted work of the live restore
 // drain, or skips it with errPaused while the app is paused. Feed loops use
@@ -122,6 +141,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		return fmt.Errorf("database unavailable: %w", err)
 	}
 	records := store.New(w.Pool, modules.Registry())
+	records.FuelContracts = w.Contracts
 	return w.runSteps(ctx, []step{
 		{"housekeeping schedule", w.scheduleHousekeeping},
 		{"reminders", w.deliver},
@@ -133,10 +153,10 @@ func (w *Worker) Tick(ctx context.Context) error {
 			_, err := records.StagePantryNotifications(ctx, 50)
 			return err
 		}},
-		{"vehicle notifications", func(ctx context.Context) error {
+		{"vehicle notifications", w.fuelWork(func(ctx context.Context) error {
 			_, err := records.StageFuelNotifications(ctx, 50)
 			return err
-		}},
+		})},
 		{"finance notifications", func(ctx context.Context) error {
 			if w.Push == nil {
 				return nil
@@ -164,10 +184,10 @@ func (w *Worker) Tick(ctx context.Context) error {
 		{"device notification delivery", w.notificationJobs},
 		{"files", w.files},
 		{"document inputs", w.scheduleDocumentInputs},
-		{"fuel projections", func(ctx context.Context) error { return records.FuelModuleHousekeeping(ctx, 1) }},
-		{"fuel capture", func(ctx context.Context) error {
+		{"fuel projections", w.fuelWork(func(ctx context.Context) error { return records.FuelModuleHousekeeping(ctx, 1) })},
+		{"fuel capture", w.fuelWork(func(ctx context.Context) error {
 			return records.FuelModuleCaptureHousekeeping(ctx, w.Cfg.OCREnabled, w.fuelOCR)
-		}},
+		})},
 		{"finance recurrence scheduling", records.ScheduleFinanceRecurrences},
 		{"chores workspace scheduling", records.ScheduleChoreWorkspace},
 		{"energy workspace scheduling", records.ScheduleEnergyWorkspace},

@@ -145,7 +145,12 @@ func (s *Store) fuelModuleCaptureClaim(ctx context.Context) (fuelCaptureLease, e
 
 // FuelModuleCaptureHousekeeping processes at most one local proposal. It never
 // confirms values or creates business facts, and performs OCR outside a DB tx.
+// While the database contract is not known to hold it claims and publishes
+// nothing.
 func (s *Store) FuelModuleCaptureHousekeeping(ctx context.Context, enabled bool, extract func(context.Context, FuelCaptureSource) (string, error)) error {
+	if s.fuelContractHeld() {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	lease, err := s.fuelModuleCaptureClaim(ctx)
@@ -166,6 +171,14 @@ func (s *Store) FuelModuleCaptureHousekeeping(ctx context.Context, enabled bool,
 	if len(text) > 65536 {
 		code = "ocr_output_limit"
 		text = ""
+	}
+	if s.fuelContractHeld() {
+		// The contract verdict was withdrawn while recognition ran: publish
+		// nothing. The job keeps its lease until it runs out after 45 seconds;
+		// a later claim with a current pass processes it again as another of
+		// its five attempts, and a job whose attempts are used up ends through
+		// the existing expiry.
+		return nil
 	}
 	ctx = audit.WithHousehold(audit.WithSystem(ctx, "worker"), lease.identity.HouseholdID)
 	tx, err := audit.Begin(ctx, s.Pool)
@@ -252,6 +265,13 @@ func (s *Store) FuelModuleCaptureHousekeeping(ctx context.Context, enabled bool,
 	err = tx.QueryRow(ctx, `SELECT fuel.capture_transition($1,$2,'publish',$3,$4::jsonb,$5::jsonb,$6)`, lease.job, lease.token, text, proposal, warningJSON, code).Scan(&transitioned)
 	if err != nil {
 		return err
+	}
+	if s.fuelContractHeld() {
+		// The verdict was withdrawn while the result was prepared and
+		// published, which includes waiting for the household lock: the
+		// deferred rollback undoes the publication, and the job keeps its
+		// lease as after a withdrawal during recognition.
+		return nil
 	}
 	return tx.Commit(ctx)
 }
