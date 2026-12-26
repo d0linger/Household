@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs/promises'),path=require('node:path');
-const {chromium}=require('playwright');const AxeBuilder=require('@axe-core/playwright').default;
+const {chromium}=require('playwright');const {setBrowserLocale}=require('./browser-locale-helper.cjs');const AxeBuilder=require('@axe-core/playwright').default;
 const base=process.env.HOUSEHOLD_BROWSER_URL||'http://localhost:8101',origin=new URL(base);
 if(!['localhost','127.0.0.1'].includes(origin.hostname)||origin.port!=='8101'||origin.pathname!=='/')throw Error('Requires isolated Household review server8101');
 const output=path.resolve('outputs/recipe-review'),report={checks:[],screenshots:[],accessibility:[],errors:[],externalRequests:[]};
@@ -14,7 +14,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   async function login(password){await page.goto(base+'/login');await page.locator('[name=username]').fill('bootstrap');await page.locator('[name=password]').fill(password);await Promise.all([page.waitForURL(url=>url.pathname!=='/login'),page.getByRole('button',{name:/^Anmelden/}).click()]);}
   await login(process.env.HOUSEHOLD_BROWSER_PASSWORD||'Browser review only 1234');
   if(new URL(page.url()).pathname==='/change-password'){await page.locator('[name=current]').fill(process.env.HOUSEHOLD_BROWSER_PASSWORD||'Browser review only 1234');await page.locator('[name=next]').fill('Browser review only 1234');await Promise.all([page.waitForURL('**/login'),page.getByRole('button',{name:'Passwort speichern'}).click()]);await login('Browser review only 1234');}
-  await require('./browser-locale-helper.cjs').setBrowserLocale(page);
+  await setBrowserLocale(page);
   const fixture=await page.evaluate(async()=>{
    const bootstrap=await fetch('/api/v1/core/bootstrap').then(r=>r.json()),stamp=Date.now();
    const names=['Gemeinsam kochen '+stamp,('Familienrezept'+stamp+'M'.repeat(80)).slice(0,80),('Gemeinsam '+stamp+' vorbereiten und mit der ganzen Familie am Wochenende entspannt kochen').slice(0,80)],tags=[];
@@ -24,7 +24,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    }
    return{tag:tags[0],layoutTags:tags.slice(1),generation:bootstrap.states.recipes.generation};
   });
-  async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
+  async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
   async function guardedSwitch(trigger,name,shot){const title='Neuer ungespeicherter Entwurf · '+name,amount='130.222222';await page.locator('[name=title]').fill(title);await page.locator('#recipe-ingredients > li').last().locator('[data-path$=".quantity"]').fill(amount);const preserved=async()=>await page.locator('[name=title]').inputValue()===title&&await page.locator('#recipe-ingredients > li').last().locator('[data-path$=".quantity"]').inputValue()===amount;await page.locator(trigger).click();await page.locator('#recipe-switch-dialog[open]').waitFor();must(await preserved(),name+' preview preserves unsaved metadata and ingredient');await page.locator('#recipe-switch-cancel').click();must(await preserved(),name+' cancellation preserves both unsaved fields');await page.locator(trigger).click();await page.locator('#recipe-switch-dialog[open]').waitFor();if(shot)await capture(shot);await page.locator('#recipe-switch-confirm').click();must(await page.locator('[name=title]').inputValue()!==title&&await page.locator('#recipe-ingredients > li').last().locator('[data-path$=".quantity"]').inputValue()!==amount,name+' replaces fields only after explicit confirmation');}
   await page.goto(base+'/m/recipes/recipes');await page.getByRole('link',{name:'Neues Rezept',exact:true}).click();await page.locator('#recipe-form:not([hidden])').waitFor();
   must(!await page.locator('.recipe-contents').evaluate(el=>el.open),'Recipe contents start collapsed');
@@ -62,11 +62,11 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    await page.keyboard.press(theme.includes('dark')?'Space':'Enter');
    must(await row.count()===0&&await page.locator('#recipe-tags > li').count()===2&&await page.locator('#recipe-tag-choice').evaluate(select=>select===document.activeElement),theme+' keyboard removal removes only the chosen tag and returns focus to its selector');
    await page.locator('#recipe-tag-choice').selectOption(fixture.layoutTags[0].id);await page.locator('#recipe-add-tag').click();
-   const name='recipe-tags-'+theme,scan=await new AxeBuilder({page}).include('section[aria-labelledby="recipe-tags-heading"]').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+   const name='recipe-tags-'+theme,scan=await new AxeBuilder({page}).include('section[aria-labelledby="recipe-tags-heading"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
    report.accessibility.push({name,violations:scan.violations});must(!scan.violations.length,'Accessibility '+name);
   }
   await page.evaluate(theme=>window.HouseholdTheme.apply(theme),initialTheme);await page.setViewportSize(initialViewport);
-  const up=page.getByRole('button',{name:'Zutat 2 nach oben',exact:true});await up.focus();await page.keyboard.press('Enter');
+  const up=page.getByRole('button',{name:'Nach oben: Zutat 2',exact:true});await up.focus();await page.keyboard.press('Enter');
   must(await page.locator('#recipe-ingredients > li').first().locator('[data-path$=".name"]').inputValue()==='Salz','Keyboard reorders ingredients without losing their quantities');
   must(await page.locator('#recipe-ingredients > li').first().locator('button:not(:disabled)').first().evaluate(el=>el===document.activeElement),'Reordered row retains usable keyboard focus');
   await page.locator('#recipe-save-draft').click();await page.locator('#recipe-status').getByText(/24 Stunden/).waitFor();await page.reload();await page.locator('#recipe-local-draft:not([hidden])').waitFor();await page.locator('#recipe-load-draft').click();
@@ -83,6 +83,12 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(bundle.steps[0].timer_seconds===null&&bundle.steps[1].timer_seconds===90,'Zero timer stays absent while positive timer is retained');
   await page.locator('#recipe-version-list li').first().waitFor();must(await page.locator('#recipe-version-list li').count()===1,'Whole editor save produces one full recipe version');
   must(!await page.evaluate(()=>Object.keys(localStorage).some(key=>key.startsWith('household-recipe-draft:'))),'Successful save removes the device draft');
+  // Label in Name (WCAG 2.5.3): a move button's accessible name starts with its visible text in both languages.
+  await setBrowserLocale(page,'en');await page.locator('#recipe-form:not([hidden])').waitFor();
+  const rowScan=await new AxeBuilder({page}).include('#recipe-ingredients').include('#recipe-steps').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name:'recipe-rows-en',violations:rowScan.violations});
+  must(!rowScan.violations.length,'Accessibility recipe-rows-en '+rowScan.violations.map(violation=>violation.id+' x'+violation.nodes.length).join(', '));
+  must(await page.getByRole('button',{name:'Move up: Ingredient 2',exact:true}).count()===1&&await page.getByRole('button',{name:'Move down: Step 1',exact:true}).count()===1,'English move buttons are named by their visible action and the row');
+  await setBrowserLocale(page,'de');await page.locator('#recipe-form:not([hidden])').waitFor();
   await page.locator('[name=notes]').fill('Mein noch ungespeicherter Hinweis');
   await page.evaluate(async({rid,generation,bundle})=>{const response=await fetch('/api/v1/m/recipes/ingredients/'+bundle.ingredients[1].id,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({generation,version:bundle.ingredients[1].version,data:{quantity:'150.000001'}})});if(!response.ok)throw Error(await response.text());},{rid,generation:fixture.generation,bundle});
   await page.locator('#recipe-save').click();await page.locator('#recipe-conflict:not([hidden])').waitFor();await page.locator('#recipe-compare').click();await page.locator('#recipe-comparison:not([hidden])').waitFor();

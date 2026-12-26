@@ -10,7 +10,6 @@ import (
 	"io"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/auth"
 	chore "household/internal/chores"
@@ -70,7 +69,7 @@ func choreQueryNormalize(query ChoreQuery, today string) (ChoreQuery, error) {
 	if query.Limit == 0 {
 		query.Limit = 50
 	}
-	if query.Limit < 1 || query.Limit > 100 || len(query.Cursor) > 4096 || utf8.RuneCountInString(query.Search) > 120 ||
+	if query.Limit < 1 || query.Limit > 100 || len(query.Cursor) > 4096 || !value.ValidSearch(query.Search) ||
 		query.Scope != "mine" && query.Scope != "household" && query.Scope != "unassigned" ||
 		query.State != "open" && query.State != "completed" && query.State != "skipped" && query.State != "all" ||
 		query.AreaID != "" && !value.ValidUUID(query.AreaID) || query.TemplateID != "" && !value.ValidUUID(query.TemplateID) {

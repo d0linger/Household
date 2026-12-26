@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Store) EnergyOverview(ctx context.Context, id auth.Identity, search string) (Record, error) {
-	if len(search) > 200 {
+	if !value.ValidSearch(search) {
 		return nil, Invalid{"Suchtext ist zu lang"}
 	}
 	scope, err := s.energyRead(ctx, id)

@@ -3,7 +3,7 @@
  <summary>{{t "Rezeptvorschläge mit Vorrat und Datumsgründen"}}</summary>
  <p>{{t "Jedes Rezept wird einzeln mit dem aktuell freien Vorrat verglichen. Mehrere verfügbare Alternativen sind zusammen noch keine gedeckte Wochenplanung."}}</p>
  <form id="suggestion-form"><fieldset id="suggestion-fields" class="form-grid">
-  <label class="full">{{t "Rezepte eingrenzen"}}<input name="q" type="search" maxlength="300" placeholder="{{t "Rezepttitel"}}"></label>
+  <label class="full">{{t "Rezepte eingrenzen"}}<input name="q" type="search" maxlength="100" placeholder="{{t "Rezepttitel"}}"></label>
   <label>{{t "Portionen für den Vergleich"}}<input name="servings" inputmode="decimal" value="1" required></label>
   <label>{{t "Kochen am"}}<input name="on" type="date" {{if ne .View "pantry-suggestions"}}required{{end}}>{{if eq .View "pantry-suggestions"}}<small>{{t "Leer lassen für heute in der Haushaltszeitzone."}}</small>{{end}}</label>
   <button class="primary">{{t "Auswahl neu bewerten"}}</button>

@@ -105,7 +105,32 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
   all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
   all('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
   all('[data-back]').forEach(button => button.addEventListener('click', () => history.length > 1 ? history.back() : location.assign('/')));
-  all('[data-time]').forEach(input => {if (input.value && input.value.includes('Z')) {const d = new Date(input.value); if (!isNaN(d)) {d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); input.value = d.toISOString().slice(0,16);}}});
+  // Date-time fields carry the server instant (data-time) and the household zone (data-timezone). The control
+  // shows and reads household wall-clock time to the minute, whatever zone the device uses.
+  const civilParts = zone => {if (!zone) throw new RangeError(); return new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});};
+  const civilUTC = (year, month, day, hour, minute, second) => {const date = new Date(Date.UTC(2000, 0, 1, hour, minute, second)); date.setUTCFullYear(year, month - 1, day); return date.getTime();};
+  const civilWall = (instant, format) => {const part = {}; for (const {type, value} of format.formatToParts(new Date(instant))) part[type] = Number(value); return civilUTC(part.year, part.month, part.day, part.hour, part.minute, part.second);};
+  function civilValue(value, zone) {
+    const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? Date.parse(value) : NaN;
+    return Number.isFinite(instant) ? new Date(civilWall(instant, civilParts(zone))).toISOString().slice(0, 16) : '';
+  }
+  function civilInstant(wall, zone) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(wall);
+    if (!match) return '';
+    const [year, month, day, hour, minute, second] = match.slice(1).map(part => Number(part || 0)), target = civilUTC(year, month, day, hour, minute, second), format = civilParts(zone), offsets = new Set();
+    for (let hours = -24; hours <= 24; hours += 6) {const probe = target + hours * 3600000; offsets.add(civilWall(probe, format) - probe);}
+    const candidates = [...offsets].map(offset => target - offset).sort((a, b) => a - b);
+    // Household rule as in civiltime.Resolve: a repeated hour takes the earlier instant, a skipped hour moves forward by the gap.
+    return new Date(candidates.find(candidate => civilWall(candidate, format) === target) ?? candidates.at(-1)).toISOString();
+  }
+  const localTime = input => {let shown = ''; try {shown = civilValue(input.dataset.time || '', input.dataset.timezone);} catch {} input.value = shown; input.dataset.shown = shown;};
+  // An untouched field resubmits the server instant verbatim, so a note-only save keeps seconds and the fold.
+  const timeValue = input => {if (input.dataset.time && input.value === input.dataset.shown) return input.dataset.time; try {return civilInstant(input.value, input.dataset.timezone);} catch {return '';}};
+  const deviceZone = (() => {try {return Intl.DateTimeFormat().resolvedOptions().timeZone;} catch {return '';}})();
+  all('[data-time]').forEach(input => {
+    localTime(input); input.addEventListener('input', () => input.setCustomValidity(''));
+    if (input.dataset.timezone && input.dataset.timezone !== deviceZone) {const note = document.createElement('small'); note.textContent = (_householdText_app_js('Haushaltszeitzone: %s', input.dataset.timezone)); input.after(note);}
+  });
   const referenceButtons = new WeakMap();
   function referenceSubmissionBlocked(form) {
     // Disabled fields are omitted by FormData, including already chosen optional references.
@@ -202,7 +227,9 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
   });
   dbPromise.catch(() => {});
-  async function queueOp(mode, operation) {const db = await dbPromise; return new Promise((resolve,reject) => {const tx = db.transaction('queue',mode); const result = operation(tx.objectStore('queue')); tx.oncomplete = () => resolve(result?.result); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error);});}
+  // A failed request reports its own error; the transaction error is only set once it aborts.
+  const queueFailure = (event, tx) => event?.target?.error || tx.error || new Error((_householdText_app_js('Lokaler Speicher nicht verfügbar')));
+  async function queueOp(mode, operation) {const db = await dbPromise; return new Promise((resolve,reject) => {const tx = db.transaction('queue',mode); const result = operation(tx.objectStore('queue')); tx.oncomplete = () => resolve(result?.result); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));});}
   async function clearQueue() {await queueOp('readwrite', store => store.clear());}
   function financialMutation(url) {
     try {const target=new URL(url,location.origin);return target.origin===location.origin&&(/^\/api\/v1\/(?:m\/expenses(?:\/|$)|expenses\/(?:editor|finance)(?:\/|$))/.test(target.pathname)||actionTargets(target.pathname).includes('expenses'));}catch{return false;}
@@ -214,37 +241,154 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if(module==='expenses'&&entity==='entries')return record?{url:'/m/expenses/editor?entry='+encodeURIComponent(record),label:(_householdText_app_js('Betroffene Buchung in neuem Tab prüfen'))}:{url:'/m/expenses/entries',label:(_householdText_app_js('Vorhandene Buchungen in neuem Tab prüfen'))};
     return {url:'/m/'+module+'/'+entity+(record?'/'+encodeURIComponent(record):''),label:module==='fuel'?(_householdText_app_js('Tankvorgang in neuem Tab prüfen')):(_householdText_app_js('Betroffenen Stammdatensatz in neuem Tab prüfen'))};
   }
-  async function queueMutation(url, method, body, key) {
+  // Every queued entry is one mutation under its own idempotency key. A page
+  // renders one key for all of its record forms, so a key that already holds a
+  // queued mutation is never sent again for different content: such a submit
+  // gets a fresh key before its request. An identical resubmit keeps its key,
+  // because the earlier request may have reached the server. A later save of
+  // the same open edit form replaces its queued earlier save: both carry the
+  // same record version, so only one of them could ever apply, and the later
+  // one holds the final input. The form element names its draft. A form in
+  // another tab or a reset form is another draft, and so is an entry queued
+  // before drafts were named; those stay queued for review, as does an entry
+  // that a review is sending.
+  const queuedMutations = new Map();
+  // Each pending send of an entry holds its own mark; an older entry may hold
+  // a single one.
+  const sendingMarks = entry => Array.isArray(entry.sending) ? entry.sending : entry.sending ? [String(entry.sending)] : [];
+  const mutationFingerprint = (url, method, body) => JSON.stringify([url, method, body]);
+  const formShape = body => JSON.stringify([body?.version, body?.generation, Object.keys(body?.data || {}).sort()]);
+  const draftOf = form => form.dataset.offlineDraft ||= crypto.randomUUID();
+  const supersedes = (entry, url, method, body, draft) => Boolean(draft) && entry.draft === draft && !sendingMarks(entry).length && method === 'PATCH' && entry.method === 'PATCH' && entry.format === 1 && entry.user === user && entry.household === household && entry.url === url && formShape(entry.body) === formShape(body);
+  function mutationKey(form, url, method, body) {
+    const input = form.elements.idempotency_key, fingerprint = mutationFingerprint(url, method, body);
+    let key = input?.value || '';
+    if (!key || queuedMutations.has(key) && queuedMutations.get(key) !== fingerprint) {
+      key = [...queuedMutations].find(([, queued]) => queued === fingerprint)?.[0] || crypto.randomUUID();
+      if (input) input.value = key;
+    }
+    return key;
+  }
+  // Sending and discarding one entry are serialized across tabs and reviews by
+  // a Web Lock that a send holds from its claim until it ends. A discard or a
+  // second send while one runs is refused rather than queued, and the lock of a
+  // closed or crashed tab is released, so an interrupted entry stays sendable
+  // and discardable. A browser without Web Locks (every current browser has
+  // them) queues nothing and its reviews offer no send, so it never holds work
+  // it cannot send safely; an entry queued earlier stays discardable there.
+  const entryLocks = Boolean(navigator.locks?.request), entryBusy = Symbol('busy');
+  const withEntry = (key, work) => entryLocks ? navigator.locks.request('household-offline-entry:' + key, {ifAvailable: true}, lock => lock ? work() : entryBusy) : work();
+  async function queueMutation(url, method, body, key, draft) {
     if (financialMutation(url)) throw new Error((_householdText_app_js('Ausgaben werden nicht auf diesem Gerät vorgemerkt. Verbindung wiederherstellen und den unveränderten Vorgang erneut prüfen. Deine Formulareingaben bleiben erhalten.')));
     if (!user || localStorage.getItem('household-offline-owner') !== user) throw new Error((_householdText_app_js('Offline-Speicherung ist auf diesem Gerät nicht aktiviert.')));
-    const entries = await queueOp('readonly', store => store.getAll()); if (entries.length >= 100) throw new Error((_householdText_app_js('Maximal 100 wartende Änderungen. Zuerst synchronisieren.')));
-    await queueOp('readwrite', store => store.put({key,user,household,url,method,body,format:1,created:new Date().toISOString()}));
-    toast((_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
+    if (!entryLocks) throw new Error((_householdText_app_js('Dieser Browser kann Änderungen nicht sicher offline vormerken. Bitte aktualisiere ihn. Deine Formulareingaben bleiben erhalten.')));
+    const fingerprint = mutationFingerprint(url, method, body), db = await dbPromise, replaced = [];
+    // One read-write transaction checks and adds atomically; add never replaces an entry.
+    const outcome = await new Promise((resolve, reject) => {
+      const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue');
+      let result = 'queued';
+      const existing = store.get(key);
+      existing.onsuccess = () => {
+        const entry = existing.result;
+        if (entry) {result = entry.user === user && entry.household === household && mutationFingerprint(entry.url, entry.method, entry.body) === fingerprint ? 'duplicate' : 'conflict'; return;}
+        const entries = store.getAll();
+        entries.onsuccess = () => {
+          const earlier = entries.result.filter(queued => supersedes(queued, url, method, body, draft));
+          if (entries.result.length - earlier.length >= 100) {result = 'full'; return;}
+          for (const queued of earlier) {store.delete(queued.key); replaced.push(queued.key);}
+          store.add({key,user,household,url,method,body,format:1,created:new Date().toISOString(),...(draft ? {draft} : {})});
+        };
+      };
+      tx.oncomplete = () => resolve(result); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
+    });
+    if (outcome === 'full') throw new Error((_householdText_app_js('Maximal 100 wartende Änderungen. Zuerst synchronisieren.')));
+    if (outcome === 'conflict') throw new Error((_householdText_app_js('Diese Änderung konnte nicht vorgemerkt werden. Verbindung wiederherstellen und erneut speichern. Deine Formulareingaben bleiben erhalten.')));
+    for (const old of replaced) queuedMutations.delete(old);
+    queuedMutations.set(key, fingerprint);
+    toast(outcome === 'duplicate' ? (_householdText_app_js('Diese Änderung ist bereits vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')) : (_householdText_app_js('Änderung vorgemerkt. Nach Verbindung in den Einstellungen prüfen.')));
+    return outcome;
   }
-  async function request(url, method, body, key) {
-    const response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body)});
-    const result = await response.json().catch(() => ({error:(_householdText_app_js('Unerwartete Serverantwort'))}));
-    if (!response.ok) {const error = new Error(result.error || (_householdText_app_js('Vorgang fehlgeschlagen'))); error.status = response.status; throw error;}
-    return result;
+  // A review sends an entry only while it is still queued unchanged. Each send
+  // adds its own mark and returns it, so no later offline save replaces the
+  // entry while any send of it is pending, also one from another tab. A send
+  // that ends removes only its own mark; an interrupted one leaves it, and the
+  // entry stays reviewable, sendable and discardable.
+  async function claimQueued(entry) {
+    const fingerprint = mutationFingerprint(entry.url, entry.method, entry.body), db = await dbPromise, mark = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue'), current = store.get(entry.key);
+      let claimed = '';
+      current.onsuccess = () => {
+        const queued = current.result;
+        if (!queued || queued.user !== user || queued.household !== household || mutationFingerprint(queued.url, queued.method, queued.body) !== fingerprint) return;
+        store.put({...queued, sending: [...sendingMarks(queued), mark]}); claimed = mark;
+      };
+      tx.oncomplete = () => resolve(claimed); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
+    });
+  }
+  // Removes the mark of one ended send and reports whether the entry is still queued.
+  async function releaseQueued(key, mark) {
+    const db = await dbPromise;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('queue', 'readwrite'), store = tx.objectStore('queue'), current = store.get(key);
+      let queued = false;
+      current.onsuccess = () => {
+        if (!current.result) return;
+        const entry = {...current.result}, marks = sendingMarks(entry).filter(other => other !== mark);
+        if (marks.length) entry.sending = marks; else delete entry.sending;
+        store.put(entry); queued = true;
+      };
+      tx.oncomplete = () => resolve(queued); tx.onerror = event => reject(queueFailure(event, tx)); tx.onabort = event => reject(queueFailure(event, tx));
+    });
+  }
+  const savedKey = 'household-saved';
+  const rememberSaved = () => {try {sessionStorage.setItem(savedKey, JSON.stringify({user, path: location.pathname, until: Date.now() + 10000}));} catch {}};
+  // A queued create starts the next draft from the rendered defaults, as a reload does online.
+  function resetQueuedCreate(form, url, method) {
+    if (method !== 'POST' || !/^\/api\/v1\/m\/[^/]+\/[^/]+$/.test(url)) return;
+    form.reset(); all('[data-time]', form).forEach(localTime);
+  }
+  // A reviewed send ends after sendLimit without a complete answer, so it
+  // releases the entry's Web Lock and leaves the entry queued under its key:
+  // sending it again repeats nothing, because the server answers a known key
+  // with its first result. The server stops writing after 30 seconds, so the
+  // limit never cuts off an answer that is still coming.
+  const sendLimit = 45000;
+  async function request(url, method, body, key, limit = 0) {
+    const controller = limit ? new AbortController() : null, timer = controller ? setTimeout(() => controller.abort(), limit) : 0;
+    // The limit covers the answer's body too: a body cut off after a successful
+    // status is no answer, so the caller keeps its entry instead of deleting it.
+    const unanswered = () => new Error((_householdText_app_js('Der Server hat nicht innerhalb von %s Sekunden geantwortet.', limit / 1000)));
+    try {
+      let response;
+      try {response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body),...(controller ? {signal: controller.signal} : {})});}
+      catch (error) {if (controller?.signal.aborted) throw unanswered(); throw error;}
+      const result = await response.json().catch(() => {if (controller?.signal.aborted) throw unanswered(); return {error:(_householdText_app_js('Unerwartete Serverantwort'))};});
+      if (!response.ok) {const error = new Error(result.error || (_householdText_app_js('Vorgang fehlgeschlagen'))); error.status = response.status; throw error;}
+      return result;
+    } finally {clearTimeout(timer);}
   }
   function formBody(form) {const fields = new FormData(form); const data = {};
     const targets=actionTargets(form.getAttribute('action')),targetGenerations={};
-    const overrides={};for (const [name,val] of fields) {if (['csrf','version','generation','idempotency_key'].includes(name)) continue;if(name.startsWith('target_generation_')){const mid=name.slice(18);if(targets.includes(mid))targetGenerations[mid]=Number(val);continue;}if(/^unit_[0-9a-f-]{36}$/.test(name)){overrides[name.slice(5)]=val;continue;}const input = form.elements.namedItem(name);data[name] = input instanceof HTMLInputElement && input.hasAttribute('data-time') && val ? new Date(val).toISOString() : val;}
+    const overrides={};for (const [name,val] of fields) {if (['csrf','version','generation','idempotency_key'].includes(name)) continue;if(name.startsWith('target_generation_')){const mid=name.slice(18);if(targets.includes(mid))targetGenerations[mid]=Number(val);continue;}if(/^unit_[0-9a-f-]{36}$/.test(name)){overrides[name.slice(5)]=val;continue;}const input = form.elements.namedItem(name);data[name] = input instanceof HTMLInputElement && input.hasAttribute('data-time') && val ? timeValue(input) : val;}
     for(const name of ['ingredient_ids','tag_ids'])if(form.querySelector(`[name="${name}"]`))data[name]=fields.getAll(name);if(Object.keys(overrides).length)data.unit_overrides=overrides;
     return {data,version:Number(fields.get('version') || 0),generation:Number(fields.get('generation') || 0),...(targets.length?{target_generations:targetGenerations}:{})};
   }
   function actionTargets(url){const match=url.match(/\/m\/([^/]+)\/([^/]+)\/[^/]+\/actions\/([^/]+)$/);if(!match)return [];return ({'recipes/recipes/shopping':['shopping'],'pantry/products/shopping':['shopping'],'fuel/fillups/expense':['expenses'],'mealplan/plans/shopping':['shopping']})[match.slice(1).join('/')]||[];}
+  // A reset form starts a new draft.
+  all('[data-record-form]').forEach(form => form.addEventListener('reset', () => {delete form.dataset.offlineDraft;}));
   all('[data-record-form]').forEach(form => form.addEventListener('submit', async event => {
     event.preventDefault();
     if (referenceSubmissionBlocked(form)) { const notice = $('.reference-error:not([hidden])', form); if (notice) notice.focus(); return; }
+    all('[data-time]', form).forEach(input => input.setCustomValidity(input.value && !timeValue(input) ? (_householdText_app_js('Zeitpunkt lässt sich in der Haushaltszeitzone nicht bestimmen.')) : ''));
     if (!form.reportValidity()) return;
     const button = $('button:not([type=button])',form); const errorBox = $('.form-error:not(.reference-error)',form); if (errorBox) errorBox.hidden = true;
-    const body = formBody(form);const key = form.elements.idempotency_key.value || crypto.randomUUID();const method = form.dataset.method || 'POST';
+    const body = formBody(form);const method = form.dataset.method || 'POST';const url = form.getAttribute('action');const key = mutationKey(form,url,method,body);
     form.dataset.submitting = 'true';
     if (button) button.disabled = true;
-    try {const result=await request(form.getAttribute('action'),method,body,key);if(result.url)location.assign(result.url);else location.reload();}
+    try {const result=await request(url,method,body,key);if(result.url)location.assign(result.url);else {if(method==='PATCH')rememberSaved();location.reload();}}
     catch(error) {
-      if (!error.status && !navigator.onLine) {try {await queueMutation(form.getAttribute('action'),method,body,key);form.closest('dialog')?.close();}catch(queueError){toast(queueError.message);}}
+      if (!error.status && !navigator.onLine) {try {await queueMutation(url,method,body,key,draftOf(form));form.closest('dialog')?.close();resetQueuedCreate(form,url,method);}catch(queueError){toast(queueError.message);}}
       else {if(errorBox){errorBox.textContent=error.message;errorBox.hidden=false;errorBox.focus();}else toast(error.message);if(error.status===409&&method==='PATCH')await reviewFormConflict(form,body);}
     } finally {delete form.dataset.submitting; if(button) button.disabled=false; if ($('[data-reference]', form)) syncReferenceButtons(form);}
   }));
@@ -259,6 +403,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     try{await request(button.dataset.delete,'DELETE',{data:{},version:Number(button.dataset.version),generation:Number(button.dataset.generation)},crypto.randomUUID());location.assign(button.dataset.return);}
     catch(error){toast(error.message);$('#confirm-dialog').close();}finally{event.currentTarget.disabled=false;}
   });
+  // One-shot confirmation for an edit that reloads the record page; it stores no record content.
+  try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');sessionStorage.removeItem(savedKey);if(saved&&saved.user===user&&saved.path===location.pathname&&saved.until>Date.now())toast((_householdText_app_js('Änderungen gespeichert.')));}catch{}
   try{const saved=JSON.parse(sessionStorage.getItem('household-undo')||'null');sessionStorage.removeItem('household-undo');if(saved&&saved.user===user&&saved.until>Date.now()&&/^\/api\/v1\/m\/shopping\/items\/[0-9a-f-]{36}\/actions\/check$/.test(saved.url)){toast((_householdText_app_js('Artikel aktualisiert.')));const undo=document.createElement('button');undo.textContent=(_householdText_app_js('Rückgängig'));undo.addEventListener('click',async()=>{undo.disabled=true;try{await request(saved.url,'POST',saved.body,crypto.randomUUID());rememberShoppingFocus(saved.url);location.reload();}catch(error){toast(error.message);}});$('#toast').append(undo);setTimeout(()=>undo.remove(),saved.until-Date.now());}}catch{}
   const preferences = $('#preferences');
   const appearance = window.HouseholdTheme;
@@ -298,7 +444,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       }
     });
   }
-  const choiceText=value=>({piece:(_householdText_app_js('Stück')),portion:(_householdText_app_js('Portionen')),tsp:'TL',tbsp:'EL',available:(_householdText_app_js('Verfügbar')),unavailable:(_householdText_app_js('Nicht verfügbar')),substituted:(_householdText_app_js('Ersatz gewählt')),diesel:(_householdText_app_js('Diesel')),petrol:(_householdText_app_js('Benzin')),lpg:'LPG',cng:'CNG',receive:(_householdText_app_js('Zugang')),consume:(_householdText_app_js('Verbrauch')),waste:(_householdText_app_js('Entsorgung')),adjust:(_householdText_app_js('Korrektur')),expense:(_householdText_app_js('Ausgabe')),refund:(_householdText_app_js('Erstattung')),dinner:(_householdText_app_js('Abendessen')),lunch:(_householdText_app_js('Mittagessen')),breakfast:(_householdText_app_js('Frühstück')),snack:(_householdText_app_js('Zwischenmahlzeit')),actual:(_householdText_app_js('Abgelesen')),estimated:(_householdText_app_js('Geschätzt'))})[value]||String(value);
+  const choiceText=value=>({piece:(_householdText_app_js('Stück')),portion:(_householdText_app_js('Portionen')),tsp:(_householdText_app_js('TL')),tbsp:(_householdText_app_js('EL')),available:(_householdText_app_js('Verfügbar')),unavailable:(_householdText_app_js('Nicht verfügbar')),substituted:(_householdText_app_js('Ersatz gewählt')),diesel:(_householdText_app_js('Diesel')),petrol:(_householdText_app_js('Benzin')),lpg:'LPG',cng:'CNG',receive:(_householdText_app_js('Zugang')),consume:(_householdText_app_js('Verbrauch')),waste:(_householdText_app_js('Entsorgung')),adjust:(_householdText_app_js('Korrektur')),expense:(_householdText_app_js('Ausgabe')),refund:(_householdText_app_js('Erstattung')),dinner:(_householdText_app_js('Abendessen')),lunch:(_householdText_app_js('Mittagessen')),breakfast:(_householdText_app_js('Frühstück')),snack:(_householdText_app_js('Zwischenmahlzeit')),actual:(_householdText_app_js('Abgelesen')),estimated:(_householdText_app_js('Geschätzt'))})[value]||String(value);
   function localDate(value,time=false){const date=new Date(value);return isNaN(date)?String(value):new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale?.() || 'de-AT'),{dateStyle:'medium',...(time?{timeStyle:'short'}:{}),timeZone:'Europe/Vienna'}).format(date);}
   async function reviewFormConflict(form, body) {
     $('.conflict-review',form)?.remove();
@@ -375,12 +521,13 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       const bootstrap=await fetch('/api/v1/core/bootstrap',{headers:{Accept:'application/json'}});if(!bootstrap.ok)throw new Error((_householdText_app_js('Bitte erneut anmelden.')));
       const fresh=await bootstrap.json();
       if(fresh.user?.id!==user||fresh.user?.household_id!==household)throw new Error((_householdText_app_js('Das angemeldete Konto hat gewechselt. Einstellungen nach der Anmeldung neu öffnen.')));
-      const entries=await queueOp('readonly',store=>store.getAll()),cache=new Map();box.replaceChildren();
+      // Oldest first, the order in which they were saved.
+      const entries=(await queueOp('readonly',store=>store.getAll())).sort((a,b)=>String(a.created).localeCompare(String(b.created))),cache=new Map();box.replaceChildren();
       if(!entries.length){box.textContent=(_householdText_app_js('Keine wartenden Änderungen.'));return;}
       for(const entry of entries){
         const article=document.createElement('article');article.className=("session-row queue-entry");
         const actions=document.createElement('div');actions.className='actions';
-        const discard=document.createElement('button');discard.textContent=(_householdText_app_js('Verwerfen'));discard.addEventListener('click',async()=>{await queueOp('readwrite',store=>store.delete(entry.key));article.remove();});actions.append(discard);
+        let send=null;const discard=document.createElement('button');discard.textContent=(_householdText_app_js('Verwerfen'));discard.addEventListener('click',async()=>{discard.disabled=true;if(send)send.disabled=true;let outcome;try{outcome=await withEntry(entry.key,async()=>{await queueOp('readwrite',store=>store.delete(entry.key));return 'discarded';});}catch(error){outcome=error;}if(outcome==='discarded'){article.remove();return;}discard.disabled=false;if(send)send.disabled=false;toast(outcome===entryBusy?(_householdText_app_js('Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.')):outcome.message);});actions.append(discard);
         const mid=entry.url.match(/\/m\/([^/]+)\//)?.[1],targetsValid=actionTargets(entry.url).every(target=>fresh.states[target]?.state==='enabled'&&fresh.states[target]?.generation===entry.body.target_generations?.[target]);
         let valid=entry.user===user&&entry.household===household&&entry.format===1&&mid&&fresh.states[mid]?.state==='enabled'&&fresh.states[mid]?.generation===entry.body.generation&&targetsValid;
         let problem=(_householdText_app_js('Konto, Modul oder Datenstand geändert. Bitte verwerfen und neu erfassen.'));
@@ -389,7 +536,12 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           valid=false;problem=(_householdText_app_js('Älterer lokaler Finanzentwurf: automatische Übertragung wird nicht mehr unterstützt. Werte prüfen und im gemeinsamen Editor ausdrücklich erfassen oder diesen Entwurf verwerfen.'));
           const recovery=financialRecovery(entry.url),open=document.createElement('a');open.className='button';open.href=recovery.url;open.target='_blank';open.rel='noopener';open.textContent=recovery.label;actions.append(open);
         }
-        if(valid){const send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;try{await request(entry.url,entry.method,entry.body,entry.key);await queueOp('readwrite',store=>store.delete(entry.key));article.remove();toast((_householdText_app_js('Änderung übernommen.')));}catch(error){toast(error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));send.disabled=false;}});actions.append(send);}
+        if(valid&&!entryLocks){const p=document.createElement('p');p.textContent=(_householdText_app_js('Dieser Browser kann wartende Änderungen nicht sicher übertragen. Bitte aktualisiere ihn. Verwerfen ist weiterhin möglich.'));article.append(p);}
+        else if(valid){send=document.createElement('button');send.className='primary';send.textContent=(_householdText_app_js('Geprüft übertragen'));send.addEventListener('click',async()=>{send.disabled=true;discard.disabled=true;let outcome;try{outcome=await withEntry(entry.key,async()=>{let mark='';try{mark=await claimQueued(entry);if(!mark)return 'gone';await request(entry.url,entry.method,entry.body,entry.key,sendLimit);await queueOp('readwrite',store=>store.delete(entry.key));return 'sent';}catch(error){return {error,kept:mark?await releaseQueued(entry.key,mark).catch(()=>true):true};}});}catch(error){outcome={error,kept:true};}
+          if(outcome==='sent'){article.remove();toast((_householdText_app_js('Änderung übernommen.')));return;}
+          if(outcome==='gone'){const message=(_householdText_app_js('Dieser Eintrag wurde inzwischen ersetzt oder verworfen und wird nicht übertragen. Lade die wartenden Änderungen neu.'));send.remove();discard.disabled=false;const note=document.createElement('p');note.textContent=message;article.append(note);toast(message);return;}
+          if(outcome===entryBusy){send.disabled=false;discard.disabled=false;toast((_householdText_app_js('Dieser Eintrag wird gerade an anderer Stelle übertragen oder verworfen. Lade die wartenden Änderungen neu, sobald das abgeschlossen ist.')));return;}
+          if(outcome.kept){discard.disabled=false;send.disabled=false;toast(outcome.error.message+(_householdText_app_js(' · Eintrag bleibt zur Prüfung erhalten.')));}else{article.remove();toast(outcome.error.message+(_householdText_app_js(' · Der Eintrag wartet nicht mehr: Er wurde inzwischen übertragen oder verworfen.')));}});actions.append(send);}
         else{const p=document.createElement('p');p.textContent=problem;article.append(p);}
         article.append(actions);box.append(article);
       }

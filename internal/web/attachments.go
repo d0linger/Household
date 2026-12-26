@@ -690,6 +690,10 @@ func (s *Server) capturePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if p.Timezone, err = s.entityTimezone(r, e); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	p.View = "capture"
 	extra := map[string]any{"id": r.PathValue("id"), "attachment_id": aid, "source_text": source}
 	if mid == "documents" {

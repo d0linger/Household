@@ -61,7 +61,7 @@ type ChorePreferencesInput struct {
 // Management lists use UUID keyset pages. Totals are computed for the selected
 // page/window rather than silently presenting a truncated global list.
 func (s *Store) ChoreManagement(ctx context.Context, id auth.Identity, kind, after, search string, archived bool) (Record, error) {
-	if after != "" && kind != "areas" && !value.ValidUUID(after) || len(after) > 4096 || utf8.RuneCountInString(search) > 120 {
+	if after != "" && kind != "areas" && !value.ValidUUID(after) || len(after) > 4096 || !value.ValidSearch(search) {
 		return nil, Invalid{"Seite oder Suchtext prüfen"}
 	}
 	scope, err := s.choreRead(ctx, id)

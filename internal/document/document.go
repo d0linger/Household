@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"household/internal/value"
 )
 
 var Types = []string{"other", "invoice", "warranty", "contract", "identity", "manual"}
@@ -89,8 +91,10 @@ type Filters struct {
 	Cursor    string `json:"cursor"`
 }
 
+// Validate checks the filters of a library query or saved view. The search
+// follows the library rule, so a saved view can always be selected.
 func (f Filters) Validate() error {
-	if utf8.RuneCountInString(f.Search) > 200 || utf8.RuneCountInString(f.Issuer) > 200 || utf8.RuneCountInString(f.Category) > 200 ||
+	if !value.ValidSearch(f.Search) || utf8.RuneCountInString(f.Issuer) > 200 || utf8.RuneCountInString(f.Category) > 200 ||
 		f.Type != "" && !slices.Contains(Types, f.Type) || !slices.Contains([]string{"", "unreviewed", "reviewed", "needs_attention", "failed", "archived"}, f.State) {
 		return errors.New("dokumentfilter prüfen")
 	}
