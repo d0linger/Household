@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"household/internal/auth"
+	"household/internal/csvsafe"
 	"household/internal/finance"
 
 	"github.com/jackc/pgx/v5"
@@ -81,11 +81,7 @@ func financeExportText(raw string) (string, error) {
 	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) || len(raw) > 1<<20 {
 		return "", Invalid{"Finanztext überschreitet die vollständige Exportgrenze"}
 	}
-	trimmed := strings.TrimLeftFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
-	if len(trimmed) > 0 && strings.ContainsRune("=+-@", rune(trimmed[0])) || strings.HasPrefix(raw, "\t") || strings.HasPrefix(raw, "\r") {
-		return "'" + raw, nil
-	}
-	return raw, nil
+	return csvsafe.Cell(raw), nil
 }
 
 func financeExportMinor(value any) (string, error) {

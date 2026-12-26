@@ -65,3 +65,13 @@ test('week change requires explicit discard and never rebinds an uncertain write
 test('source review uses the real global source route and previews carry CSRF without writing a receipt',async()=>{
  const calls=[],h=harness(async(url,options)=>{calls.push({url,...options});return response({});});await h.api.read('/source/cccccccc-0000-4000-8000-000000000003');await h.api.review('/autoplan/preview',{slots:[]});assert.equal(calls[0].url,'/api/v1/planning/source/cccccccc-0000-4000-8000-000000000003');assert.equal(calls[1].url,'/api/v1/planning/aaaaaaaa-0000-4000-8000-000000000001/autoplan/preview');assert.equal(calls[1].headers['X-CSRF-Token'],'private-csrf-fixture');assert.equal(h.hub.isPending(),false);assert.equal(h.history.refreshes,0);
 });
+test('English planning mounts every controller because global controller names are never translated',()=>{
+ const created=[],nodes=new Map(),context=vm.createContext({document:{documentElement:{lang:'en'},querySelector(){return{content:'private-csrf-fixture'};}},Intl,Date,console,fetch:async()=>{throw Error('no network in this test');},AbortController,TextEncoder,setTimeout,clearTimeout,crypto:{randomUUID(){return'bbbbbbbb-0000-4000-8000-000000000001';}},URL});
+ context.window=context;
+ for(const name of ['Leftovers','Budget','Calendar','Autoplan'])context['HouseholdPlanning'+name]={create(){created.push(name);return{update(){},lock(){},dirty(){return false;},discard(){}};}};
+ for(const file of ['i18n-catalog.js','i18n.js','planning-extensions.js'])vm.runInContext(fs.readFileSync(require.resolve('../internal/web/static/'+file),'utf8'),context);
+ assert.equal(context.HouseholdI18n.language(),'en');assert.equal(context.HouseholdI18n.t('Reste'),'Leftovers');
+ const root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{hidden:true,disabled:false,textContent:'',addEventListener(){}});return nodes.get(selector);}};
+ context.HouseholdPlanningExtensions.create(root,{lock(){},refresh:async()=>{},ask:async()=>false});
+ assert.deepEqual(created,['Leftovers','Budget','Calendar','Autoplan']);
+});

@@ -4,9 +4,13 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"household/internal/audit"
 	"household/internal/backupplan"
+	"household/internal/updatecheck"
 	"household/internal/value"
 	"household/internal/worker"
 )
@@ -259,6 +265,32 @@ func TestBackupPagesAndSettings(t *testing.T) {
 	if err = f.owner.QueryRow(f.ctx, "SELECT local_time,local_interval_hours,probe_interval_days,probe_target FROM core.backup_settings").Scan(&localTime, &interval, &probe, &target); err != nil ||
 		localTime.Format("15:04") != "02:30" || interval != 12 || probe != 14 || target != "offsite" {
 		t.Fatalf("stored settings: %s %d %d %s %v", localTime.Format("15:04"), interval, probe, target, err)
+	}
+	// A failed update lookup is retried at the next hourly tick; the system
+	// page says so in both languages.
+	updates := updatecheck.New(func() string { return "unknown" })
+	updates.Client = &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("offline")
+	}}}
+	if result := updates.Check(f.ctx, time.Now()); !result.Failed {
+		t.Fatalf("update lookup without a network: %+v, want a failure", result)
+	}
+	f.app.checks.updates = updates
+	defer func() { f.app.checks.updates = nil }()
+	english, englishToken := policyAccount(t, f, "system-english", "admin", "setup")
+	ctx := audit.WithRequest(audit.WithActor(f.ctx, english, f.identity.HouseholdID), value.UUID())
+	if _, err = audit.Exec(ctx, f.pool, `INSERT INTO core.user_preferences(household_id,user_id,locale) VALUES($1,$2,'en')
+ ON CONFLICT(household_id,user_id) DO UPDATE SET locale=excluded.locale`, f.identity.HouseholdID, english); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ token, want string }{
+		{f.token, "GitHub war nicht erreichbar; die Prüfung wird stündlich wiederholt."},
+		{englishToken, "GitHub could not be reached; the check is repeated every hour."},
+	} {
+		response, body, err := f.request("GET", "/settings/system", tc.token, "", "", nil, map[string]string{"Accept": "text/html"})
+		if err != nil || response.StatusCode != 200 || !strings.Contains(string(body), tc.want) {
+			t.Errorf("system page after a failed update lookup: %v %v, want %q", response, err, tc.want)
+		}
 	}
 }
 

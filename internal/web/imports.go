@@ -9,23 +9,44 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"household/internal/auth"
+	"household/internal/csvsafe"
 	"household/internal/module"
 	"household/internal/store"
 	"household/internal/value"
 )
 
-func csvSafe(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
-		return "'" + s
-	}
-	return s
-}
-
-// exportSlots bounds concurrent generic CSV exports: each one buffers up to
-// exportBudget bytes in the single application process.
+// exportSlots bounds the exports any member can start (generic CSV, document
+// archives, Finance and vehicle CSV). Each one is buffered in memory up to its
+// own budget and holds its slot from before it takes the store gate until the
+// file is sent.
 var exportSlots = make(chan struct{}, 2)
+
+// adminExportSlots is the administrators' own capacity for the household and
+// audit exports, so members' downloads cannot hold every slot needed to
+// retrieve household data or audit evidence, and a household archive sent
+// slowly to an administrator does not hold a slot members need.
+var adminExportSlots = make(chan struct{}, 1)
+
+// takeAdminExportSlot admits a household or audit export into the
+// administrators' slot or, while another administrator export holds that one,
+// into a free shared slot, which the single shared pool used to admit it to.
+// It returns the release function, or nil when every slot is taken.
+func takeAdminExportSlot() func() {
+	select {
+	case adminExportSlots <- struct{}{}:
+		return func() { <-adminExportSlots }
+	default:
+	}
+	select {
+	case exportSlots <- struct{}{}:
+		return func() { <-exportSlots }
+	default:
+		return nil
+	}
+}
 
 // exportBudget is the largest generic CSV export served in one response.
 const exportBudget = 16 << 20
@@ -40,7 +61,9 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished file does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	m, e, err := s.resolve(r)
 	if err != nil {
 		s.fail(w, r, err)
@@ -51,19 +74,22 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.csv"`, m.ID, e.ID))
-	s.writeBytes(w, r, data)
+	s.writeDownloadBuffer(w, r, data)
 }
 
 // entityCSV renders one module entity as the CSV the export endpoint serves,
 // with the same 10,000-row and size bounds. The caller holds the store gate.
 // entityCSV renders one entity as CSV. complete includes records the list views
 // hide (archived and template shopping lists and their items), for the household export.
-func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descriptor, e module.Entity, complete bool) ([]byte, error) {
+func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descriptor, e module.Entity, complete bool) (*downloadBuffer, error) {
 	var err error
-	var buf bytes.Buffer
-	writer := csv.NewWriter(&buf)
+	// Every module shares the budget; only Expenses and Pantry sources were
+	// bounded before, so maximal longtext records could exhaust memory.
+	buf := newDownloadBuffer(exportBudget)
+	writer := csv.NewWriter(buf)
 	header := []string{}
 	withPantrySources := m.ID == "pantry" && (e.ID == "products" || e.ID == "packs" || e.ID == "barcodes")
 	for _, f := range e.Fields {
@@ -93,7 +119,7 @@ func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descr
 			for _, f := range e.Fields {
 				v := formValue(f, row[f.Name])
 				if f.Kind == "text" || f.Kind == "longtext" {
-					v = csvSafe(v)
+					v = csvsafe.Cell(v)
 				}
 				line = append(line, v)
 			}
@@ -105,19 +131,11 @@ func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descr
 				line = append(line, provenance)
 			}
 			if err := writer.Write(line); err != nil {
-				return err
+				return budgetError(err, "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden")
 			}
 		}
 		writer.Flush()
-		if err := writer.Error(); err != nil {
-			return err
-		}
-		// Every module shares the budget; only Expenses and Pantry sources were
-		// bounded before, so maximal longtext records could exhaust memory.
-		if buf.Len() > exportBudget {
-			return store.Invalid{Message: "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden"}
-		}
-		return nil
+		return budgetError(writer.Error(), "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden")
 	}
 	if m.ID == "expenses" && (e.ID == "entries" || e.ID == "entry_lines") {
 		err = s.Store.ExportFinancial(ctx, id, e.ID, emit)
@@ -152,9 +170,9 @@ func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descr
 	}
 	writer.Flush()
 	if err = writer.Error(); err != nil {
-		return nil, err
+		return nil, budgetError(err, "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden")
 	}
-	return buf.Bytes(), nil
+	return buf, nil
 }
 
 func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +284,7 @@ func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	defer rollbackRequest(r, tx)
 	batch := value.UUID()
 	financeSources := []store.FinanceResourceRef{}
 	if m.ID == "expenses" && e.ID == "entry_lines" {

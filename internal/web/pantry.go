@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/store"
 	"household/internal/value"
@@ -42,7 +41,7 @@ func (s *Server) pantryFilter(r *http.Request) (pantryFilter, error) {
 	if !enabled || f.product != "" && !value.ValidUUID(f.product) {
 		return f, store.ErrNotFound
 	}
-	if len(f.query) > 300 || !utf8.ValidString(f.query) || strings.ContainsRune(f.query, '\x00') {
+	if !value.ValidSearch(f.query) {
 		return f, store.Invalid{Message: "Suchbegriff ist ungültig oder zu lang"}
 	}
 	if err := s.Pool.QueryRow(r.Context(), "SELECT timezone FROM core.households WHERE id=$1", identity(r).HouseholdID).Scan(&f.zone); err != nil {
