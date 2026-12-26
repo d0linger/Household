@@ -158,36 +158,57 @@ test('blocked storage keeps the default instead of changing on every page', () =
   assert.deepEqual(browser({blocked: true}).load({random: .9}), {mark: undefined, icon: tabIcon('leaf')});
 });
 
-test('template, sprite, stylesheet and tab icons offer the same marks', () => {
-  const page = read('templates/page.html'), sprite = read('static/icons.svg');
-  const css = read('static/app.css').replace(/\/\*[\s\S]*?\*\//g, '');
+// Everything that draws the logo. Modules load stylesheets of their own, so all of them count.
+function logoFiles() {
+  const styles = fs.readdirSync(path.join(web, 'static')).filter(name => name.endsWith('.css'));
+  return {
+    page: read('templates/page.html'), sprite: read('static/icons.svg'), css: styles.map(name => read(`static/${name}`)).join('\n'),
+    ...Object.fromEntries(marks.map(mark => [mark, read(`static/${tabIcon(mark)}`)]))
+  };
+}
+
+// The files offer the same four marks, without another drawing, tab icon or rule for them.
+function checkLogoFiles({page, sprite, css, ...icons}) {
+  const listed = ['leaf', 'nested', 'cat', 'pair'], asset = name => `{{index .Asset "${name}"}}`;
   const once = (text, part) => assert.equal(text.split(part).length, 2, part);
-  const drawing = svg => [...svg.matchAll(/ d="([^"]+)"/g)].map(match => match[1]);
-  // The logo holds one drawing per mark and nothing else: any other would show on top of it.
-  const logo = page.slice(page.indexOf('{{define "logo"}}')), uses = logo.slice(0, logo.indexOf('{{end}}')).match(/<use\b[^>]*>/g);
-  assert.equal(uses.length, marks.length);
-  for (const mark of marks) {
-    const [own, ...more] = uses.filter(use => use.startsWith(`<use data-mark="${mark}" href=`));
-    assert.ok(own && !more.length, mark);
-    const id = own.match(/ href="\{\{icon \.Asset "([\w-]+)"\}\}"/)[1];
-    once(sprite, `<symbol id="${id}"`);
-    const shapes = drawing(sprite.split(`<symbol id="${id}"`)[1].split('</symbol>')[0]);
-    assert.equal(shapes.length, 2, mark);
-    assert.deepEqual(drawing(read(`static/${tabIcon(mark)}`)), shapes, mark);
-  }
+  const uses = listed.map(mark => {
+    const id = mark === 'leaf' ? 'house-mark' : `house-mark-${mark}`;
+    assert.deepEqual(icons[mark].match(/<\w+/g), ['<svg', '<title', '<rect', '<g', '<path', '<path'], mark);
+    const [house, accent] = [...icons[mark].matchAll(/ d="([^"]+)"/g)].map(match => match[1]);
+    once(sprite, `id="${id}"`);
+    once(sprite, `<symbol id="${id}" viewBox="0 0 100 100"><path fill="currentColor" d="${house}"/><path fill="var(--brand-accent, var(--accent, #ffa1d5))" d="${accent}"/></symbol>`);
+    return `<use data-mark="${mark}" href="{{icon .Asset "${id}"}}"/>`;
+  });
+  once(page, `{{define "logo"}}<svg class="logo" viewBox="0 0 100 100" aria-hidden="true">${uses.join('')}</svg>{{end}}`);
   // One tab icon link names the default and the icon of each mark.
-  const asset = name => `{{index .Asset "${name}"}}`;
-  const link = `<link rel="icon" href="${asset('icon.svg')}" ${['leaf', 'nested', 'cat', 'pair'].map(mark => `data-${mark}="${asset(tabIcon(mark))}"`).join(' ')}>`;
-  once(page, link);
-  once(page, 'rel="icon"');
-  // Hidden by default, then exactly one rule shows the picked mark or, without a pick, Leaf roof.
-  const rules = [...css.matchAll(/([^{}]*(?:\.logo use|\[data-mark=)[^{}]*)\{([^{}]*)\}/g)].map(rule => [rule[1].trim().split(/,\s*/).sort(), rule[2]]);
+  const link = `<link rel="icon" href="${asset('icon.svg')}" ${listed.map(mark => `data-${mark}="${asset(tabIcon(mark))}"`).join(' ')}>`;
+  assert.deepEqual(page.match(/<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon\b[^>]*>/g), [link]);
+  // All drawings are hidden, then the picked mark shows or, without a pick, Leaf roof. No other rule names a drawing
+  // or a mark or reaches into the logo. browser-check.cjs asks a real browser what any remaining rule leaves visible.
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]*)\{([^{}]*)\}/g)]
+    .map(([, selectors, body]) => [selectors.split(',').map(selector => selector.trim()).sort(), body])
+    .filter(([selectors]) => selectors.some(selector => /\buse\b|data-(brand-)?mark|\.logo[\s>+~]/.test(selector)));
   assert.deepEqual(rules, [
     [['.logo use'], 'display:none'],
     [[':root:not([data-brand-mark]) .logo [data-mark="leaf"]', ...marks.map(mark => `[data-brand-mark="${mark}"] .logo [data-mark="${mark}"]`)].sort(), 'display:inline']
   ]);
   // A script without defer or async in the head runs before the first paint.
   const script = `<script nonce="{{.Nonce}}" src="${asset('brand-mark.js')}"></script>`;
-  once(page, script);
+  once(page, 'brand-mark.js');
   assert.ok(page.indexOf(script) > page.indexOf(link) && page.indexOf(script) < page.indexOf('</head>'));
+}
+
+test('template, sprite, stylesheets and tab icons offer the same marks', () => checkLogoFiles(logoFiles()));
+
+test('a second drawing, icon or rule for the logo is noticed', () => {
+  const files = logoFiles(), shape = '<path d="M0 0H9V9Z"/>', logo = '<svg class="logo" viewBox="0 0 100 100" aria-hidden="true">';
+  const additions = [
+    ['page', logo, shape], ['page', logo, '<use href="{{icon .Asset "house-mark"}}"/>'], ['page', '<head>', '<link rel="shortcut icon" href="/icon.svg">'],
+    ['sprite', '<symbol id="house-mark-cat" viewBox="0 0 100 100">', shape], ['cat', '</title>', shape],
+    ['css', '', '.logo > use{display:inline!important}'], ['css', '', '.logo>*{display:inline}'], ['css', '', '.brand svg use{display:inline}'],
+    ['css', '', '[data-mark]{display:inline}'], ['css', '', '@media print{.logo use{display:inline}}']
+  ];
+  for (const [file, after, extra] of additions) {
+    assert.throws(() => checkLogoFiles({...files, [file]: files[file].replace(after, after + extra)}), assert.AssertionError, extra);
+  }
 });
