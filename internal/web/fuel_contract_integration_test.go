@@ -14,21 +14,82 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"household/internal/store"
 	"household/internal/value"
 	"household/internal/worker"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
 	fuelContractGerman  = "Fahrzeugmodul vorübergehend nicht verfügbar: Datenbankvertrag wird geprüft."
 	fuelContractEnglish = "The vehicle module is temporarily unavailable: the database contract is being checked."
 )
+
+// fuelContractTrace records the statements of a traced worker pool together
+// with every read of the contract verdict, which always holds.
+type fuelContractTrace struct {
+	mu      sync.Mutex
+	entries []fuelContractTraceEntry
+}
+
+// fuelContractTraceEntry is one statement, or a read of the verdict when conn
+// is nil.
+type fuelContractTraceEntry struct {
+	conn *pgx.Conn
+	data pgx.TraceQueryStartData
+}
+
+func (l *fuelContractTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = append(l.entries, fuelContractTraceEntry{conn: conn, data: data})
+	return ctx
+}
+
+func (*fuelContractTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (l *fuelContractTrace) verdict() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = append(l.entries, fuelContractTraceEntry{})
+	return true
+}
+
+// after lists what follows the first statement that matches, up to the end of
+// its transaction: the statements of its connection and, as "verdict", every
+// read of the verdict meanwhile.
+func (l *fuelContractTrace) after(match func(pgx.TraceQueryStartData) bool) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var conn *pgx.Conn
+	var out []string
+	for _, entry := range l.entries {
+		switch {
+		case conn == nil:
+			if entry.conn != nil && match(entry.data) {
+				conn = entry.conn
+			}
+		case entry.conn == nil:
+			out = append(out, "verdict")
+		case entry.conn == conn:
+			statement := strings.ToLower(strings.TrimSpace(entry.data.SQL))
+			out = append(out, statement)
+			if statement == "commit" || statement == "rollback" {
+				return out
+			}
+		}
+	}
+	return out
+}
 
 // fuelContractUpload posts one synthetic picture to a Fuel vehicle through the
 // generic attachment route; capture also stages a Core capture of it.
@@ -459,6 +520,49 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 		}
 		return id
 	}
+	// withdrawnOnceLocked holds until an uncommitted update of the worker locks
+	// the job and stays withdrawn from then on: the verdict is withdrawn after
+	// the claim's update and before it commits.
+	withdrawnOnceLocked := func(job string) func() bool {
+		withdrawn := false
+		return func() bool {
+			if withdrawn {
+				return false
+			}
+			var id string
+			err := f.owner.QueryRow(f.ctx, "SELECT id FROM core.jobs WHERE id=$1 FOR UPDATE SKIP LOCKED", job).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				withdrawn = true
+				return false
+			}
+			if err != nil {
+				t.Error(err)
+				return false
+			}
+			return true
+		}
+	}
+	// traced runs one tick on a pool that records the worker's statements and
+	// its reads of the verdict, which always holds.
+	traced := func(recognition bool) (*fuelContractTrace, error) {
+		t.Helper()
+		trace := &fuelContractTrace{}
+		config := f.pool.Config()
+		config.ConnConfig.Tracer = trace
+		pool, err := pgxpool.NewWithConfig(f.ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		cfg := f.app.Cfg
+		cfg.OCREnabled = recognition
+		background := &worker.Worker{Pool: pool, Cfg: cfg, Log: f.app.Log, Contracts: trace.verdict}
+		defer func() { _ = background.Close() }()
+		return trace, background.Tick(f.ctx)
+	}
+	fuelReview := func(data pgx.TraceQueryStartData) bool {
+		return strings.HasPrefix(data.SQL, "UPDATE core.capture_jobs c SET state='review'") && len(data.Args) == 4 && data.Args[3] == true
+	}
 	held := coreCapture{capture: "extracting", job: "running", attempts: 1, leased: true}
 
 	// While the verdict is withdrawn the Fuel capture waits unclaimed, and a
@@ -488,6 +592,28 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 	tick(false, always)
 	if got := read(capture, job); got.capture != "review" || got.job != "paused" || got.attempts != 2 {
 		t.Errorf("the held Fuel capture was not published by a later attempt with a current pass: %+v", got)
+	}
+
+	// The verdict holds when the claim starts and is withdrawn before it
+	// commits: the claim charges no attempt and takes no lease, and the tick
+	// claims a recipe capture instead.
+	capture, job = upload()
+	recipeJob, recipeCapture = seedCaptureWork(t, f, f.app.Store.States()["recipes"].Generation, "extracting", "pending", 0, false)
+	// Owner-only fault injection orders the claims: the Fuel capture is due first.
+	if _, err := f.owner.Exec(f.ctx, `UPDATE core.jobs SET available_at=clock_timestamp()-CASE WHEN id=$1 THEN interval '2 seconds' ELSE interval '1 second' END
+ WHERE id IN($1,$2)`, job, recipeJob); err != nil {
+		t.Fatal(err)
+	}
+	tick(false, withdrawnOnceLocked(job))
+	if got := read(capture, job); got != (coreCapture{capture: "extracting", job: "pending"}) {
+		t.Errorf("a claim of a Fuel capture committed after the verdict was withdrawn: %+v", got)
+	}
+	if got := read(recipeCapture, recipeJob); got.capture != "review" || got.attempts != 1 {
+		t.Errorf("the held claim must not end the claims of other kinds in the tick: %+v", got)
+	}
+	tick(false, always)
+	if got := read(capture, job); got.capture != "review" || got.job != "paused" || got.attempts != 1 {
+		t.Errorf("the Fuel capture whose claim was held was not published with its first attempt: %+v", got)
 	}
 
 	// The same with recognition enabled: its result is not published.
@@ -565,13 +691,45 @@ func TestFuelContractHoldsBackCoreCapturesOfFuelFiles(t *testing.T) {
 	if got := read(capture, job); got.capture != "review" {
 		t.Errorf("housekeeping did not review the Fuel capture of the failed attempt with a current pass: %+v", got)
 	}
+
+	// The failure recovery reads the verdict as the last step before its
+	// commit, in housekeeping and after a failed last attempt: no savepoint
+	// release or other statement runs between the two.
+	capture, job = upload()
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.jobs SET state='failed',attempts=max_attempts,finished_at=clock_timestamp() WHERE id=$1", job); err != nil {
+		t.Fatal(err)
+	}
+	housekeeping()
+	trace, err := traced(false)
+	if err != nil {
+		t.Fatal("actual worker tick", err)
+	}
+	if got := trace.after(fuelReview); !slices.Equal(got, []string{"verdict", "commit"}) {
+		t.Errorf("housekeeping must commit right after the verdict it reads for a Fuel capture review: %q", got)
+	}
+	if got := read(capture, job); got.capture != "review" {
+		t.Errorf("the traced housekeeping did not review the failed Fuel capture: %+v", got)
+	}
+	capture, job = upload()
+	if _, err = f.owner.Exec(f.ctx, `UPDATE core.jobs SET attempts=max_attempts-1,payload=jsonb_set(payload,'{storage_key}','"invalid-fixture-key"') WHERE id=$1`, job); err != nil {
+		t.Fatal(err)
+	}
+	if trace, err = traced(true); err == nil {
+		t.Error("the malformed storage key must fail the last attempt")
+	}
+	if got := trace.after(fuelReview); !slices.Equal(got, []string{"verdict", "commit"}) {
+		t.Errorf("a failed last attempt must commit right after the verdict it reads for a Fuel capture review: %q", got)
+	}
+	if got := read(capture, job); got != (coreCapture{capture: "review", job: "failed", attempts: 5}) {
+		t.Errorf("the traced failed last attempt did not review its Fuel capture: %+v", got)
+	}
 }
 
 // TestFuelCaptureReusesOnlyRecognizedCoreText stages Fuel captures from files
 // whose Core capture is in manual review. The message of a Core capture that
 // recognized nothing, with recognition disabled or failed, is not reused as
-// OCR text, so the Fuel capture asks for recognition; text the recognizer
-// produced is still reused.
+// OCR text, even where an older version set a confidence on it, so the Fuel
+// capture asks for recognition; text the recognizer produced is still reused.
 func TestFuelCaptureReusesOnlyRecognizedCoreText(t *testing.T) {
 	f := newIntegrationFixture(t)
 	vehicle, series := fuelModuleNativeVehicle(t, f)
@@ -645,11 +803,25 @@ func TestFuelCaptureReusesOnlyRecognizedCoreText(t *testing.T) {
 	var confident bool
 	var message string
 	if err := f.owner.QueryRow(f.ctx, `SELECT confidence IS NOT NULL,source_text FROM core.capture_jobs WHERE id=$1`, capture).Scan(&confident, &message); err != nil ||
-		confident || !strings.HasPrefix(message, "Lokale Texterkennung fehlgeschlagen") {
+		confident || message != store.CaptureRecognitionFailedText {
 		t.Errorf("a failed recognition must leave its message without a confidence: %t %q %v", confident, message, err)
 	}
 	if state, text := stage(attachment); state != "queued" || text != "" {
 		t.Errorf("a Fuel capture reused the message of a Core capture whose recognition failed: %s %q", state, text)
+	}
+
+	// An older version also set a confidence on the failure message: it is
+	// not reused either.
+	capture, attachment = upload()
+	tick(false)
+	reviewed(capture)
+	// Owner-only fault injection stands in for the Core capture an older
+	// version left after a failed recognition.
+	if _, err := f.owner.Exec(f.ctx, `UPDATE core.capture_jobs SET source_text=$2,confidence='{"requires_review":true}' WHERE id=$1`, capture, store.CaptureRecognitionFailedText); err != nil {
+		t.Fatal(err)
+	}
+	if state, text := stage(attachment); state != "queued" || text != "" {
+		t.Errorf("a Fuel capture reused the failure message an older version left with a confidence: %s %q", state, text)
 	}
 
 	// Text the recognizer produced is reused.
@@ -1020,5 +1192,62 @@ func TestFuelContractHoldsBackSegmentProjections(t *testing.T) {
 	f.app.Store.FuelContracts = func() bool { return holds }
 	if got := housekeeping(); got.status != "ready" || got.source != failing.source || got.built != got.source || got.jobs != 0 {
 		t.Fatal("the rebuild after the failed attempt and the returned verdict", got, failing)
+	}
+
+	// A build fails while a fill-up save holds the projection's state, which
+	// the save's trigger locks before the job: the failure record waits for
+	// the state without holding the job, so it cannot deadlock with the save,
+	// and it commits once the save has.
+	fuelModuleReadNativeFill(t, f, vid, sid, today.AddDate(0, 0, -20), "25", "5", "500", "SYNTHETIC lock order")
+	ordered := read()
+	f.app.Store.FuelContracts = func() bool { return true }
+	save, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = save.Rollback(f.ctx) }()
+	// Owner-only fault injection: the household lock fails the build, and the
+	// projection's state is locked as by the trigger of a save.
+	if _, err = save.Exec(f.ctx, "SELECT id FROM core.households WHERE id=$1 FOR UPDATE", f.identity.HouseholdID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = save.Exec(f.ctx, "SELECT vehicle_id FROM fuel.segment_state WHERE household_id=$1 AND vehicle_id=$2 FOR UPDATE", f.identity.HouseholdID, vid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- f.app.Store.FuelModuleHousekeeping(f.ctx, 1) }()
+	waiting := false
+	for deadline := time.Now().Add(20 * time.Second); !waiting && err == nil && time.Now().Before(deadline); {
+		if err = save.QueryRow(f.ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks l WHERE NOT l.granted AND pg_backend_pid()=ANY(pg_blocking_pids(l.pid)))`).Scan(&waiting); err == nil && !waiting {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if err != nil || !waiting {
+		_ = save.Rollback(f.ctx)
+		t.Fatal("the failure record must wait for the state the save holds", err, <-done)
+	}
+	// The trigger of the save takes the job next.
+	var job string
+	err = save.QueryRow(f.ctx, "SELECT vehicle_id FROM fuel.segment_jobs WHERE household_id=$1 AND vehicle_id=$2 FOR UPDATE SKIP LOCKED", f.identity.HouseholdID, vid).Scan(&job)
+	if errors.Is(err, pgx.ErrNoRows) {
+		t.Error("the failure record held the job while it waited for the state: the save's trigger would deadlock with it")
+	} else if err != nil {
+		t.Error(err)
+	}
+	if err = save.Commit(f.ctx); err != nil {
+		t.Error("the save must commit", err)
+	}
+	if buildErr := <-done; buildErr == nil {
+		t.Error("the build must fail while the household is locked")
+	}
+	var state string
+	var attempts int
+	if err = f.owner.QueryRow(f.ctx, "SELECT state,attempts FROM fuel.segment_jobs WHERE household_id=$1 AND vehicle_id=$2", f.identity.HouseholdID, vid).Scan(&state, &attempts); err != nil || state != "failed" || attempts != 1 {
+		t.Errorf("the failure record must commit after the save: %q %d %v", state, attempts, err)
+	}
+	inject(`UPDATE fuel.segment_jobs SET next_attempt_at=clock_timestamp() WHERE household_id=$1 AND vehicle_id=$2`)
+	f.app.Store.FuelContracts = func() bool { return holds }
+	if got := housekeeping(); got.status != "ready" || got.source != ordered.source || got.built != got.source || got.jobs != 0 {
+		t.Fatal("the rebuild after the recorded failure", got, ordered)
 	}
 }

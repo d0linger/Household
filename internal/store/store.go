@@ -59,10 +59,11 @@ type Store struct {
 	// gatePending counts module changes waiting for or holding Gate.
 	gatePending atomic.Int32
 	// FuelContracts, when set, reports whether the database contract is
-	// still known to hold. While it reports false, Fuel projection and
-	// capture housekeeping do nothing; each of their writes asks again right
-	// before it commits, because a build, a recognition or a lock wait can
-	// outlast the verdict.
+	// still known to hold. While it reports false, Fuel projection, capture
+	// and notification housekeeping do nothing. Each of their transactions
+	// asks again as its last step before the commit, because a build, a
+	// recognition or a lock wait can outlast the verdict; a verdict withdrawn
+	// after that read, while the commit runs, is not caught.
 	FuelContracts func() bool
 }
 type Mutation struct {

@@ -185,7 +185,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	proposal := ProposeCapture(mid, text)
 	if ocrErr != nil {
 		proposal = store.Record{}
-		text = "Lokale Texterkennung fehlgeschlagen. Bitte Werte manuell am Original erfassen."
+		text = store.CaptureRecognitionFailedText
 	}
 	raw, err := json.Marshal(proposal)
 	if err != nil {

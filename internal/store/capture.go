@@ -11,6 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// CaptureRecognitionFailedText is the source text of a Core capture whose
+// local recognition failed. Captures written before only recognizer output
+// carried a confidence, or by such a version after a rollback, keep a
+// confidence with this text, so text reuse excludes it by name as well.
+const CaptureRecognitionFailedText = "Lokale Texterkennung fehlgeschlagen. Bitte Werte manuell am Original erfassen."
+
 func (s *Store) ConfirmCapture(ctx context.Context, id auth.Identity, captureID, requestID string, in Mutation) (string, string, string, error) {
 	ctx = audit.WithRequest(audit.WithActor(ctx, id.UserID, id.HouseholdID), requestID)
 	if !value.ValidUUID(captureID) {
