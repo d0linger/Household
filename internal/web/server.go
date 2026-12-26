@@ -947,9 +947,13 @@ func formatMoneyIn(locale string, v any) string {
 	sign := ""
 	if n < 0 {
 		sign = "-"
-		n = -n
 	}
-	whole := strconv.FormatInt(n/100, 10)
+	// Division truncates toward zero, so neither part overflows, not even
+	// for the smallest int64.
+	whole, cents := strings.TrimPrefix(strconv.FormatInt(n/100, 10), "-"), n%100
+	if cents < 0 {
+		cents = -cents
+	}
 	var grouped strings.Builder
 	for i, digit := range whole {
 		if i > 0 && (len(whole)-i)%3 == 0 {
@@ -957,7 +961,7 @@ func formatMoneyIn(locale string, v any) string {
 		}
 		grouped.WriteRune(digit)
 	}
-	return fmt.Sprintf("%s€%s.%02d", sign, grouped.String(), n%100)
+	return fmt.Sprintf("%s€%s.%02d", sign, grouped.String(), cents)
 }
 func formValue(f module.Field, v any) string {
 	if v == nil {

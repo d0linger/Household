@@ -100,6 +100,7 @@ func TestFormatMoneyIn(t *testing.T) {
 		{"English negative", "en", "-5", "-€0.05"},
 		{"English millions", "en", json.Number("123456789012"), "€1,234,567,890.12"},
 		{"English zero", "en", "0", "€0.00"},
+		{"English smallest int64", "en", "-9223372036854775808", "-€92,233,720,368,547,758.08"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := formatMoneyIn(tc.locale, tc.minor); got != tc.want {
