@@ -553,7 +553,10 @@ func TestSecurityChangesLockTheSessionBeforeTheUser(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer maintenance.Close()
+		// Registered before hold, so a failed subtest releases the held row
+		// first: Close waits for the recovery's connection, which waits for
+		// that row.
+		t.Cleanup(maintenance.Close)
 		operator, err := auth.New(maintenance, f.app.Cfg)
 		if err != nil {
 			t.Fatal(err)
