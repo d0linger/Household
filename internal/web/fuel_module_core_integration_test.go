@@ -177,6 +177,55 @@ func TestFuelModuleCoreCostsCorrectExpenseAtomicallyAndKeepDurableDedup(t *testi
 	}
 }
 
+// A Fuel correction reverses its linked expense. A refund of that expense
+// would then refund a booking that no longer counts, so the correction is
+// refused as the Finance reversal is, also when it was reviewed before the
+// refund was booked.
+func TestFuelModuleCoreCostCorrectionRefusesARefundedExpense(t *testing.T) {
+	f := newIntegrationFixture(t)
+	vehicle, _ := fuelModuleNativeVehicle(t, f)
+	vid := store.String(vehicle["id"])
+	category, _ := auditCreate(t, f, "expenses", "categories", store.Record{"name": "SYNTHETIC refunded vehicle cost category"})
+	targets := map[string]int64{"expenses": fuelModuleCoreNativeGeneration(t, f, "expenses")}
+	today := fuelModuleReadNativeDay(t, f).Format(time.DateOnly)
+	original, _, _ := fuelModuleNativeApply(t, f, "cost.save", vid, "", 0, store.Record{
+		"occurred_on": today, "kind": "repair", "title": "SYNTHETIC refunded repair", "total_minor": "1000", "currency_code": "EUR",
+		"link_expense": true, "expense_category_id": category["id"],
+	}, targets)
+	var expense string
+	var version int64
+	if err := f.owner.QueryRow(f.ctx, `SELECT e.id,e.version FROM fuel.integration_bindings b
+ JOIN expenses.entries e ON e.household_id=b.household_id AND e.id=b.target_id
+ WHERE b.household_id=$1 AND b.source_entity='vehicle_costs' AND b.source_id=$2 AND b.relation='fuel_expense'`,
+		f.identity.HouseholdID, original.RecordID).Scan(&expense, &version); err != nil {
+		t.Fatal("linked expense", err)
+	}
+	reviewed := fuelModuleNativeReview(t, f, fuelModuleNativeCommand(t, f, "cost.correct", vid, original.RecordID, original.Version, store.Record{
+		"occurred_on": today, "kind": "repair", "title": "SYNTHETIC corrected repair", "total_minor": "1200", "currency_code": "EUR",
+		"link_expense": true, "correct_expense": true, "expense_category_id": category["id"],
+	}, targets))
+	refund := notificationFinanceWebEntry(t, f, store.String(category["id"]), "-200")
+	refund.Kind = "refund"
+	notificationFinanceWebApply(t, f, "entries", "refund", value.UUID(), 0, store.Record{"original_entry_id": expense, "original_version": version, "entry": refund})
+	before := fuelModuleCoreNativeSnapshot(t, f)
+	const refused = "Erstattungen zuerst stornieren"
+	var invalid store.Invalid
+	if _, err := f.app.Store.FuelModulePreview(f.ctx, f.identity, reviewed.Command); !errors.As(err, &invalid) || invalid.Message != refused {
+		t.Fatal("a correction of a refunded expense was offered for review", err)
+	}
+	if _, err := f.app.Store.FuelModuleExecute(f.ctx, f.identity, value.UUID(), value.UUID(), reviewed.Command); !errors.As(err, &invalid) || invalid.Message != refused {
+		t.Fatal("a correction reviewed before the refund reversed the refunded expense", err)
+	}
+	var reversals int
+	if err := f.owner.QueryRow(f.ctx, `SELECT count(*) FROM expenses.entries WHERE household_id=$1 AND reverses_entry_id=$2`,
+		f.identity.HouseholdID, expense).Scan(&reversals); err != nil || reversals != 0 {
+		t.Fatal("the refunded expense was reversed", reversals, err)
+	}
+	if fuelModuleCoreNativeSnapshot(t, f) != before {
+		t.Fatal("the refused correction changed facts or projections")
+	}
+}
+
 func TestFuelModuleCoreMaintenanceTaskDedupCyclesDSTAndDocumentedKilometres(t *testing.T) {
 	f := newIntegrationFixture(t)
 	fuelModuleCoreNativeEnable(t, f, "chores")

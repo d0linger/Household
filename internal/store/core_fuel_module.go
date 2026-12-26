@@ -251,6 +251,17 @@ func (s *Store) fuelModuleCoreCorrectExpense(ctx context.Context, tx pgx.Tx, id 
 	if reversed {
 		return "", Invalid{"Die ursprüngliche Ausgabe wurde bereits separat storniert. Bestehende Finanzkorrektur zuerst abgleichen"}
 	}
+	// The reversal would leave a refund of the expense refunding a booking
+	// that no longer counts, which the Finance reversal refuses as well. A new
+	// refund and the replacement of a corrected refund lock this expense row
+	// before they commit, so none can appear after this check.
+	refunds, err := financeActiveRefunds(ctx, tx, id.HouseholdID, entryID)
+	if err != nil {
+		return "", err
+	}
+	if refunds.Count > 0 {
+		return "", Invalid{"Erstattungen zuerst stornieren"}
+	}
 	var lineCount int
 	if err = tx.QueryRow(ctx, `SELECT count(*) FROM(SELECT id FROM expenses.entry_lines WHERE household_id=$1 AND entry_id=$2 LIMIT 101) bounded`, id.HouseholdID, entryID).Scan(&lineCount); err != nil {
 		return "", err
