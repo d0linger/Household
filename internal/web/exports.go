@@ -2,11 +2,11 @@ package web
 
 import (
 	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -45,7 +45,8 @@ func (s *Server) shareFallback(w http.ResponseWriter, r *http.Request) {
 }
 
 // householdExportBudget bounds the whole archive in memory before it is sent,
-// so a failure can still answer with an error status.
+// so a failure can still answer with an error status. The archive is built in
+// a downloadBuffer, so the budget also bounds the memory it holds.
 const householdExportBudget = 96 << 20
 
 // householdExport bundles every enabled module entity as CSV plus a manifest.
@@ -85,8 +86,8 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 		Entries    []entry   `json:"entries"`
 		Omitted    []string  `json:"omitted"`
 	}{Format: "household-export-1", Release: buildinfo.Label(), ExportedAt: time.Now().UTC(), Entries: []entry{}, Omitted: []string{}}
-	var archive bytes.Buffer
-	zipper := zip.NewWriter(&archive)
+	archive := newDownloadBuffer(householdExportBudget)
+	zipper := zip.NewWriter(archive)
 	states := s.Store.States()
 	for _, m := range s.Store.Modules {
 		if states[m.ID].State != "enabled" {
@@ -105,20 +106,16 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			name := m.ID + "/" + e.ID + ".csv"
+			sum := sha256.New()
 			file, err := zipper.Create(name)
 			if err == nil {
-				_, err = file.Write(data)
+				_, err = data.WriteTo(io.MultiWriter(file, sum))
 			}
 			if err != nil {
-				s.fail(w, r, err)
+				s.fail(w, r, budgetError(err, "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden"))
 				return
 			}
-			sum := sha256.Sum256(data)
-			manifest.Entries = append(manifest.Entries, entry{Module: m.ID, Entity: e.ID, File: name, SHA256: hex.EncodeToString(sum[:]), Bytes: len(data)})
-			if archive.Len() > householdExportBudget {
-				s.fail(w, r, store.Invalid{Message: "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden"})
-				return
-			}
+			manifest.Entries = append(manifest.Entries, entry{Module: m.ID, Entity: e.ID, File: name, SHA256: hex.EncodeToString(sum.Sum(nil)), Bytes: data.Len()})
 		}
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
@@ -132,7 +129,7 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 		err = zipper.Close()
 	}
 	if err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, budgetError(err, "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden"))
 		return
 	}
 	if err = s.recordExport(r, "households", "household_exported"); err != nil {
@@ -143,7 +140,7 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 	s.Log.Info("household export", "request_id", trace(r), "entries", len(manifest.Entries), "omitted", len(manifest.Omitted))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-export-`+time.Now().Format("2006-01-02")+`.zip"`)
-	s.writeDownload(w, r, archive.Bytes())
+	s.writeDownloadBuffer(w, r, archive)
 }
 
 // recordExport writes the semantic audit event for a completed export before
@@ -176,6 +173,14 @@ func auditChainStep(previous string, line []byte) string {
 // auditExportLimit bounds one export; narrow the filters for older history.
 const auditExportLimit = 20000
 
+// auditExportBudget bounds the bytes of one export. An export that reaches it
+// ends early like one that reaches auditExportLimit, and the same request with
+// next_before continues it. It is a variable so tests can lower it.
+var auditExportBudget = 32 << 20
+
+// auditManifestRoom is the part of the budget kept for the manifest line.
+const auditManifestRoom = 4 << 10
+
 // auditExport streams the filtered audit history as JSON lines, newest
 // first. Every line carries a chained SHA-256, and a final manifest names the
 // count and final chain value, so a stored copy can later be checked against
@@ -194,7 +199,7 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	// A supplied before cursor continues a truncated export; readAudit validates it.
 	query := r.URL.Query()
-	var lines bytes.Buffer
+	lines := newDownloadBuffer(auditExportBudget)
 	chain := auditChainStep("", []byte(auditChainSeed))
 	count, truncated := 0, false
 	var last int64
@@ -216,13 +221,27 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, r, err)
 				return
 			}
-			chain = auditChainStep(chain, raw)
+			next := auditChainStep(chain, raw)
 			line, _ := json.Marshal(struct {
 				Entry json.RawMessage `json:"entry"`
 				Chain string          `json:"chain"`
-			}{raw, chain})
-			lines.Write(line)
-			lines.WriteByte('\n')
+			}{raw, next})
+			line = append(line, '\n')
+			// An entry joins the chain only once it fits, so the final chain
+			// value covers exactly the entries in the file.
+			if len(line) > auditExportBudget-auditManifestRoom-lines.Len() {
+				if count == 0 {
+					s.fail(w, r, store.Invalid{Message: "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden"})
+					return
+				}
+				truncated = true
+				break
+			}
+			if _, err = lines.Write(line); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+			chain = next
 			count++
 			last = item.ID
 		}
@@ -238,8 +257,10 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 		summary["next_before"] = last
 	}
 	manifest, _ := json.Marshal(map[string]any{"manifest": summary})
-	lines.Write(manifest)
-	lines.WriteByte('\n')
+	if _, err := lines.Write(append(manifest, '\n')); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	// Recorded after the chain is final, so the export never contains its own
 	// download event and a later export shows it as the newest entry.
 	if err := s.recordExport(r, "audit_log", "audit_exported"); err != nil {
@@ -248,7 +269,7 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-audit-`+time.Now().Format("2006-01-02")+`.jsonl"`)
-	s.writeDownload(w, r, lines.Bytes())
+	s.writeDownloadBuffer(w, r, lines)
 }
 
 // clientErrorClasses are the error classes a report may name; the same list

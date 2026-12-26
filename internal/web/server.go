@@ -705,13 +705,28 @@ const downloadRate = 256 << 10
 // Callers release the store gate first. The restore drain admission ends here
 // too: sending prepared bytes no longer touches the database.
 func (s *Server) writeDownload(w http.ResponseWriter, r *http.Request, data []byte) {
+	s.startDownload(w, r, len(data))
+	s.writeBytes(w, r, data)
+}
+
+// writeDownloadBuffer sends a download that was built in a downloadBuffer, as
+// writeDownload does.
+func (s *Server) writeDownloadBuffer(w http.ResponseWriter, r *http.Request, data *downloadBuffer) {
+	s.startDownload(w, r, data.Len())
+	if _, err := data.WriteTo(w); err != nil {
+		s.Log.Debug("response interrupted", "request_id", trace(r))
+	}
+}
+
+// startDownload ends the restore drain admission, gives a prepared body of
+// size bytes its own send deadline and announces its length.
+func (s *Server) startDownload(w http.ResponseWriter, r *http.Request, size int) {
 	releaseAdmission(r)
-	deadline := 30*time.Second + time.Duration(len(data)/downloadRate)*time.Second
+	deadline := 30*time.Second + time.Duration(size/downloadRate)*time.Second
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deadline)); err != nil {
 		s.Log.Warn("download write deadline unchanged", "request_id", trace(r), "error", err)
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	s.writeBytes(w, r, data)
+	w.Header().Set("Content-Length", strconv.Itoa(size))
 }
 func identity(r *http.Request) auth.Identity {
 	id, _ := r.Context().Value(identityKey).(auth.Identity)

@@ -77,17 +77,19 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.csv"`, m.ID, e.ID))
-	s.writeDownload(w, r, data)
+	s.writeDownloadBuffer(w, r, data)
 }
 
 // entityCSV renders one module entity as the CSV the export endpoint serves,
 // with the same 10,000-row and size bounds. The caller holds the store gate.
 // entityCSV renders one entity as CSV. complete includes records the list views
 // hide (archived and template shopping lists and their items), for the household export.
-func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descriptor, e module.Entity, complete bool) ([]byte, error) {
+func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descriptor, e module.Entity, complete bool) (*downloadBuffer, error) {
 	var err error
-	var buf bytes.Buffer
-	writer := csv.NewWriter(&buf)
+	// Every module shares the budget; only Expenses and Pantry sources were
+	// bounded before, so maximal longtext records could exhaust memory.
+	buf := newDownloadBuffer(exportBudget)
+	writer := csv.NewWriter(buf)
 	header := []string{}
 	withPantrySources := m.ID == "pantry" && (e.ID == "products" || e.ID == "packs" || e.ID == "barcodes")
 	for _, f := range e.Fields {
@@ -129,19 +131,11 @@ func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descr
 				line = append(line, provenance)
 			}
 			if err := writer.Write(line); err != nil {
-				return err
+				return budgetError(err, "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden")
 			}
 		}
 		writer.Flush()
-		if err := writer.Error(); err != nil {
-			return err
-		}
-		// Every module shares the budget; only Expenses and Pantry sources were
-		// bounded before, so maximal longtext records could exhaust memory.
-		if buf.Len() > exportBudget {
-			return store.Invalid{Message: "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden"}
-		}
-		return nil
+		return budgetError(writer.Error(), "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden")
 	}
 	if m.ID == "expenses" && (e.ID == "entries" || e.ID == "entry_lines") {
 		err = s.Store.ExportFinancial(ctx, id, e.ID, emit)
@@ -176,9 +170,9 @@ func (s *Server) entityCSV(ctx context.Context, id auth.Identity, m module.Descr
 	}
 	writer.Flush()
 	if err = writer.Error(); err != nil {
-		return nil, err
+		return nil, budgetError(err, "Export überschreitet die unterstützte Ausgabegröße; Betreiber-Sicherung verwenden")
 	}
-	return buf.Bytes(), nil
+	return buf, nil
 }
 
 func (s *Server) importCSV(w http.ResponseWriter, r *http.Request) {

@@ -228,6 +228,18 @@ func (s *Server) documentUpload(w http.ResponseWriter, r *http.Request) {
 	s.upload(w, r)
 }
 
+// readOriginal reads a stored original of the recorded size, and one byte
+// more to notice a longer file, into a buffer of exactly that size. A shorter
+// or longer file comes back with its own length for the caller to refuse.
+func readOriginal(in io.Reader, size int64) ([]byte, error) {
+	raw := make([]byte, size+1)
+	n, err := io.ReadFull(in, raw)
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return raw[:n], err
+}
+
 func (s *Server) documentExport(w http.ResponseWriter, r *http.Request) {
 	// The archive is buffered in memory (up to 70 MiB), so document exports
 	// share the export slots, taken before the gate.
@@ -264,8 +276,8 @@ func (s *Server) documentExport(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = root.Close() }()
 	}
 	// Build a bounded archive before writing HTTP headers, so missing or corrupt files fail atomically.
-	var buffer bytes.Buffer
-	writer := zip.NewWriter(&buffer)
+	buffer := newDownloadBuffer(70 << 20)
+	writer := zip.NewWriter(buffer)
 	manifest, err := json.MarshalIndent(archive.Manifest, "", "  ")
 	if err != nil {
 		s.fail(w, r, err)
@@ -289,7 +301,7 @@ func (s *Server) documentExport(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var raw []byte
-		raw, err = io.ReadAll(io.LimitReader(in, file.Size+1))
+		raw, err = readOriginal(in, file.Size)
 		_ = in.Close()
 		if err != nil {
 			break
@@ -303,20 +315,17 @@ func (s *Server) documentExport(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			_, err = entry.Write(raw)
 		}
-		if buffer.Len() > 70<<20 {
-			err = store.Invalid{Message: "Archivgrenze erreicht"}
-		}
 	}
 	closeErr := writer.Close()
 	if err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, budgetError(err, "Archivgrenze erreicht"))
 		return
 	}
 	unlockGate()
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-documents.zip"`)
-	s.writeDownload(w, r, buffer.Bytes())
+	s.writeDownloadBuffer(w, r, buffer)
 }

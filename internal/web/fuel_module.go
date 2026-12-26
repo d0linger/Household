@@ -361,33 +361,25 @@ func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	// CSV is a spreadsheet download. Prefix formula-leading cells; precise
 	// source strings remain otherwise unchanged and are never float-parsed.
-	var data bytes.Buffer
-	writer := csv.NewWriter(&data)
+	data := newDownloadBuffer(32 << 20)
+	writer := csv.NewWriter(data)
 	for _, row := range append([][]string{header}, rows...) {
 		clean := append([]string(nil), row...)
 		for i, cell := range clean {
 			clean[i] = csvsafe.Cell(cell)
 		}
 		if err = writer.Write(clean); err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		if data.Len() > 32<<20 {
-			s.fail(w, r, store.Invalid{Message: "CSV-Ausgabe zu groß. Datumsfenster verkleinern"})
+			s.fail(w, r, budgetError(err, "CSV-Ausgabe zu groß. Datumsfenster verkleinern"))
 			return
 		}
 	}
 	writer.Flush()
 	if err = writer.Error(); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if data.Len() > 32<<20 {
-		s.fail(w, r, store.Invalid{Message: "CSV-Ausgabe zu groß. Datumsfenster verkleinern"})
+		s.fail(w, r, budgetError(err, "CSV-Ausgabe zu groß. Datumsfenster verkleinern"))
 		return
 	}
 	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-fahrzeuge.csv"`)
-	s.writeDownload(w, r, data.Bytes())
+	s.writeDownloadBuffer(w, r, data)
 }
