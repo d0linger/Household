@@ -221,12 +221,37 @@ func migrationSearchPath(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
+// Ready is the complete compatibility gate for start-up, maintenance and
+// restore verification: CheckSchemas, then every module contract inspector on
+// three lanes.
 func Ready(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := CheckSchemas(ctx, pool); err != nil {
+		return err
+	}
+	return inspectReadiness(ctx, poolRows(pool), readinessChecks(), 3)
+}
+
+// CheckSchemas is the inexpensive part of Ready that a readiness probe may run:
+// every schema is at its compiled version and not dirty, and the runtime role
+// cannot write any migration ledger. It sends its queries as one batch, so the
+// check costs one connection and one round trip.
+func CheckSchemas(ctx context.Context, pool *pgxpool.Pool) (err error) {
+	batch := &pgx.Batch{}
+	for _, schema := range Schemas {
+		batch.Queue("SELECT version,dirty FROM " + pgx.Identifier{schema, "schema_migrations"}.Sanitize())
+	}
+	batch.Queue(ledgerWritableQuery, Schemas)
+	results := pool.SendBatch(ctx, batch)
+	defer func() {
+		// Closing reads any result left unread after an early return.
+		if closeErr := results.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("finish schema check: %w", closeErr)
+		}
+	}()
 	for _, schema := range Schemas {
 		var version int
 		var dirty bool
-		err := pool.QueryRow(ctx, "SELECT version,dirty FROM "+pgx.Identifier{schema, "schema_migrations"}.Sanitize()).Scan(&version, &dirty)
-		if err != nil {
+		if err = results.QueryRow().Scan(&version, &dirty); err != nil {
 			return fmt.Errorf("read schema %s: %w", schema, err)
 		}
 		if dirty || version != ExpectedVersion(schema) {
@@ -234,13 +259,13 @@ func Ready(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 	var writable bool
-	if err := pool.QueryRow(ctx, ledgerWritableQuery, Schemas).Scan(&writable); err != nil {
+	if err = results.QueryRow().Scan(&writable); err != nil {
 		return fmt.Errorf("inspect migration ledgers: %w", err)
 	}
 	if writable {
 		return errors.New("migration ledger is writable by the runtime role")
 	}
-	return inspectReadiness(ctx, pool, readinessChecks())
+	return nil
 }
 
 // Start deep inspectors first so their dependency scans do not form a serial tail.

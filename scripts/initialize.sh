@@ -2,7 +2,7 @@
 # Creates the test-database secrets in .local/secrets (household init --files),
 # with Go or, without Go, inside the locally built image. The app itself uses
 # .env from `household init > .env`; see docs/installation.md.
-# Usage: sh scripts/initialize.sh [--development]
+# Usage: sh scripts/initialize.sh
 set -eu
 umask 077
 cd "$(dirname "$0")/.."

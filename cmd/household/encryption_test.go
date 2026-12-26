@@ -69,6 +69,32 @@ func TestEncryptionKeygenExclusivePrivateAndNoConfiguration(t *testing.T) {
 	}
 }
 
+// keyLineRecorder keeps the slices it is given, without copying them.
+type keyLineRecorder struct{ writes [][]byte }
+
+func (r *keyLineRecorder) Write(p []byte) (int, error) {
+	r.writes = append(r.writes, p)
+	return len(p), nil
+}
+
+func TestWriteKeyLineHandsOverTheWipedBytes(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"keys":[{"secret":"key material"}]}`)
+	raw = raw[:len(raw):len(raw)] // no spare capacity, as json.Marshal may return
+	recorder := &keyLineRecorder{}
+	if err := writeKeyLine(recorder, raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Join(recorder.writes, nil); string(got) != string(raw)+"\n" {
+		t.Fatalf("written %q", got)
+	}
+	for _, written := range recorder.writes {
+		if len(written) > 1 && &written[0] != &raw[0] {
+			t.Fatal("the key bytes were copied before writing; the caller's wipe misses that copy")
+		}
+	}
+}
+
 func TestEncryptionKeygenRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	if runEncryptionKeygen([]string{"--out", dir}) == nil {

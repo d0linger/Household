@@ -8,6 +8,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,8 +21,6 @@ import (
 	"time"
 
 	"household/internal/value"
-
-	"golang.org/x/crypto/hkdf"
 )
 
 type clientFunc func(*http.Request) (*http.Response, error)
@@ -39,8 +38,8 @@ func receiverFixture(t *testing.T) (Receiver, *ecdh.PrivateKey) {
 
 func deriveFixture(t *testing.T, secret, salt, info []byte, size int) []byte {
 	t.Helper()
-	value := make([]byte, size)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, secret, salt, info), value); err != nil {
+	value, err := hkdf.Key(sha256.New, secret, salt, string(info), size)
+	if err != nil {
 		t.Fatal("derive controlled receiver material failed")
 	}
 	return value

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/module"
@@ -18,7 +17,7 @@ import (
 // facts require their complete live binding before ranking or the result limit.
 func (s *Store) Search(ctx context.Context, id auth.Identity, query string) ([]Record, error) {
 	query = strings.TrimSpace(query)
-	if len(query) > 100 || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
+	if !value.ValidSearch(query) {
 		return nil, Invalid{Message: "Suchbegriff ist ungültig oder zu lang"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -159,7 +158,7 @@ func (s *Store) FinancialReferenceOptions(ctx context.Context, id auth.Identity,
 	if err != nil {
 		return nil, err
 	}
-	if len(in.Query) > 300 || !utf8.ValidString(in.Query) || strings.ContainsRune(in.Query, '\x00') ||
+	if !value.ValidSearch(in.Query) ||
 		in.SelectedID != "" && !value.ValidUUID(in.SelectedID) || in.AfterID != "" && (!value.ValidUUID(in.AfterID) || in.After.IsZero()) {
 		return nil, Invalid{Message: "Ungültige Auswahlseite"}
 	}

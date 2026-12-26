@@ -164,6 +164,10 @@ Portainer stack. The principal settings are:
 | `HOUSEHOLD_UPDATE_CHECK` | `true` asks GitHub at most once a day whether a newer revision exists; shown on the system page. Off by default. |
 | `HOUSEHOLD_PASSWORD_BREACH_CHECK` | `true` refuses new passwords listed in Have I Been Pwned, using the k-anonymous range API. Off by default; an unreachable service accepts the password. |
 
+With `compose.yaml` only `app` reads the whole `.env`. The `backup` service
+receives an explicit list of the settings it uses, so a new backup setting must
+also be listed under `backup.environment`.
+
 [Operations](docs/operations.md) has the full configuration, key rotation and
 restore reference.
 
@@ -346,7 +350,7 @@ vulnerabilities privately via [SECURITY.md](SECURITY.md).
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /health/live` | The process is alive. |
-| `GET /health/ready` | Every expected schema version, read-only migration ledgers for the runtime role and the module contracts. One inspection runs at a time; its result is cached for five seconds. |
+| `GET /health/ready` | Every expected schema version and dirty flag and read-only migration ledgers for the runtime role (one check at a time, shared for five seconds), plus a passed module contract inspection that finished within the last 30 minutes. That inspection runs in the background at start and then every ten minutes, so the app reports unavailable until its first pass, normally seconds after start. |
 | `GET /metrics` | Prometheus series: requests by route, panics, sign-in protection, workers, database pool and backup state. Hidden unless `HOUSEHOLD_METRICS_TOKEN` is set; send the token in `X-Metrics-Token`, never in the URL. |
 
 `docker compose exec app household healthcheck` probes readiness inside the

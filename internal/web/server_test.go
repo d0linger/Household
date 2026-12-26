@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"household/internal/auth"
 	"household/internal/config"
@@ -15,7 +16,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestHandlerRoutesAndHeaders(t *testing.T) {
@@ -61,6 +65,10 @@ func TestFail(t *testing.T) {
 		{"rate limit default interval", "/login", "", "900", "", auth.ErrLimited, http.StatusTooManyRequests},
 		{"rate limit keeps the caller's interval", "/api/v1/m/notes/notes/x/attachments", "", "30", "30", auth.ErrLimited, http.StatusTooManyRequests},
 		{"correctable auth refusal", "/change-password", "mindestens 14 Zeichen", "", "", fmt.Errorf("change: %w", auth.Rejection("neues Passwort: mindestens 14 Zeichen")), http.StatusUnprocessableEntity},
+		// PostgreSQL rejects NUL and invalid UTF-8 in text (22021) and \u0000 in
+		// jsonb (22P05). That is a correctable request, not a server failure.
+		{"text with NUL or invalid UTF-8", "/api/v1/documents/library", "ungültige Zeichen", "", "", fmt.Errorf("library: %w", &pgconn.PgError{Code: "22021"}), http.StatusUnprocessableEntity},
+		{"json with an unsupported escape", "/api/v1/documents/commands", "ungültige Zeichen", "", "", fmt.Errorf("view: %w", &pgconn.PgError{Code: "22P05"}), http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -181,8 +189,20 @@ func TestReadinessProbeStopsWaitingWhenCanceled(t *testing.T) {
 		}
 		return false
 	}
-	s := &Server{}
+	s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	s.readiness.once.Do(func() { s.readiness.slot = make(chan struct{}, 1) })
+	// A passed contract verdict and a fresh ready cache: only the cancellation
+	// can make these probes report not ready.
+	s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
+	s.readiness.checkSchemas = func(context.Context) error {
+		t.Error("a fresh cached result must be shared, not checked again")
+		return nil
+	}
+	s.readiness.inspectContracts = func(context.Context) error {
+		t.Error("a probe must never run the contract inspection")
+		return nil
+	}
+	s.readiness.checked, s.readiness.ready = time.Now(), true
 	// Canceled while waiting for a slot another probe holds.
 	s.readiness.slot <- struct{}{}
 	if run(t, s, "waiting") {
@@ -196,6 +216,109 @@ func TestReadinessProbeStopsWaitingWhenCanceled(t *testing.T) {
 	}
 	if !s.databaseReady(context.Background()) {
 		t.Fatal("a fresh cached result must be shared")
+	}
+}
+
+func TestReadinessProbeSharesItsSchemaCheckAndLogsAFailureOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		logs := &lockedBuffer{}
+		s := &Server{Log: slog.New(slog.NewTextHandler(logs, nil))}
+		// Probes run one after another here, so plain variables suffice.
+		checks, failure := 0, error(nil)
+		s.readiness.checkSchemas = func(context.Context) error {
+			checks++
+			return failure
+		}
+		s.readiness.inspectContracts = func(context.Context) error {
+			t.Error("a probe must never run the contract inspection")
+			return nil
+		}
+		incompatible := errors.New("incompatible schema core")
+		failure = incompatible
+		probe := func() bool { return s.databaseReady(t.Context()) }
+		if probe() || checks != 0 {
+			t.Fatal("a probe without a contract verdict must answer without a schema check", checks)
+		}
+		s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
+		if first, second := probe(), probe(); first || second || checks != 1 {
+			t.Fatal("a failed schema check must withdraw readiness and be shared for the TTL", checks)
+		}
+		synctest.Sleep(readinessTTL)
+		if probe() || checks != 2 {
+			t.Fatal("an expired result must be checked again", checks)
+		}
+		if got := strings.Count(logs.String(), "readiness: schema check failed"); got != 1 || !strings.Contains(logs.String(), "incompatible schema core") {
+			t.Fatalf("a lasting schema failure must be logged once with its reason, got %d: %s", got, logs.String())
+		}
+		failure = nil
+		synctest.Sleep(readinessTTL)
+		if !probe() || checks != 3 {
+			t.Fatal("a passed schema check must restore readiness", checks)
+		}
+		// A withdrawn contract verdict wins over a fresh cached schema result.
+		s.readiness.verdict.Store(&contractVerdict{})
+		if probe() || checks != 3 {
+			t.Fatal("a failed contract verdict must withdraw readiness at once", checks)
+		}
+		s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
+		failure = incompatible
+		synctest.Sleep(readinessTTL)
+		if probe() || strings.Count(logs.String(), "readiness: schema check failed") != 2 {
+			t.Fatalf("a new schema failure after a pass must be logged again: %s", logs.String())
+		}
+		// A contract verdict withdrawn while the schema check runs wins too.
+		failure = nil
+		s.readiness.checkSchemas = func(context.Context) error {
+			s.readiness.verdict.Store(&contractVerdict{})
+			return nil
+		}
+		synctest.Sleep(readinessTTL)
+		if probe() {
+			t.Fatal("a verdict withdrawn during the schema check must withdraw readiness")
+		}
+	})
+}
+
+func TestReadyRouteNeedsAPassedVerdictAndNoPauseOrShutdown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		verdict        *contractVerdict
+		pause, stopped bool
+		status         int
+	}{
+		{"ready", &contractVerdict{passed: true, at: time.Now()}, false, false, http.StatusOK},
+		{"no completed inspection", nil, false, false, http.StatusServiceUnavailable},
+		{"failed inspection", &contractVerdict{}, false, false, http.StatusServiceUnavailable},
+		{"live restore pause", &contractVerdict{passed: true, at: time.Now()}, true, false, http.StatusServiceUnavailable},
+		{"shutdown", &contractVerdict{passed: true, at: time.Now()}, false, true, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			s.readiness.checkSchemas = func(context.Context) error { return nil }
+			s.readiness.inspectContracts = func(context.Context) error {
+				t.Error("a probe must never run the contract inspection")
+				return nil
+			}
+			if tc.verdict != nil {
+				s.readiness.verdict.Store(tc.verdict)
+			}
+			s.maintenance.active.Store(tc.pause)
+			if tc.stopped {
+				s.Stop()
+			}
+			response := httptest.NewRecorder()
+			s.ready(response, httptest.NewRequest(http.MethodGet, "http://localhost:8100/health/ready", nil))
+			want := `"status":"unavailable"`
+			if tc.status == http.StatusOK {
+				want = `"status":"ready"`
+			}
+			if response.Code != tc.status || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("ready = %d %s, want %d %s", response.Code, response.Body.String(), tc.status, want)
+			}
+		})
 	}
 }
 

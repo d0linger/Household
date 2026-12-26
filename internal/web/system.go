@@ -171,7 +171,7 @@ func (s *Server) systemPage(w http.ResponseWriter, r *http.Request) {
 		case result.Checked.IsZero():
 			check("Updates", "Noch nicht geprüft", "", "warn", "")
 		case result.Failed:
-			check("Updates", "Prüfung fehlgeschlagen", "GitHub war nicht erreichbar; die Prüfung wird morgen wiederholt.", "warn", "")
+			check("Updates", "Prüfung fehlgeschlagen", "GitHub war nicht erreichbar; die Prüfung wird stündlich wiederholt.", "warn", "")
 		case result.Available:
 			check("Updates", "Neuere Version verfügbar", "Lies die Versionshinweise und aktualisiere mit docker compose pull und docker compose up -d.", "warn", "")
 		default:

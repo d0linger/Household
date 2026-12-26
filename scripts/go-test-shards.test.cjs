@@ -168,6 +168,17 @@ test('merger refuses missing, duplicate or failed shard artifacts', () => {
   assert.throws(() => validateAndMerge(failed, source), /failed/);
 });
 
+test('merger reads each shard profile once, so the hashed bytes are the parsed bytes', () => {
+  const {artifacts, source} = fixture();
+  const reads = new Array(artifacts.length).fill(0);
+  const lazy = artifacts.map((artifact, index) => {
+    const {coverage, ...rest} = artifact;
+    return Object.defineProperty(rest, 'coverage', {enumerable: true, get() { reads[index]++; return coverage; }});
+  });
+  validateAndMerge(lazy, source);
+  assert.deepEqual(reads, new Array(artifacts.length).fill(1));
+});
+
 for (const field of ['inventory', 'discovery', 'tests', 'coverage']) test('merger rejects changed ' + field + ' bytes even when semantically harmless', () => {
   const {artifacts, source} = fixture();
   artifacts[0][field] += '\n';

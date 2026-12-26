@@ -21,6 +21,9 @@ func TestFinanceExportPresentationFormulaEscape(t *testing.T) {
 		{"tab", "\tplain", "'\tplain"},
 		{"newline_before_formula", "\n@SUM(1)", "'\n@SUM(1)"},
 		{"normal_multiline", "Markt, Nord\nZweite Zeile", "Markt, Nord\nZweite Zeile"},
+		{"byte_order_mark", "\ufeff=1+1", "'\ufeff=1+1"},
+		{"zero_width_space", "\u200b=HYPERLINK(\"https://example.invalid\")", "'\u200b=HYPERLINK(\"https://example.invalid\")"},
+		{"line_feed", "\nplain", "'\nplain"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := financeExportText(test.raw)

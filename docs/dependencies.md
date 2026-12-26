@@ -60,6 +60,8 @@ npm audit --audit-level=high
 go mod verify
 ```
 
+Dependabot does not see the CI tools that the workflows install by version: golangci-lint, gosec, govulncheck, actionlint and gitleaks (`go install module@version`) and Trivy (release archive with a pinned SHA-256). Compare each with `go list -m module@latest` or its release page during the audit, and change a version in every workflow that installs the tool; for Trivy, change the version and checksum together.
+
 Check Docker manifest digests with `docker buildx imagetools inspect`, and compare every CI service image to its fixture guard before changing a pin. For scanner archives, pin the release version and published SHA-256 together. Run the affected Go/Node/Compose checks, the actual container scanner and browser suite, then promote through a checked `dev` → `main` PR. Record genuine results in [the implementation ledger](implementation.md); a release page or a dependency PR is not execution evidence.
 
 Dependency updates follow [the release process](release-process.md). Keep old PostgreSQL/uploads volumes and security keys through an image upgrade; a new image digest does not migrate data by itself.

@@ -32,7 +32,7 @@ func (s *Store) PantryInventoryLots(ctx context.Context, id auth.Identity, locat
 	if !id.CanWrite() {
 		return nil, ErrForbidden
 	}
-	if !value.ValidUUID(location) || !batchText(query, 300) || afterID != "" && !value.ValidUUID(afterID) {
+	if !value.ValidUUID(location) || !value.ValidSearch(query) || afterID != "" && !value.ValidUUID(afterID) {
 		return nil, Invalid{"Gültigen Lagerort und Suchbegriff auswählen"}
 	}
 	var anchor any
