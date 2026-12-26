@@ -3008,3 +3008,50 @@ Validation:
 - [ ] The screenshots in `docs/img` are older than these marks and still show a plain house.
 
 What changes for existing installations: no data or schema change. An open browser keeps the previous offline page and tab icon until its user applies the offered update or closes every Household window. An app icon on a home screen changes when the device refreshes it; whether that needs a reinstall was not checked. An older image shows the previous logo again.
+
+## Backup locks, restore recovery and backup notices (2026-12-26)
+
+This change brings in `fix/backup-locks` from the quality audit of 23 December, merged with `dev` 7e1502c. No schema change.
+
+Backup barrier and locks:
+
+- [x] A backup locked the household row `FOR UPDATE`, which also blocks foreign-key checks, so sign-ins and audited writes waited for the 10 s statement timeout and failed with 500. The backup barrier now uses `FOR NO KEY UPDATE` and sign-ins lock `FOR KEY SHARE`. An explicit mutation waits at most 3 s for the barrier and then answers a localized 503 with `Retry-After`. The idempotency record is written in the same transaction, so a retry with the same key is safe.
+- [x] The barrier is held only while the snapshot starts. The repeatable-read snapshot is bound while the barrier is held, so a change committed during the wait is no longer missing from the dump. The snapshot transaction ends once `pg_dump` has attached to it. File deletions take the repository lock shared and skip their turn while a backup, offsite copy, restore check or restore holds it.
+- [x] Module changes wait at most 2 s for a lock and then answer busy (503 with `Retry-After`) and release the module gate. The state reload after the commit no longer uses the request context, so a client that disconnects does not see a committed change reported as failed.
+- [x] Retention checks pending archives before it takes the barrier, each check bounded to 10 s, so a slow NFS mount or S3 endpoint no longer blocks household writes. A pending archive that appears between the check and the barrier stops the decision until the next run. S3 presence uses `StatObject`.
+
+Restore and recovery:
+
+- [x] `household restore-rollback` and the service start reported a completed recovery while another process held the restore lock. They now report the busy lock, and the command exits non-zero.
+- [x] A rollback blocks new connections before it renames a database and allows them again at once if the rename fails. A failed undo records its cause in the journal and removes the journal only after the result is stored. The unused `Requester` field of the journal is removed; older journals still load.
+- [x] A restore check and a live restore open the restored manifest and key bundle as bounded regular files, so a pipe or device in a tampered snapshot is refused without blocking. The manifest limit is 16 MiB plus 1 KiB per restored file, which every genuine manifest stays below.
+- [x] `pg_dump` and `pg_restore` get the same 10 s wait limit after their deadline as restic.
+- [x] `HOUSEHOLD_BACKUP_WORK` and `HOUSEHOLD_BACKUP_EXCHANGE` must be absolute paths. The backup service and the `backup`, `restore-check`, `restore` and `restore-rollback` commands stop at start and name the setting. The web app keeps the default for a relative exchange setting.
+
+Backup page and notices:
+
+- [x] Only trial restores of the configured repository count as restore tests: on the backup page, for the stale-test notice and in the key retirement report. Archive uploads and the runs of a replaced repository no longer count. The scheduled restore test counts only checks of the target's current repository.
+- [x] Portable archives are opened only for the backup page and its poller, not for metrics, the system page or backup requests.
+- [x] Check and restore requests find the chosen restore point in the whole history, not only among the newest 120. The page lists only points of the configured repositories.
+- [x] The job status and cancel endpoints answer 403 to non-administrators, like the other backup endpoints. A JSON `Accept` header with parameters or several types gets JSON.
+- [x] An overdue offsite copy raises its own notice for administrators, in German and English. A due offsite copy is not attempted until a local backup exists.
+- [x] A copy of a portable archive to S3 checks the free space of the work volume (archive size plus 64 MiB) before it stages the copy.
+- [x] Archive cleanup keeps earlier failures when its lookup fails. The encoded key bundle is cleared after every write attempt. Archive storage and the S3 check share one client setup.
+- [x] Every pinned copy of the PostgreSQL image moves to `postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5`, a rebuild of PostgreSQL 18.7 from 16 December. This replaces Dependabot's #57, which changed only the three Compose files and failed the digest guard.
+
+Deferred:
+
+- [ ] G015 needs a migration, which this change does not include.
+- [ ] The portable format allows 100,000 files, but the manifest of about 97,000 or more files exceeds the 16 MiB metadata limit of extraction. Such a backup is written but cannot be checked or restored. Which limit should change is still open.
+
+Validation:
+
+- [x] Every behavior change has an integration or unit test that failed before the change and passes after it. Exceptions: clearing the key bundle (no observable effect) and the shared S3 client setup (unchanged behavior, covered by the existing S3 tests).
+- [x] Against isolated PostgreSQL 18: 21 targeted web tests pass (sign-in paths, busy mutations and module changes, backup requests and notices, file deletion during backup work). The 8 store tests that call `SetModule` or `BeginMutation` pass in the database container's network, as in CI. In the maintenance package 83 of 84 tests passed; the one failure was an earlier version of the archive cleanup test that matched the wrong query, and the corrected test passes. Because of host load these runs used longer fixture budgets (setup 10 instead of 3 minutes, cleanup 120 instead of 20 s); the committed budgets are unchanged.
+- [x] On the merge with `dev` 7e1502c: the localization check (8898 translations), `npm test` (580 tests), `check-workflows`, the 125 migration checksums, actionlint, the unit tests, golangci-lint (0 issues with and without the integration tags) and `go vet` and the unit tests in the Go 1.27.5 Linux image pass.
+- [x] `scripts/test-backup-operations.sh` passed with 0 failures on an image built from that merge: backup with offsite copy, restore checks, the scheduled restore test waiting for the repository lock, a live restore from the offsite snapshot while the app runs, rollback, discarding the previous state through a request and recovery of a swap interrupted after the first rename. Under Git Bash the script needs `MSYS2_ARG_CONV_EXCL="/data;/offsite"`; a run without it failed four checks only because of path conversion.
+- [x] After the PostgreSQL digest change: the quality-tools tests (55), `check-workflows` and actionlint pass.
+- [x] A local CodeRabbit deep review of the branch found nothing.
+- [ ] Not executed locally: the full integration suite, the race suite and the browser suites. CI runs them.
+
+What changes for existing installations: no data or schema change. A relative `HOUSEHOLD_BACKUP_WORK` or `HOUSEHOLD_BACKUP_EXCHANGE` now stops the backup service at start; set an absolute path or remove the setting to use the default. Rollback: the previous image works with the same database.
