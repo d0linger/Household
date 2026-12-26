@@ -164,6 +164,39 @@ func TestPreparedDownloads(t *testing.T) {
 		}
 	})
 
+	t.Run("administrator exports keep a slot of their own", func(t *testing.T) {
+		// Members' downloads hold every shared slot; the household and audit
+		// exports still answer.
+		for range cap(exportSlots) {
+			exportSlots <- struct{}{}
+		}
+		for _, path := range []string{"/api/v1/core/export.zip", "/api/v1/core/audit/export.jsonl"} {
+			response, body, err := f.request(http.MethodGet, path, f.token, "", "", nil, nil)
+			if err != nil || response.StatusCode != http.StatusOK || len(body) == 0 {
+				t.Errorf("%s with every shared export slot taken: %v %d bytes %v", path, response, len(body), err)
+			}
+		}
+		for range cap(exportSlots) {
+			<-exportSlots
+		}
+		// An administrator export in progress holds no member slot; a second
+		// one waits for its own.
+		for range cap(adminExportSlots) {
+			adminExportSlots <- struct{}{}
+		}
+		response, body, err := f.request(http.MethodGet, "/api/v1/core/audit/export.jsonl", f.token, "", "", nil, nil)
+		member, memberBody, memberErr := f.request(http.MethodGet, "/api/v1/m/shopping/stores/export.csv", f.token, "", "", nil, nil)
+		for range cap(adminExportSlots) {
+			<-adminExportSlots
+		}
+		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") != "5" {
+			t.Errorf("audit export with the administrator slot taken: %v %s %v", response, body, err)
+		}
+		if memberErr != nil || member.StatusCode != http.StatusOK || len(memberBody) == 0 {
+			t.Errorf("member export with the administrator slot taken: %v %d bytes %v", member, len(memberBody), memberErr)
+		}
+	})
+
 	t.Run("the finance export is sent without the store gate", func(t *testing.T) {
 		state := f.app.Store.States()["expenses"]
 		if err := f.app.Store.SetModule(f.ctx, f.identity, "expenses", true, state.Version, value.UUID()); err != nil {

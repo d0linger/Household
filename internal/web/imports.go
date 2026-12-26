@@ -18,9 +18,17 @@ import (
 	"household/internal/value"
 )
 
-// exportSlots bounds concurrent generic CSV exports: each one buffers up to
-// exportBudget bytes in the single application process.
+// exportSlots bounds the exports any member can start (generic CSV, document
+// archives, Finance and vehicle CSV). Each one is buffered in memory up to its
+// own budget and holds its slot from before it takes the store gate until the
+// file is sent.
 var exportSlots = make(chan struct{}, 2)
+
+// adminExportSlots is the administrators' own capacity for the household and
+// audit exports, so members' downloads cannot hold every slot needed to
+// retrieve household data or audit evidence, and a household archive sent
+// slowly to an administrator does not hold a slot members need.
+var adminExportSlots = make(chan struct{}, 1)
 
 // exportBudget is the largest generic CSV export served in one response.
 const exportBudget = 16 << 20

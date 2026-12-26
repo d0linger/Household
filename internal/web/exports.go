@@ -61,8 +61,8 @@ func (s *Server) householdExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	select {
-	case exportSlots <- struct{}{}:
-		defer func() { <-exportSlots }()
+	case adminExportSlots <- struct{}{}:
+		defer func() { <-adminExportSlots }()
 	default:
 		w.Header().Set("Retry-After", "5")
 		s.fail(w, r, store.ErrBusy)
@@ -187,8 +187,8 @@ func (s *Server) auditExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	select {
-	case exportSlots <- struct{}{}:
-		defer func() { <-exportSlots }()
+	case adminExportSlots <- struct{}{}:
+		defer func() { <-adminExportSlots }()
 	default:
 		w.Header().Set("Retry-After", "5")
 		s.fail(w, r, store.ErrBusy)
