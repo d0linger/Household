@@ -476,7 +476,9 @@ func (s *Store) fuelContractHeld() bool {
 // Housekeeping advances bounded private projections only. It never invents an
 // actor session, performs a business mutation, or publishes a partial version.
 // While the database contract is not known to hold it neither invalidates nor
-// schedules nor builds anything.
+// schedules nor builds anything: like every Fuel write of the worker, the
+// invalidation and the scheduling each commit only if the verdict still holds
+// right before their commit.
 func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
 	if s.fuelContractHeld() {
 		return nil
@@ -486,7 +488,7 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_, err := s.Pool.Exec(ctx, `WITH due AS(SELECT state.household_id,state.vehicle_id FROM fuel.segment_state state
+	held, err := s.fuelProjectionStep(ctx, `WITH due AS(SELECT state.household_id,state.vehicle_id FROM fuel.segment_state state
  JOIN core.households h ON h.id=state.household_id JOIN core.module_states m ON m.household_id=h.id AND m.module_id='fuel' AND m.state='enabled'
  CROSS JOIN LATERAL(SELECT CASE WHEN pg_input_is_valid(state.checkpoint->>'as_of','date') THEN(state.checkpoint->>'as_of')::date END AS day) cutoff
  WHERE state.status='ready' AND(cutoff.day IS NULL OR cutoff.day>(transaction_timestamp() AT TIME ZONE h.timezone)::date
@@ -499,17 +501,17 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
  INSERT INTO fuel.segment_jobs(household_id,vehicle_id,target_version) SELECT household_id,vehicle_id,source_version FROM reset
  ON CONFLICT(household_id,vehicle_id) DO UPDATE SET target_version=excluded.target_version,state='pending',attempts=0,lease_until=NULL,
  next_attempt_at=transaction_timestamp(),updated_at=transaction_timestamp()`, limit)
-	if err != nil {
+	if err != nil || held {
 		return err
 	}
-	_, err = s.Pool.Exec(ctx, `WITH stale AS(SELECT state.household_id,state.vehicle_id,state.source_version
+	held, err = s.fuelProjectionStep(ctx, `WITH stale AS(SELECT state.household_id,state.vehicle_id,state.source_version
  FROM fuel.segment_state state JOIN core.module_states m ON m.household_id=state.household_id AND m.module_id='fuel' AND m.state='enabled'
  WHERE(state.algorithm_version<>$1 OR state.built_version<>state.source_version)
  AND NOT EXISTS(SELECT 1 FROM fuel.segment_jobs j WHERE j.household_id=state.household_id AND j.vehicle_id=state.vehicle_id)
  ORDER BY state.updated_at,state.household_id,state.vehicle_id LIMIT $2)
  INSERT INTO fuel.segment_jobs(household_id,vehicle_id,target_version) SELECT household_id,vehicle_id,source_version FROM stale
  ON CONFLICT(household_id,vehicle_id) DO NOTHING`, fuelSegmentAlgorithm, limit)
-	if err != nil {
+	if err != nil || held {
 		return err
 	}
 	for range limit {
@@ -519,6 +521,25 @@ func (s *Store) FuelModuleHousekeeping(ctx context.Context, limit int) error {
 		}
 	}
 	return nil
+}
+
+// fuelProjectionStep runs one bookkeeping statement of the projection
+// housekeeping in its own transaction, which commits only if the contract
+// verdict still holds right before the commit. It reports whether the verdict
+// was withdrawn; the rollback then keeps the projections as they were.
+func (s *Store) fuelProjectionStep(ctx context.Context, statement string, args ...any) (bool, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err = tx.Exec(ctx, statement, args...); err != nil {
+		return false, err
+	}
+	if s.fuelContractHeld() {
+		return true, nil
+	}
+	return false, tx.Commit(ctx)
 }
 
 func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error) {
@@ -538,13 +559,7 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
 		defer stop()
 		_ = tx.Rollback(cleanup)
 		if workErr != nil && household != "" && vehicle != "" {
-			// A malformed first job must not starve every later vehicle. Match
-			// the failed revision so a new invalidation is never penalized.
-			_, _ = s.Pool.Exec(cleanup, `UPDATE fuel.segment_jobs SET state='failed',attempts=least(attempts+1,1000),lease_until=NULL,
- next_attempt_at=transaction_timestamp()+make_interval(secs=>least(attempts+1,60)*30),updated_at=transaction_timestamp()
- WHERE household_id=$1 AND vehicle_id=$2 AND target_version=$3`, household, vehicle, target)
-			_, _ = s.Pool.Exec(cleanup, `UPDATE fuel.segment_state SET status='failed',updated_at=transaction_timestamp()
- WHERE household_id=$1 AND vehicle_id=$2 AND source_version=$3 AND status<>'ready'`, household, vehicle, target)
+			s.fuelSegmentFailed(cleanup, household, vehicle, target)
 		}
 	}()
 	err = tx.QueryRow(ctx, `SELECT j.household_id,j.vehicle_id,j.target_version FROM fuel.segment_jobs j
@@ -582,6 +597,11 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
  WHERE household_id=$1 AND vehicle_id=$2`, household, vehicle, source)
 		if err != nil {
 			return false, err
+		}
+		if s.fuelContractHeld() {
+			// The verdict was withdrawn while the job was retargeted: the
+			// deferred rollback leaves it for a tick with a current pass.
+			return false, nil
 		}
 		return true, tx.Commit(ctx)
 	}
@@ -657,6 +677,32 @@ func (s *Store) fuelSegmentWork(ctx context.Context) (worked bool, workErr error
 		return false, nil
 	}
 	return true, tx.Commit(ctx)
+}
+
+// fuelSegmentFailed records a failed build, so a malformed first job cannot
+// starve every later vehicle; it matches the failed revision, so a new
+// invalidation is never penalized. Like every Fuel write of the worker it
+// commits only if the contract verdict still holds right before the commit.
+// The record is best effort: a build that fails again records it later.
+func (s *Store) fuelSegmentFailed(ctx context.Context, household, vehicle string, target int64) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err = tx.Exec(ctx, `UPDATE fuel.segment_jobs SET state='failed',attempts=least(attempts+1,1000),lease_until=NULL,
+ next_attempt_at=transaction_timestamp()+make_interval(secs=>least(attempts+1,60)*30),updated_at=transaction_timestamp()
+ WHERE household_id=$1 AND vehicle_id=$2 AND target_version=$3`, household, vehicle, target); err != nil {
+		return
+	}
+	if _, err = tx.Exec(ctx, `UPDATE fuel.segment_state SET status='failed',updated_at=transaction_timestamp()
+ WHERE household_id=$1 AND vehicle_id=$2 AND source_version=$3 AND status<>'ready'`, household, vehicle, target); err != nil {
+		return
+	}
+	if s.fuelContractHeld() {
+		return
+	}
+	_ = tx.Commit(ctx)
 }
 
 func fuelSegmentCacheVersion(ctx context.Context, tx pgx.Tx, id auth.Identity, scope FuelModuleContext, vehicle string) (int64, string, error) {

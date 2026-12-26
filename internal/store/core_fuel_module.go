@@ -486,11 +486,13 @@ func fuelModuleCoreAttachment(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		return nil, ErrNotFound
 	}
 	var raw []byte
+	// source_text reuses only text the local recognizer produced, which alone
+	// carries a confidence: a manual-review message is no OCR text.
 	err := tx.QueryRow(ctx, `SELECT jsonb_build_object('id',a.id,'module_id',a.module_id,'module_generation',a.module_generation,
  'resource_type',a.resource_type,'resource_id',a.resource_id,'media_type',a.media_type,'size_bytes',a.size_bytes,
  'sha256',encode(a.sha256,'hex'),'storage_key',a.storage_key,'created_at',a.created_at,
  'source_text',coalesce((SELECT CASE WHEN octet_length(c.source_text)<=65536 THEN c.source_text END FROM core.capture_jobs c WHERE c.household_id=a.household_id AND c.module_id='fuel'
- AND c.module_generation=a.module_generation AND c.source_attachment_id=a.id AND c.state='review' AND c.expires_at>transaction_timestamp()
+ AND c.module_generation=a.module_generation AND c.source_attachment_id=a.id AND c.state='review' AND c.confidence IS NOT NULL AND c.expires_at>transaction_timestamp()
  ORDER BY c.created_at DESC,c.id DESC LIMIT 1),''))
  FROM core.attachments a JOIN core.module_states ms ON ms.household_id=a.household_id AND ms.module_id='fuel'
  AND ms.state='enabled' AND ms.data_generation=a.module_generation JOIN fuel.vehicles v ON v.household_id=a.household_id AND v.id=a.resource_id

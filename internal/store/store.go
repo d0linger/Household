@@ -60,9 +60,9 @@ type Store struct {
 	gatePending atomic.Int32
 	// FuelContracts, when set, reports whether the database contract is
 	// still known to hold. While it reports false, Fuel projection and
-	// capture housekeeping do nothing; they ask again right before they
-	// commit derived segments or publish a recognized proposal, because a
-	// build or a recognition can outlast the verdict.
+	// capture housekeeping do nothing; each of their writes asks again right
+	// before it commits, because a build, a recognition or a lock wait can
+	// outlast the verdict.
 	FuelContracts func() bool
 }
 type Mutation struct {
