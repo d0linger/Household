@@ -32,6 +32,11 @@ var imapValidity = regexp.MustCompile(`(?i)\[UIDVALIDITY ([0-9]{1,20})\]`)
 var imapNextUID = regexp.MustCompile(`(?i)\[UIDNEXT ([0-9]{1,20})\]`)
 var imapExists = regexp.MustCompile(`(?i)^\* ([0-9]{1,10}) EXISTS$`)
 var imapFetchStart = regexp.MustCompile(`(?i)^\* [0-9]{1,10} FETCH \(`)
+
+// imapFetchName tells a FETCH response by its name, however the rest of its
+// envelope is written, so that one the reader cannot split fails instead of
+// passing for a status response such as EXISTS.
+var imapFetchName = regexp.MustCompile(`(?i)^\*\s+(?:[0-9]+\s+)?FETCH(?:[\s(]|$)`)
 var imapLiteralValue = regexp.MustCompile(`^\{[0-9]{1,9}\}`)
 
 // errIMAPFetchMalformed reports a FETCH response the reader cannot use.
@@ -139,7 +144,7 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 			return nil, nil, errors.New("IMAP response limit reached")
 		}
 		if strings.HasPrefix(line, tag+" ") {
-			if !imapHasPrefix(line[len(tag)+1:], "OK") {
+			if !imapStatusOK(line[len(tag)+1:]) {
 				return nil, nil, errors.New("IMAP read request rejected")
 			}
 			c.slowest = max(c.slowest, before-c.left())
@@ -171,6 +176,13 @@ func (c *imapReader) command(command string) ([]string, [][]byte, error) {
 // whose case IMAP does not distinguish.
 func imapHasPrefix(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// imapStatusOK reports whether s, a response after its tag or "*", is the
+// status OK: the word OK in any case, alone or followed by a space, so that
+// another word such as OKAY is no completion.
+func imapStatusOK(s string) bool {
+	return strings.EqualFold(s, "OK") || imapHasPrefix(s, "OK ")
 }
 
 func imapQuote(v string) string {
@@ -218,7 +230,7 @@ func IMAP(ctx context.Context, c Config, cursor Cursor) ([]Candidate, Cursor, er
 func imapPoll(ctx context.Context, conn net.Conn, c Config, cursor Cursor) ([]Candidate, Cursor, error) {
 	client := imapReader{conn: conn, reader: bufio.NewReaderSize(conn, 8193), session: ctx}
 	greeting, err := client.line()
-	if err != nil || !imapHasPrefix(greeting, "* OK") {
+	if err != nil || !strings.HasPrefix(greeting, "* ") || !imapStatusOK(greeting[len("* "):]) {
 		return nil, cursor, errors.New("IMAP greeting rejected")
 	}
 	if _, _, err = client.command("LOGIN " + imapQuote(c.IMAPUser) + " " + imapQuote(c.IMAPPassword)); err != nil {
@@ -381,7 +393,8 @@ type imapItem struct {
 }
 
 // imapFetchItems returns the top-level items of the untagged response text,
-// or fetch false for a response that is not a FETCH. Text is one response:
+// or fetch false for a response that is not a FETCH. A response named FETCH
+// whose envelope is not "* <number> FETCH (" fails. Text is one response:
 // its line, and after a literal the rest of the response that follows the
 // literal's data. A value is an atom, a number, NIL, a quoted string, a
 // literal or a parenthesized list. The reader never looks into a quoted
@@ -392,6 +405,9 @@ type imapItem struct {
 func imapFetchItems(text string) (items []imapItem, fetch bool, err error) {
 	start := imapFetchStart.FindStringIndex(text)
 	if start == nil {
+		if imapFetchName.MatchString(text) {
+			return nil, true, errIMAPFetchMalformed
+		}
 		return nil, false, nil
 	}
 	rest := text[start[1]:]

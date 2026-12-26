@@ -89,6 +89,10 @@ type pipeIMAP struct {
 	// lower writes every protocol token of the replies it builds in lower
 	// case, which RFC 3501 allows; message data stays as it is.
 	lower bool
+	// greeting replaces the greeting line; "" keeps "* OK scripted IMAP ready".
+	greeting string
+	// completion replaces "OK fetched" after the tag of each UID FETCH reply.
+	completion string
 	// clock, when set, is the session's context: each command takes what
 	// cost says of its time, and once that is used up the server stops
 	// answering, so the client's next read times out.
@@ -147,7 +151,11 @@ func (s *pipeIMAP) pollWithin(t *testing.T, ctx context.Context, cursor Cursor) 
 
 func (s *pipeIMAP) serve(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
-	if _, err := io.WriteString(conn, s.tokens("* OK scripted IMAP ready\r\n")); err != nil {
+	greeting := "* OK scripted IMAP ready"
+	if s.greeting != "" {
+		greeting = s.greeting
+	}
+	if _, err := io.WriteString(conn, s.tokens(greeting+"\r\n")); err != nil {
 		return
 	}
 	reader := bufio.NewReader(conn)
@@ -193,7 +201,7 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 			if sequence := slices.Index(s.uids, uint32(uid)) + 1; !replaced && sequence > 0 {
 				data = fmt.Sprintf("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", sequence, uid, len(pipeMail(uint32(uid))))
 			}
-			reply = data + tag + " OK fetched\r\n"
+			reply = data + tag + " " + s.fetchCompletion() + "\r\n"
 		case strings.HasPrefix(command, "UID FETCH ") && strings.HasSuffix(command, " (UID BODY.PEEK[])"):
 			uid, parseErr := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(command, "UID FETCH "), " (UID BODY.PEEK[])"), 10, 32)
 			if parseErr != nil {
@@ -209,7 +217,7 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 				data = s.tokens(fmt.Sprintf("* %d FETCH (UID %d BODY[] {%d}\r\n", sequence, uid, len(body))) + body + ")\r\n"
 			}
 			// The body is message data: only the tagged reply is built here.
-			reply = data + s.tokens(tag+" OK fetched\r\n")
+			reply = data + s.tokens(tag+" "+s.fetchCompletion()+"\r\n")
 			if _, err = io.WriteString(conn, reply); err != nil {
 				return
 			}
@@ -219,6 +227,14 @@ func (s *pipeIMAP) serve(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// fetchCompletion returns what follows the tag of a UID FETCH reply.
+func (s *pipeIMAP) fetchCompletion() string {
+	if s.completion != "" {
+		return s.completion
+	}
+	return "OK fetched"
 }
 
 // tokens returns reply with its protocol tokens in lower case when the
@@ -470,6 +486,7 @@ func TestIMAPPollFailsOnAnotherMessagesDataOrAnUnparsedBody(t *testing.T) {
 		"flags beside UID NIL":                  "* 1 FETCH (UID 5 UID NIL FLAGS (\\Seen))\r\n",
 		"flags beside UIDs 5 and 6":             "* 1 FETCH (UID 5 UID 6 FLAGS (\\Seen))\r\n",
 		"flags with UID 0":                      "* 1 FETCH (UID 0 FLAGS (\\Seen))\r\n",
+		"NIL body without its list":             "* 1 FETCH UID 5 BODY[] NIL\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -624,6 +641,39 @@ func TestIMAPFetchItemsSplitsOnlyTopLevelItems(t *testing.T) {
 	}
 }
 
+// A tagged completion or a greeting whose status word only began with OK,
+// such as OKAY, counted as OK: a FETCH that such a completion ended without a
+// body rejected its message as missing and moved the cursor past it. Only
+// the word OK, alone or followed by a space, now completes a command or
+// greets; anything else fails the poll and keeps the cursor.
+func TestIMAPPollAcceptsOnlyTheStatusWordOK(t *testing.T) {
+	t.Parallel()
+	for name, server := range map[string]*pipeIMAP{
+		"a tagged OKAY":                   {completion: "OKAY fetched", fetched: map[uint32]string{5: ""}},
+		"a tagged OK without its space":   {completion: "OK[READ-ONLY] fetched"},
+		"a greeting OKAY":                 {greeting: "* OKAY scripted IMAP ready"},
+		"a greeting OK without its space": {greeting: "* OK[CAPABILITY IMAP4rev1] ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server.validity, server.nextUID, server.exists, server.uids = 9, 7, 2, []uint32{5, 6}
+			start := Cursor{UIDValidity: 9, LastUID: 4}
+			rows, cursor, _, err := server.poll(t, start)
+			if err == nil || rows != nil || !reflect.DeepEqual(cursor, start) {
+				t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+			}
+		})
+	}
+	t.Run("the word OK alone", func(t *testing.T) {
+		t.Parallel()
+		server := &pipeIMAP{validity: 9, nextUID: 7, exists: 2, uids: []uint32{5, 6}, greeting: "* OK", completion: "OK"}
+		rows, cursor, _, err := server.poll(t, Cursor{UIDValidity: 9, LastUID: 4})
+		if err != nil || !slices.Equal(candidateKeys(rows), []string{"9/5/1", "9/6/1"}) || cursor.LastUID != 6 {
+			t.Fatalf("rows=%q cursor=%+v err=%v", candidateKeys(rows), cursor, err)
+		}
+	})
+}
+
 // A size request that the server completes without any FETCH for the message
 // means it was expunged since the search. It is rejected like a missing body,
 // and its body is not asked for.
@@ -674,6 +724,11 @@ func TestIMAPPollFailsOnASizeItCannotAttribute(t *testing.T) {
 		"flags with a leading zero":          "* 1 FETCH (UID 05 FLAGS (\\Seen))\r\n",
 		"flags with a UID over 32 bits":      "* 1 FETCH (UID 4294967301 FLAGS (\\Seen))\r\n",
 		"an unreadable UID beside the size":  "* 2 FETCH (UID NIL FLAGS (\\Seen))\r\n* 1 FETCH (UID 5 RFC822.SIZE 100)\r\n",
+		"a size without its list":            "* 1 FETCH UID 5 RFC822.SIZE 100\r\n",
+		"a size list without its space":      "* 1 FETCH(UID 5 RFC822.SIZE 100)\r\n",
+		"a FETCH without a list":             "* 1 FETCH\r\n",
+		"a size without a message number":    "* FETCH (UID 5 RFC822.SIZE 100)\r\n",
+		"a lower-case size without its list": "* 1 fetch uid 5 rfc822.size 100\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
