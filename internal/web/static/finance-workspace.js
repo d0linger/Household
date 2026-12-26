@@ -73,7 +73,7 @@ const _householdText_finance_workspace_js = (source, ...args) => { const i18n = 
   locks();
  }
  async function bounded(response,limit=4*1024*1024){
-  const length=response.headers.get(_householdText_finance_workspace_js("Content-Length"));if(length&&Number(length)>limit)fail(_householdText_finance_workspace_js("Serverantwort überschreitet die unterstützte Größe."));
+  const length=response.headers.get('Content-Length');if(length&&Number(length)>limit)fail(_householdText_finance_workspace_js("Serverantwort überschreitet die unterstützte Größe."));
   const reader=response.body?.getReader();if(!reader)return new Uint8Array();const chunks=[];let size=0;
   try{for(;;){const{done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit)fail(_householdText_finance_workspace_js("Serverantwort überschreitet die unterstützte Größe."));chunks.push(value);}}catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
   const result=new Uint8Array(size);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.byteLength;}return result;

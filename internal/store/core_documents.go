@@ -193,7 +193,7 @@ func (s *Store) documentCoreLinks(ctx context.Context, tx pgx.Tx, id auth.Identi
 }
 
 func (s *Store) DocumentTargets(ctx context.Context, id auth.Identity, mid, entity, search string) (Record, error) {
-	if len(search) > 200 {
+	if !value.ValidSearch(search) {
 		return nil, Invalid{"Zielsuche begrenzen"}
 	}
 	q, err := s.documentRead(ctx, id)

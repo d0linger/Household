@@ -94,6 +94,7 @@ type Page struct {
 	Success      string
 	View         string
 	Key          string
+	Timezone     string
 	Page         int
 	Query        string
 	Extra        any
