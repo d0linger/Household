@@ -240,6 +240,8 @@
   "Vorbereitung in Minuten": "Preparation time in minutes",
   "Vorgang ist möglicherweise noch in Bearbeitung. Kennung behalten und später erneut prüfen.": "The operation may still be processing. Keep the ID and check again later.",
   "Vorgang prüfen": "Review operation",
+  "Das Bild wird lokal verarbeitet. Öffne diese Erfassung in wenigen Sekunden erneut.": "The picture is being processed locally. Open this capture again in a few seconds.",
+  "Wartungsanforderung gespeichert. Der Betreiber führt die geprüfte Löschung mit dem Wartungsbefehl aus.": "Maintenance request saved. The operator runs the reviewed deletion via the maintenance command.",
   "Vorgangsbeleg erneut prüfen": "Check the operation receipt again",
   "Vorgangskennung dauerhaft gesperrt. Eine verspätete Übernahme unter dieser Kennung ist ausgeschlossen.": "The operation ID is permanently blocked. Delayed application using this ID is excluded.",
   "Vorgangsschlüssel erneut prüfen": "Check the operation key again",
