@@ -158,7 +158,7 @@ func TestBackupSnapshotBarrierEndsBeforeTheDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer service.Close()
+	t.Cleanup(service.Close)
 	ctx := audit.WithRequest(audit.WithSystem(f.ctx, "operator"), value.UUID())
 
 	seed, err := f.mutation(t, ctx, "2s")
@@ -181,7 +181,17 @@ func TestBackupSnapshotBarrierEndsBeforeTheDump(t *testing.T) {
 	}
 	result := make(chan outcome, 1)
 	done := make(chan error, 1)
+	// A failed assertion must not leave the backup waiting on the fake dump
+	// while its pool closes. Cleanups run after the test context ended, which
+	// stops the backup's statements; this one also releases the dump and
+	// waits for the backup before the pool closes.
+	stopped := make(chan struct{})
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0600)
+		<-stopped
+	})
 	go func() {
+		defer close(stopped)
 		lock, lockErr := holdRepository(ctx, service)
 		if lockErr != nil {
 			done <- lockErr
@@ -303,10 +313,20 @@ func TestBackupFailsWhenItsRepositoryLockEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer service.Close()
+	t.Cleanup(service.Close)
 	ctx := audit.WithRequest(audit.WithSystem(f.ctx, "operator"), value.UUID())
 	done := make(chan error, 1)
+	// A failed assertion must not leave the backup waiting on the fake dump
+	// while its pool closes. Cleanups run after the test context ended, which
+	// stops the backup's statements; this one also releases the dump and
+	// waits for the backup before the pool closes.
+	stopped := make(chan struct{})
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0600)
+		<-stopped
+	})
 	go func() {
+		defer close(stopped)
 		lock, lockErr := holdRepository(ctx, service)
 		if lockErr != nil {
 			done <- lockErr

@@ -802,7 +802,9 @@ func TestRecoveryEndsLeftoverRestoreSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recovery: %v", err)
 	}
-	<-renamed
+	if err = <-renamed; err == nil {
+		t.Error("the leftover rename reported success although recovery ended its session")
+	}
 	if got := f.marker(t, f.live); got != "original" || f.exists(t, f.previous) || f.exists(t, f.stage) || !f.allowsConnections(t, f.live) {
 		t.Fatalf("recovery left live=%q previous=%v stage=%v; want the original database back and open", got, f.exists(t, f.previous), f.exists(t, f.stage))
 	}
