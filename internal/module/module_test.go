@@ -122,6 +122,7 @@ func TestNormalizeScalarContracts(t *testing.T) {
 		{name: "invalid leap day", field: module.Date("value", "Datum", true), raw: `"2100-02-29"`},
 		{name: "time zone required", field: module.Time("value", "Zeit", true), raw: `"2026-10-24T12:30:00"`},
 		{name: "time offset", field: module.Time("value", "Zeit", true), raw: `"2026-10-24T12:30:00+02:00"`, want: "2026-10-24T12:30:00+02:00", valid: true},
+		{name: "time keeps fractional seconds", field: module.Time("value", "Zeit", true), raw: `"2026-01-01T10:00:00.123456Z"`, want: "2026-01-01T10:00:00.123456Z", valid: true},
 		{name: "UUID reference", field: module.Ref("value", "Liste", "lists", true), raw: `"00000000-0000-4000-8000-000000000001"`, want: "00000000-0000-4000-8000-000000000001", valid: true},
 		{name: "malformed reference", field: module.Ref("value", "Liste", "lists", true), raw: `"00000000-0000-4000-8000-00000000000z"`},
 		{name: "empty optional reference", field: module.Ref("value", "Liste", "lists", false), raw: `""`, valid: true},

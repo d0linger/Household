@@ -77,7 +77,7 @@ Core migration1 creates the foundation; migration2 adds bounded capture source t
 | `mealplan.plans` | Name and bounded start/end dates |
 | `mealplan.meals` | Plan FK, planned date/slot/title, positive servings and notes; recipes linked through core |
 
-Quantities use `numeric(18,6)`; currency uses integer cents, never floating-point storage. Domain boundaries reject excess precision, incompatible units and out-of-range dates/values. The application locks history parents before validating concurrent inserts/updates. Consumption reports reset at odometer/device/fuel changes and flag inferred meter rollover.
+Quantities use `numeric(18,6)`; currency uses integer cents, never floating-point storage. Domain boundaries reject excess precision, incompatible units and out-of-range dates/values. The application locks history parents before validating concurrent inserts/updates. Vehicle consumption reports reset at odometer and fuel changes. Meter consumption comes from the Energy workspace's interval projection, which treats device boundaries and documented rollovers as described in `docs/meters-module-contract.md`; the former aggregated meter report is retired.
 
 ## Financial trigger behavior
 

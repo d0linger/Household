@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"household/internal/auth"
@@ -18,6 +19,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestHandlerRoutesAndHeaders(t *testing.T) {
@@ -63,6 +66,10 @@ func TestFail(t *testing.T) {
 		{"rate limit default interval", "/login", "", "900", "", auth.ErrLimited, http.StatusTooManyRequests},
 		{"rate limit keeps the caller's interval", "/api/v1/m/notes/notes/x/attachments", "", "30", "30", auth.ErrLimited, http.StatusTooManyRequests},
 		{"correctable auth refusal", "/change-password", "mindestens 14 Zeichen", "", "", fmt.Errorf("change: %w", auth.Rejection("neues Passwort: mindestens 14 Zeichen")), http.StatusUnprocessableEntity},
+		// PostgreSQL rejects NUL and invalid UTF-8 in text (22021) and \u0000 in
+		// jsonb (22P05). That is a correctable request, not a server failure.
+		{"text with NUL or invalid UTF-8", "/api/v1/documents/library", "ungültige Zeichen", "", "", fmt.Errorf("library: %w", &pgconn.PgError{Code: "22021"}), http.StatusUnprocessableEntity},
+		{"json with an unsupported escape", "/api/v1/documents/commands", "ungültige Zeichen", "", "", fmt.Errorf("view: %w", &pgconn.PgError{Code: "22P05"}), http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,6 +87,37 @@ func TestFail(t *testing.T) {
 			}
 			if logs.Len() != 0 {
 				t.Fatalf("an expected refusal was logged as a failure: %s", logs.String())
+			}
+		})
+	}
+}
+func TestFailAnswersInTheCallersLanguage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		err        error
+	}{
+		{"unexpected failure", "Operation failed; please try again", errors.New("connection reset")},
+		{"missing permission", "Not permitted", fmt.Errorf("edit: %w", store.ErrForbidden)},
+		{"lock not available", "Changed at the same time; please load the current values and review them", &pgconn.PgError{Code: "55P03"}},
+		{"deadlock", "Changed at the same time; please load the current values and review them", &pgconn.PgError{Code: "40P01"}},
+		{"modules in use", "Modules are in use; please try again in a few seconds", store.ErrBusy},
+		{"integrity rule", "The data conflicts with existing entries or an integrity rule", &pgconn.PgError{Code: "23505"}},
+		{"not found", "Not found", store.ErrNotFound},
+		{"sign-in required", "Sign-in required", auth.ErrSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			request := httptest.NewRequest(http.MethodGet, "http://localhost:8100/api/v1/core/notifications", nil)
+			request.AddCookie(&http.Cookie{Name: "household_locale", Value: "en"})
+			response := httptest.NewRecorder()
+			s.fail(response, request, tc.err)
+			var body struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error != tc.want {
+				t.Fatalf("fail answered %q (%v), want %q", body.Error, err, tc.want)
 			}
 		})
 	}

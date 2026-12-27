@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"household/internal/store"
 	"household/internal/value"
@@ -170,7 +169,7 @@ func (s *Server) readAudit(r *http.Request) (auditResult, error) {
 		if err = decoder.Decode(&entry.Changes); err != nil {
 			return result, err
 		}
-		s.describeAudit(&entry)
+		s.describeAudit(&entry, requestLocale(r))
 		result.Entries = append(result.Entries, entry)
 	}
 	if err = rows.Err(); err != nil {
@@ -195,7 +194,7 @@ func (s *Server) parseAuditFilter(query url.Values) (auditFilter, error) {
 		}
 	}
 	if len(f.Action) > 64 || strings.ContainsAny(f.Action, " \t\n\r") ||
-		!utf8.ValidString(f.Query) || utf8.RuneCountInString(f.Query) > 100 || strings.ContainsFunc(f.Query, unicode.IsControl) ||
+		!value.ValidSearch(f.Query) || strings.ContainsFunc(f.Query, unicode.IsControl) ||
 		(f.Resource != "" && !value.ValidUUID(f.Resource)) || (f.Request != "" && !value.ValidUUID(f.Request)) {
 		return f, invalid
 	}
@@ -209,7 +208,7 @@ func (s *Server) parseAuditFilter(query url.Values) (auditFilter, error) {
 	return f, nil
 }
 
-func (s *Server) describeAudit(entry *auditEntry) {
+func (s *Server) describeAudit(entry *auditEntry, locale string) {
 	entry.TimeLabel = entry.CreatedAt.UTC().Format("02.01.2006 15:04:05")
 	entry.ModuleLabel, entry.EntityLabel = "Früherer Bereich", auditEntityLabel(entry.Entity)
 	labels, kinds := map[string]string{}, map[string]string{}
@@ -250,8 +249,8 @@ func (s *Server) describeAudit(entry *auditEntry) {
 			label = auditFieldLabel(name)
 		}
 		field := auditFieldView{Name: name, Label: label,
-			Before: auditValue(change.Before, change.BeforePresent, change.Redacted, kinds[name]),
-			After:  auditValue(change.After, change.AfterPresent, change.Redacted, kinds[name]), Redacted: change.Redacted,
+			Before: auditValue(change.Before, change.BeforePresent, change.Redacted, kinds[name], locale),
+			After:  auditValue(change.After, change.AfterPresent, change.Redacted, kinds[name], locale), Redacted: change.Redacted,
 			BeforeLabel: auditValueLabel(change.Before, change.BeforePresent, change.Redacted),
 			AfterLabel:  auditValueLabel(change.After, change.AfterPresent, change.Redacted)}
 		if auditTechnicalField(name, change) {
@@ -627,7 +626,7 @@ func auditFieldLabel(name string) string {
 	}
 }
 
-func auditValue(v any, present, redacted bool, kind string) string {
+func auditValue(v any, present, redacted bool, kind, locale string) string {
 	if !present {
 		return "Nicht vorhanden"
 	}
@@ -638,10 +637,10 @@ func auditValue(v any, present, redacted bool, kind string) string {
 		return "Leer"
 	}
 	if kind == "money" {
-		return formatMoney(v)
+		return formatMoneyIn(locale, v)
 	}
 	if kind == "quantity" {
-		return formatQuantity(v)
+		return localizedNumeric(locale, formatQuantity(v))
 	}
 	if b, ok := v.(bool); ok {
 		if b {

@@ -6,6 +6,7 @@
   "error pattern\ninternal/notification/contract.go\ninvalid notification intent": "Internal producer/worker reference validation; no raw diagnostic is presented in the device UI.",
   "error pattern\ninternal/notification/contract.go\ninvalid notification timezone": "Internal contract validation; the HTTP boundary converts this to the translated Invalid notification preference message.",
   "error pattern\ninternal/notification/contract.go\ninvalid quiet hours": "Internal contract validation; the HTTP boundary converts this to the translated Invalid notification preference message.",
+  "error pattern\ninternal/web/download_buffer.go\nprepared download exceeds its budget": "Internal sentinel of a prepared download; budgetError turns it into the download's typed Invalid message before any HTTP presentation.",
   "error pattern\ninternal/notification/contract.go\nquiet hours have no bounded delivery window": "Internal worker scheduling diagnostic, not a user-visible notification body.",
   "error pattern\ninternal/worker/notifications.go\nrecord notification job failure: %w": "Internal structured-log error wrapper; device diagnostics use closed safe codes instead.",
   "error pattern\ninternal/maintenance/backup.go\n%s failed (%v); inspect the operator tool configuration": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
@@ -589,6 +590,7 @@
   "error pattern\ninternal/alerts/alerts.go\nalert channel unreachable": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/alerts/alerts.go\nmail delivery interrupted": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/alerts/alerts.go\nmail server TLS failed": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
+  "error pattern\ninternal/alerts/alerts.go\nmail server did not end the session": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/alerts/alerts.go\nmail server does not offer STARTTLS": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/alerts/alerts.go\nmail server handshake failed": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
   "error pattern\ninternal/alerts/alerts.go\nmail server refused a recipient": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; preserve diagnostic text.",
@@ -646,5 +648,9 @@
   "error pattern\ninternal/maintenance/archive_storage.go\nthe mounted offsite path is the local backup directory": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/backup.go\n%s could not start (%v); inspect the backup service image": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
   "error pattern\ninternal/maintenance/archive.go\nnot a regular file": "Internal backup-worker diagnostic. The UI uses the localized stable result code.",
-  "error pattern\ninternal/maintenance/archive_storage.go\nanother offsite path needs the existing backup file, and this target's password does not open it": "Internal backup-worker diagnostic. The UI uses the localized stable result code archive_shared."
+  "error pattern\ninternal/maintenance/archive_storage.go\nanother offsite path needs the existing backup file, and this target's password does not open it": "Internal backup-worker diagnostic. The UI uses the localized stable result code archive_shared.",
+  "error pattern\ninternal/store/finance_reports.go\nfinance state predicate: unsupported alias %q": "Internal programming guard: callers pass only the fixed SQL aliases e and t, so it never reaches a validation response or the UI.",
+  "error pattern\ninternal/store/household_timezone.go\nread household time zone: %w": "Internal/operator diagnostic outside typed Invalid/Rejection and HTTP presentation boundaries; the page shows the generic failure.",
+  "error pattern\ninternal/store/household_timezone.go\nhousehold time zone %q is not an IANA zone": "Internal/operator diagnostic for a misconfigured household zone; pages fail closed with the generic failure instead of a device-zone fallback.",
+  "error pattern\ninternal/worker/worker.go\nclaim of a Fuel capture held back": "Internal worker sentinel for a claim rolled back by the Fuel contract verdict; job retries the claim at once and never logs, returns or presents it."
 }

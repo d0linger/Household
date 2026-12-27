@@ -173,8 +173,8 @@ function checkLogoFiles({page, sprite, css, ...icons}) {
   const once = (text, part) => assert.equal(text.split(part).length, 2, part);
   const uses = listed.map(mark => {
     const id = mark === 'leaf' ? 'house-mark' : `house-mark-${mark}`;
-    assert.deepEqual(icons[mark].match(/<\w+/g), ['<svg', '<title', '<rect', '<g', '<path', '<path'], mark);
     const [house, accent] = [...icons[mark].matchAll(/ d="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(icons[mark].trim(), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img"><title>Household</title><rect width="100" height="100" fill="#2b192d"/><g transform="translate(6.25 6.25) scale(0.875)"><path fill="#fff0fa" d="${house}"/><path fill="#ffa1d5" d="${accent}"/></g></svg>`, mark);
     once(sprite, `id="${id}"`);
     once(sprite, `<symbol id="${id}" viewBox="0 0 100 100"><path fill="currentColor" d="${house}"/><path fill="var(--brand-accent, var(--accent, #ffa1d5))" d="${accent}"/></symbol>`);
     return `<use data-mark="${mark}" href="{{icon .Asset "${id}"}}"/>`;
@@ -204,7 +204,7 @@ test('a second drawing, icon or rule for the logo is noticed', () => {
   const files = logoFiles(), shape = '<path d="M0 0H9V9Z"/>', logo = '<svg class="logo" viewBox="0 0 100 100" aria-hidden="true">';
   const additions = [
     ['page', logo, shape], ['page', logo, '<use href="{{icon .Asset "house-mark"}}"/>'], ['page', '<head>', '<link rel="shortcut icon" href="/icon.svg">'],
-    ['sprite', '<symbol id="house-mark-cat" viewBox="0 0 100 100">', shape], ['cat', '</title>', shape],
+    ['sprite', '<symbol id="house-mark-cat" viewBox="0 0 100 100">', shape], ['cat', '</title>', shape], ['pair', '<path fill="#fff0fa"', ' fill-opacity="0"'],
     ['css', '', '.logo > use{display:inline!important}'], ['css', '', '.logo>*{display:inline}'], ['css', '', '.brand svg use{display:inline}'],
     ['css', '', '[data-mark]{display:inline}'], ['css', '', '@media print{.logo use{display:inline}}']
   ];

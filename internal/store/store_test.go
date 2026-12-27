@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestStoreLockGate(t *testing.T) {
@@ -52,5 +54,37 @@ func TestStoreLockGate(t *testing.T) {
 				t.Fatalf("lockGate = %v, want context.Canceled", err)
 			}
 		})
+	})
+}
+
+// stalledRollback records the deadline of a rollback and then waits until
+// that deadline, like a connection that no longer answers.
+type stalledRollback struct {
+	pgx.Tx
+	deadline time.Time
+	bounded  bool
+}
+
+func (r *stalledRollback) Rollback(ctx context.Context) error {
+	r.deadline, r.bounded = ctx.Deadline()
+	if !r.bounded {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRollbackEndsAtItsDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tx := &stalledRollback{}
+		start := time.Now()
+		rollback(tx)
+		if !tx.bounded {
+			t.Fatal("the rollback ran without a deadline")
+		}
+		if waited := time.Since(start); waited != rollbackTimeout {
+			t.Fatalf("a stalled rollback returned after %v, want %v", waited, rollbackTimeout)
+		}
 	})
 }

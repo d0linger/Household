@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,15 +29,47 @@ type Worker struct {
 	Log  *slog.Logger
 	Cfg  config.Config
 	Push *webpush.Service
-	// Admit takes part in the live restore drain: a tick runs only when
-	// admitted and releases its admission when it ends, so the web process
-	// confirms a pause only after the running tick stopped writing.
+	// Admit takes part in the live restore drain. Each tick step, each claimed
+	// job and each timer send is admitted on its own and releases its
+	// admission when it ends, so the web process confirms a pause as soon as
+	// the running unit stopped writing, not after a whole tick.
 	Admit func() (func(), bool)
-	scan  directoryScan
+	// Contracts reports whether the database contract is known to hold, the
+	// verdict the web process follows for Fuel routes. Fuel projections,
+	// capture proposals, Core captures of Fuel files and the staging of Fuel
+	// notifications skip a tick while it reports false. Every transaction of
+	// the worker that writes Fuel data or a Core capture of a Fuel file, the
+	// claim of such a capture and the failure recovery's review of one
+	// included, reads it as its last step before the commit and rolls that
+	// write back if it reports false; a verdict withdrawn after that read,
+	// while the commit runs, is not caught. Core bookkeeping that only refers
+	// to Fuel rows is not held: the expiry, failure and retirement records of
+	// Fuel capture jobs, outbox deliveries, reminders, the delivery of
+	// notifications staged earlier, thumbnails and file cleanup. Nil holds
+	// nothing back, as with Admit.
+	Contracts func() bool
+	scan      directoryScan
 }
 
 // errPaused reports work skipped because a live restore pauses the app.
 var errPaused = errors.New("paused by a live restore")
+
+// fuelHeld reports whether Contracts holds Fuel work back right now.
+func (w *Worker) fuelHeld() bool {
+	return w.Contracts != nil && !w.Contracts()
+}
+
+// fuelWork runs a Fuel step only while the database contract is known to
+// hold. A held-back step succeeds without doing anything: a failure would be
+// logged and counted on every tick of an expected wait.
+func (w *Worker) fuelWork(run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if w.fuelHeld() {
+			return nil
+		}
+		return run(ctx)
+	}
+}
 
 // admitted runs one database write as admitted work of the live restore
 // drain, or skips it with errPaused while the app is paused. Feed loops use
@@ -110,20 +143,18 @@ func (w *Worker) Close() error {
 }
 
 func (w *Worker) Tick(ctx context.Context) error {
-	if w.Admit != nil {
-		release, ok := w.Admit()
-		if !ok {
-			return nil
-		}
-		defer release()
-	}
 	ctx = audit.WithRequest(audit.WithSystem(ctx, "worker"), value.UUID())
 	// An unreachable database would fail every step; report it once instead.
-	if err := w.Pool.Ping(ctx); err != nil {
+	err := w.admitted(func() error { return w.Pool.Ping(ctx) })
+	if errors.Is(err, errPaused) {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("database unavailable: %w", err)
 	}
 	records := store.New(w.Pool, modules.Registry())
-	return runSteps(ctx, []step{
+	records.FuelContracts = w.Contracts
+	return w.runSteps(ctx, []step{
 		{"housekeeping schedule", w.scheduleHousekeeping},
 		{"reminders", w.deliver},
 		{"backup notices", w.BackupNotices},
@@ -134,10 +165,10 @@ func (w *Worker) Tick(ctx context.Context) error {
 			_, err := records.StagePantryNotifications(ctx, 50)
 			return err
 		}},
-		{"vehicle notifications", func(ctx context.Context) error {
+		{"vehicle notifications", w.fuelWork(func(ctx context.Context) error {
 			_, err := records.StageFuelNotifications(ctx, 50)
 			return err
-		}},
+		})},
 		{"finance notifications", func(ctx context.Context) error {
 			if w.Push == nil {
 				return nil
@@ -165,16 +196,17 @@ func (w *Worker) Tick(ctx context.Context) error {
 		{"device notification delivery", w.notificationJobs},
 		{"files", w.filesOutsideBackups},
 		{"document inputs", w.scheduleDocumentInputs},
-		{"fuel projections", func(ctx context.Context) error { return records.FuelModuleHousekeeping(ctx, 1) }},
-		{"fuel capture", func(ctx context.Context) error {
+		{"fuel projections", w.fuelWork(func(ctx context.Context) error { return records.FuelModuleHousekeeping(ctx, 1) })},
+		{"fuel capture", w.fuelWork(func(ctx context.Context) error {
 			return records.FuelModuleCaptureHousekeeping(ctx, w.Cfg.OCREnabled, w.fuelOCR)
-		}},
+		})},
 		{"finance recurrence scheduling", records.ScheduleFinanceRecurrences},
 		{"chores workspace scheduling", records.ScheduleChoreWorkspace},
 		{"energy workspace scheduling", records.ScheduleEnergyWorkspace},
 		{"energy adapter scheduling", func(ctx context.Context) error {
 			return records.ScheduleEnergyAdapters(ctx, w.Cfg.MeterFeeds.HAURL != "", w.Cfg.MeterFeeds.MQTTURL != "")
 		}},
+	}, []step{
 		{"jobs", w.jobs},
 	})
 }
@@ -186,13 +218,26 @@ type step struct {
 
 // runSteps runs every step even after another fails, so one broken subsystem
 // cannot starve reminders, jobs or document inputs. Failures keep their names.
-func runSteps(ctx context.Context, steps []step) error {
+// Each step is one admitted unit of the live restore drain; claim loops run
+// after them and admit each claimed unit themselves (see jobs), so admissions
+// never nest. A pause ends the tick at the next admission.
+func (w *Worker) runSteps(ctx context.Context, steps, claimLoops []step) error {
 	var failures []error
-	for _, st := range steps {
+	for i, st := range slices.Concat(steps, claimLoops) {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := guarded(ctx, st.run); err != nil {
+		run := func() error { return guarded(ctx, st.run) }
+		var err error
+		if i < len(steps) {
+			err = w.admitted(run)
+		} else {
+			err = run()
+		}
+		if errors.Is(err, errPaused) {
+			break
+		}
+		if err != nil {
 			metrics.Default.Inc("household_worker_step_failures_total")
 			failures = append(failures, fmt.Errorf("%s: %w", st.name, err))
 		}
@@ -266,7 +311,9 @@ func (e claimError) Unwrap() error { return e.err }
 
 // jobs claims up to ten due jobs per tick. A failed job has already been moved to
 // backoff by failJob, so it no longer stops the loop: otherwise one deterministic
-// failure per tick would hold every other job kind behind it.
+// failure per tick would hold every other job kind behind it. Each claim, with
+// the job's run and its recorded result, is one admitted unit of the live
+// restore drain; a pause ends the loop before the next claim.
 func (w *Worker) jobs(ctx context.Context) error {
 	var failed []error
 	claimed := map[string]int{}
@@ -284,8 +331,12 @@ func (w *Worker) jobs(ctx context.Context) error {
 				exhausted = append(exhausted, kind)
 			}
 		}
-		kind, err := w.job(ctx, exhausted)
-		if kind == "" && err == nil {
+		var kind string
+		err := w.admitted(func() (err error) {
+			kind, err = w.job(ctx, exhausted)
+			return err
+		})
+		if errors.Is(err, errPaused) || kind == "" && err == nil {
 			break
 		}
 		if kind != "" {
@@ -358,11 +409,19 @@ func (w *Worker) outbox(ctx context.Context) error {
 	_, err := audit.Exec(ctx, w.Pool, `INSERT INTO core.event_deliveries(event_id,consumer_id,state,delivered_at) SELECT e.id,'local-projections-v1','done',now() FROM core.outbox_events e JOIN core.module_states m ON m.household_id=e.household_id AND m.module_id=e.module_id AND m.state='enabled' AND m.data_generation=e.module_generation WHERE NOT EXISTS(SELECT 1 FROM core.event_deliveries d WHERE d.event_id=e.id AND d.consumer_id='local-projections-v1') ORDER BY e.created_at LIMIT 100 ON CONFLICT DO NOTHING`)
 	return err
 }
+
+// job claims and runs one due job. While Contracts holds Fuel work back, it
+// claims no Core capture of a Fuel file, as the Fuel steps wait; every other
+// job keeps running.
 func (w *Worker) job(ctx context.Context, exhausted []string) (kind string, jobErr error) {
 	ctx = audit.WithSystem(ctx, "worker")
 	lease := value.UUID()
-	var id string
-	err := w.Pool.QueryRow(ctx, `WITH candidate AS(SELECT j.id FROM core.jobs j WHERE NOT (kind=ANY($2::text[])) AND kind NOT IN('energy_adapter','notification_push_v1','pantry_notification_scan_v1','pantry_low_stock_scan_v1','fuel_notification_scan_v1','finance_notification_scan_v1','meter_notification_scan_v1','document_notification_scan_v1','mealplan_notification_scan_v1','security_notification_source_v1') AND ((state='pending' AND available_at<=now()) OR (state='running' AND lease_until<now())) AND attempts<max_attempts AND (module_id IS NULL OR EXISTS(SELECT 1 FROM core.module_states m WHERE m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation)) ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE core.jobs j SET state='running',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.kind`, lease, exhausted).Scan(&id, &kind)
+	id, kind, err := w.claim(ctx, lease, exhausted, w.fuelHeld())
+	if errors.Is(err, errFuelClaimHeld) {
+		// The verdict was withdrawn while the claim ran: claim another kind,
+		// so the held Fuel capture does not end the claim loop of the tick.
+		id, kind, err = w.claim(ctx, lease, exhausted, true)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -370,6 +429,30 @@ func (w *Worker) job(ctx context.Context, exhausted []string) (kind string, jobE
 		return "", claimError{err}
 	}
 	return kind, w.run(ctx, id, kind, lease)
+}
+
+// errFuelClaimHeld reports a claim of a Core capture of a Fuel file that was
+// rolled back because Contracts no longer held right before its commit.
+var errFuelClaimHeld = errors.New("claim of a Fuel capture held back")
+
+// claim leases one due job, and no Core capture of a Fuel file when holdFuel
+// is set. A claim charges one of the job's attempts, so the claim of a Fuel
+// capture commits only if Contracts still holds right before the commit; a
+// claim held back this way rolls back with errFuelClaimHeld, charging nothing.
+func (w *Worker) claim(ctx context.Context, lease string, exhausted []string, holdFuel bool) (id, kind string, err error) {
+	tx, err := w.Pool.Begin(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var fuelCapture bool
+	if err = tx.QueryRow(ctx, `WITH candidate AS(SELECT j.id FROM core.jobs j WHERE NOT (kind=ANY($2::text[])) AND NOT ($3::boolean AND kind='capture_ocr' AND module_id='fuel') AND kind NOT IN('energy_adapter','notification_push_v1','pantry_notification_scan_v1','pantry_low_stock_scan_v1','fuel_notification_scan_v1','finance_notification_scan_v1','meter_notification_scan_v1','document_notification_scan_v1','mealplan_notification_scan_v1','security_notification_source_v1') AND ((state='pending' AND available_at<=now()) OR (state='running' AND lease_until<now())) AND attempts<max_attempts AND (module_id IS NULL OR EXISTS(SELECT 1 FROM core.module_states m WHERE m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation)) ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE core.jobs j SET state='running',lease_token=$1,lease_until=now()+interval '60 seconds',attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.kind,j.kind='capture_ocr' AND j.module_id IS NOT DISTINCT FROM 'fuel'`, lease, exhausted, holdFuel).Scan(&id, &kind, &fuelCapture); err != nil {
+		return "", "", err
+	}
+	if fuelCapture && w.fuelHeld() {
+		return "", "", errFuelClaimHeld
+	}
+	return id, kind, tx.Commit(ctx)
 }
 
 // run executes one claimed job and records a failure (including a panic) so the
@@ -458,13 +541,11 @@ func (w *Worker) run(ctx context.Context, id, kind, lease string) (jobErr error)
 	if err = expireJobs(ctx, tx); err != nil {
 		return err
 	}
-	if err = reviewCaptures(ctx, tx, nil, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."); err != nil {
-		return err
-	}
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", id, lease); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	// The recovery comes last: its Fuel recheck must run right before the commit.
+	return w.commitReviewingFailedCaptures(ctx, tx, nil)
 }
 
 func prunePantryDrafts(ctx context.Context, tx pgx.Tx) error {
@@ -541,10 +622,7 @@ func (w *Worker) failJob(ctx context.Context, id, lease string) error {
 	if err = recordJobFailure(ctx, tx, id, "worker_job_failed"); err != nil {
 		return err
 	}
-	if err = reviewCaptures(ctx, tx, &id, "failed", "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return w.commitReviewingFailedCaptures(ctx, tx, &id)
 }
 
 // Lease churn is operational state, but terminal job failures are retained as
@@ -600,18 +678,55 @@ func expireJobs(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// The caller holds the household barrier, so pause/purge cannot invalidate the
-// generation or attachment between checking the job and exposing manual review.
-func reviewCaptures(ctx context.Context, tx pgx.Tx, jobID *string, state, message string) error {
+// commitReviewingFailedCaptures opens manual review for the captures whose
+// recognition job failed, the capture of jobID when it is set, otherwise every
+// one, and commits tx. Core captures of Fuel files are reviewed in a savepoint
+// that is rolled back if Contracts no longer holds right before the commit, so
+// a verdict withdrawn before or meanwhile leaves them extracting for a later
+// housekeeping run with a current pass, while the rest of tx, other captures
+// and the job bookkeeping included, still commits. The savepoint is never
+// released: the commit right after the verdict covers it.
+func (w *Worker) commitReviewingFailedCaptures(ctx context.Context, tx pgx.Tx, jobID *string) error {
+	const message = "Texterkennung fehlgeschlagen. Werte bitte manuell prüfen."
+	if err := reviewCaptures(ctx, tx, jobID, "failed", message, false); err != nil {
+		return err
+	}
+	if w.fuelHeld() {
+		return tx.Commit(ctx)
+	}
+	fuel, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if err = reviewCaptures(ctx, fuel, jobID, "failed", message, true); err != nil {
+		return err
+	}
+	if w.fuelHeld() {
+		// A failed rollback must fail the caller too, or the commit would keep
+		// the Fuel reviews.
+		if err = fuel.Rollback(ctx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// reviewCaptures opens manual review for the extracting captures whose
+// recognition job is in state: the capture of jobID when it is set, otherwise
+// every one. fuel selects the Core captures of Fuel files, or every other
+// capture when false. The caller holds the household barrier, so pause/purge
+// cannot invalidate the generation or attachment between checking the job and
+// exposing manual review.
+func reviewCaptures(ctx context.Context, tx pgx.Tx, jobID *string, state, message string, fuel bool) error {
 	_, err := tx.Exec(ctx, `UPDATE core.capture_jobs c SET state='review',source_text=$3
 		FROM core.jobs j,core.module_states m,core.attachments a
-		WHERE ($1::uuid IS NULL OR j.id=$1) AND j.kind='capture_ocr' AND j.state=$2
+		WHERE ($1::uuid IS NULL OR j.id=$1) AND j.kind='capture_ocr' AND j.state=$2 AND (c.module_id='fuel')=$4::boolean
 		AND c.id::text=j.payload->>'capture_id' AND c.state='extracting'
 		AND c.household_id=j.household_id AND c.module_id=j.module_id AND c.module_generation=j.module_generation
 		AND m.household_id=c.household_id AND m.module_id=c.module_id AND m.state='enabled' AND m.data_generation=c.module_generation
 		AND a.id=c.source_attachment_id AND a.household_id=c.household_id AND a.module_id=c.module_id
 		AND a.module_generation=c.module_generation AND a.state='ready'
 		AND NOT EXISTS(SELECT 1 FROM core.finance_origin_resources f WHERE f.household_id=c.household_id
-		AND f.resource_type='capture' AND f.resource_id=c.id)`, jobID, state, message)
+		AND f.resource_type='capture' AND f.resource_id=c.id)`, jobID, state, message, fuel)
 	return err
 }

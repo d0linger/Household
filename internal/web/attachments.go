@@ -109,10 +109,22 @@ func waitParseSlot(ctx context.Context, pool chan struct{}) bool {
 	select {
 	case pool <- struct{}{}:
 		return true
+	default:
+	}
+	if parseSlotHook != nil {
+		parseSlotHook(pool)
+	}
+	select {
+	case pool <- struct{}{}:
+		return true
 	case <-ctx.Done():
 		return false
 	}
 }
+
+// parseSlotHook lets tests observe a request about to wait for a slot of a
+// full pool; it is nil in production.
+var parseSlotHook func(pool chan struct{})
 
 // multipartForm reports whether ParseMultipartForm reads r's body as a
 // multipart form.
@@ -561,6 +573,12 @@ func (s *Server) openDownload(r *http.Request) (file *os.File, name, kind string
 	if err != nil {
 		return nil, "", "", err
 	}
+	// Only the Core lookup above names the owning module: a Fuel file follows
+	// the Fuel routes and is not served while the database contract is not
+	// known to hold.
+	if mid == "fuel" && !s.contractsPassed() {
+		return nil, "", "", errFuelContract
+	}
 	m, ok := s.Store.Module(mid)
 	if !ok {
 		return nil, "", "", store.ErrNotFound
@@ -643,6 +661,12 @@ func (s *Server) capturePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// A Fuel capture shows a vehicle and its recognized text: like a Fuel
+	// download, it waits for the database contract.
+	if mid == "fuel" && !s.contractsPassed() {
+		s.fail(w, r, errFuelContract)
+		return
+	}
 	m, known := s.Store.Module(mid)
 	st, enabled := s.Store.State(mid)
 	e, exists := m.Entity(entity)
@@ -687,6 +711,10 @@ func (s *Server) capturePage(w http.ResponseWriter, r *http.Request) {
 	}
 	p.References, err = s.references(r, e, p.Record)
 	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if p.Timezone, err = s.entityTimezone(r, e); err != nil {
 		s.fail(w, r, err)
 		return
 	}

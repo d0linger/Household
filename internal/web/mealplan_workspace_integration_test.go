@@ -396,6 +396,52 @@ func TestPlanningAtomicComponentsReplayAndCopyWithoutSource(t *testing.T) {
 	}
 }
 
+// TestPlanningRecipeMealWithoutComponentsDropsRecipeLinks removes the last
+// component of a recipe meal. Its recipe link goes with it, as the link of
+// every other removed component does.
+func TestPlanningRecipeMealWithoutComponentsDropsRecipeLinks(t *testing.T) {
+	f, pid := planningFixture(t)
+	rid := recipeSave(t, f, "", recipeInput(t, f))
+	source, err := f.app.Store.PlanningSource(f.ctx, f.identity, rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep, cook := int64(5), int64(15)
+	in := planningInput(t, f, pid)
+	in.Action = "save"
+	in.Meal = store.PlanningMealInput{Title: "Recipe meal losing its component", PlannedOn: "2026-10-25", Slot: "dinner", Kind: "recipe", Status: "planned", Servings: "2"}
+	in.Components = []store.PlanningComponentInput{{SourceVersionID: store.String(source["source_version_id"]), SourceGeneration: store.Int(source["source_generation"]), Servings: "2", PrepMinutes: &prep, CookMinutes: &cook}}
+	mid := store.String(planningMutation(t, f, pid, in)["meal_id"])
+	links := func() int {
+		t.Helper()
+		var count int
+		if err := f.owner.QueryRow(f.ctx, `SELECT count(*) FROM core.resource_links WHERE household_id=$1 AND source_module='mealplan'
+ AND source_type='meals' AND source_id=$2 AND relation='meal_recipe'`, f.identity.HouseholdID, mid).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if count := links(); count != 1 {
+		t.Fatalf("recipe meal with one component has %d recipe links", count)
+	}
+	meal, err := f.app.Store.PlanningMeal(f.ctx, f.identity, pid, mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := planningInput(t, f, pid)
+	update.Action = "save"
+	update.MealID = mid
+	update.Version = meal.Version
+	update.Meal = in.Meal
+	planningMutation(t, f, pid, update)
+	if meal, err = f.app.Store.PlanningMeal(f.ctx, f.identity, pid, mid); err != nil || len(meal.Components) != 0 {
+		t.Fatal("recipe meal kept a removed component", meal, err)
+	}
+	if count := links(); count != 0 {
+		t.Fatalf("recipe meal without components keeps %d recipe links", count)
+	}
+}
+
 func TestPlanningSwapFullWindowsAndConcurrentVersion(t *testing.T) {
 	f, pid := planningFixture(t)
 	for _, day := range []string{"2026-10-22", "2026-10-29"} {

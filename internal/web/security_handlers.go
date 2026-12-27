@@ -13,6 +13,7 @@ import (
 	"household/internal/store"
 	"household/internal/value"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -172,7 +173,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	defer rollbackRequest(r, tx)
 	if _, err = tx.Exec(r.Context(), "SELECT id FROM core.households WHERE id=$1 FOR UPDATE", id.HouseholdID); err != nil {
 		s.fail(w, r, err)
 		return
@@ -234,7 +235,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	defer rollbackRequest(r, tx)
 	if _, err = tx.Exec(r.Context(), "SELECT id FROM core.households WHERE id=$1 FOR UPDATE", id.HouseholdID); err != nil {
 		s.fail(w, r, err)
 		return
@@ -247,6 +248,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	var oldDisabled bool
 	if err = tx.QueryRow(r.Context(), `SELECT m.role,u.disabled_at IS NOT NULL FROM core.memberships m JOIN core.users u ON u.id=m.user_id
  WHERE m.household_id=$1 AND m.user_id=$2 FOR UPDATE OF m,u`, id.HouseholdID, target).Scan(&oldRole, &oldDisabled); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Unknown ids and accounts of other households look the same.
+			err = store.ErrNotFound
+		}
 		s.fail(w, r, err)
 		return
 	}

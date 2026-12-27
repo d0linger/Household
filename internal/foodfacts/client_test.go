@@ -91,7 +91,9 @@ func TestProductionTransportDisablesProxyRedirectAndPrivateDNS(t *testing.T) {
 	if !errors.Is(client.client.CheckRedirect(nil, nil), http.ErrUseLastResponse) || client.client.Timeout != 4*time.Second {
 		t.Fatal("redirect or total timeout changed")
 	}
-	for _, raw := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.1.1", "192.0.2.1", "198.18.0.1", "203.0.113.1", "240.1.2.3", "::1", "::ffff:127.0.0.1", "fc00::1", "fe80::1", "2001:db8::1", "64:ff9b::7f00:1", "2002:7f00:1::"} {
+	for _, raw := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.1.1", "192.0.2.1", "198.18.0.1", "203.0.113.1", "240.1.2.3", "::1", "::ffff:127.0.0.1", "fc00::1", "fe80::1", "2001:db8::1", "64:ff9b::7f00:1", "2002:7f00:1::",
+		// Reserved IPv6 ranges that IsGlobalUnicast does not exclude.
+		"::7f00:1", "2001:2::1", "2001:20::1", "3fff::1", "5f00::1", "fec0::1", "4000::1"} {
 		if publicAddress(netip.MustParseAddr(raw)) {
 			t.Fatal("non-public address accepted", raw)
 		}

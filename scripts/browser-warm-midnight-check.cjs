@@ -87,8 +87,10 @@ async function reflow(page, label) {
         await page.evaluate(()=>HouseholdTheme.apply('light'));
         await reflow(page,locale+'/'+item.name+'/'+width);
         if(item.name==='admin-modules' && [1440,390].includes(width)){
-          const columns=await page.locator('#settings-modules').evaluate(grid=>getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length);
-          must(columns===(width===1440?3:1),'Admin modules occupy the expected columns at '+width);
+          // Since the compact settings screens the modules view is one list at
+          // every width; count the columns the cards actually occupy.
+          const columns=await page.locator('#settings-modules .module-card').evaluateAll(cards=>new Set(cards.map(card=>Math.round(card.getBoundingClientRect().left))).size);
+          must(columns===1,'Admin modules occupy the expected columns at '+width);
         }
         if(item.name==='today' && width===390){
           const aligned=await page.evaluate(()=>Math.abs(document.querySelector('.mobile-brand').getBoundingClientRect().top+document.querySelector('.mobile-brand').offsetHeight/2-document.querySelector('.navigation-trigger').getBoundingClientRect().top-document.querySelector('.navigation-trigger').offsetHeight/2)<6);

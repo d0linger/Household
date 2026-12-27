@@ -307,7 +307,7 @@ html,body{overflow-x:clip}
  --card-radius:18px;
 }
 :root:is([data-theme=pink-light],[data-theme=pink-dark]){--nav-selection:linear-gradient(125deg,#ffb1db,#e993c4);--nav-selection-text:#39112a}
-.sidebar{--ground:var(--nav-ground);--ink:var(--nav-ink);--muted:var(--nav-muted);--line:var(--nav-line);--accent:var(--nav-ink);--soft:var(--nav-selected);background:var(--nav-material);color:var(--ink);isolation:isolate;padding-inline:12px}
+.sidebar{--ground:var(--nav-ground);--ink:var(--nav-ink);--muted:var(--nav-muted);--line:var(--nav-line);--accent:var(--nav-ink);--brand-accent:var(--nav-selected);--soft:var(--nav-selected);background:var(--nav-material);color:var(--ink);isolation:isolate;padding-inline:12px}
 .sidebar .brand,.mobile-brand{font-family:var(--font-display);font-weight:600;letter-spacing:-.045em}
 .sidebar .brand{font-size:clamp(23px,1.85vw,28px);padding-inline:8px;gap:8px}
 .brand .logo,.mobile-brand .logo{background:none;color:inherit;flex:none;width:33px;height:33px}
@@ -449,7 +449,7 @@ body:has(main .editorial-kicker) .shell-kicker{visibility:hidden}
  .shopping-board #shopping-message{margin:2px 0;min-height:0;font-size:.875rem}
  .shopping-board #shopping-items:not(:empty){padding:8px 12px}
  .shopping-board .shopping-group:first-child{margin-top:0}
- body:is([data-module=recipes],[data-module=shopping]) .topbar{--ground:var(--nav-ground);--ink:var(--nav-ink);--muted:var(--nav-muted);--line:var(--nav-line);--accent:var(--nav-ink);--soft:var(--nav-ground);background:var(--nav-material);color:var(--ink)}
+ body:is([data-module=recipes],[data-module=shopping]) .topbar{--ground:var(--nav-ground);--ink:var(--nav-ink);--muted:var(--nav-muted);--line:var(--nav-line);--accent:var(--nav-ink);--brand-accent:var(--nav-selected);--soft:var(--nav-ground);background:var(--nav-material);color:var(--ink)}
 }
 
 @media(max-width:760px){
@@ -461,7 +461,6 @@ body:has(main .editorial-kicker) .shell-kicker{visibility:hidden}
  .shopping-board .shopping-controls{display:flex;align-items:center;justify-content:space-between;gap:6px}
  .shopping-board .shopping-controls>details[open]{flex:1;min-width:0}
 }
-.sidebar .logo,.topbar .logo{--brand-accent:var(--nav-selected)}
 /* brand-mark.js picks one of four marks. Without it, Leaf roof shows. */
 .logo use{display:none}
 :root:not([data-brand-mark]) .logo [data-mark="leaf"],

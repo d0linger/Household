@@ -59,6 +59,12 @@ func TestShoppingMergeExactReplayAndPreview(t *testing.T) {
 	if err != nil || amount != "4.000000" || count != 1 || projections != 1 || semantic != 1 || deleted != 1 {
 		t.Fatalf("merge audit/projection/atomicity: %s/%d/%d/%d/%d/%v", amount, count, projections, semantic, deleted, err)
 	}
+	// The merged-away item announces its removal once, like any item delete.
+	var removals int
+	if err = f.owner.QueryRow(f.ctx, `SELECT count(*) FROM core.outbox_events WHERE module_id='shopping' AND payload->>'entity'='items'
+ AND payload->>'id'=$1 AND payload->'shopping'->>'kind'='item_deleted' AND payload->'shopping'->'list_ids'->>0=$2`, b["id"], l["id"]).Scan(&removals); err != nil || removals != 1 {
+		t.Fatalf("merged-away item deletion events: %d/%v", removals, err)
+	}
 	if _, err = f.app.Store.Action(f.ctx, f.identity, m, e, store.String(a["id"]), "merge", value.UUID(), value.UUID(), mutation); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("stale merge accepted: %v", err)
 	}
