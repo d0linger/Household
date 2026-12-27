@@ -64,9 +64,10 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
  async function retry(){if(!S.pending)return;S.requesting=true;const p=S.pending,unsure=()=>{if(!/_preview$/.test(p.body.action)){p.uncertain=true;holdEditors();}else if(S.pending===p)S.pending=null;};try{let r;try{r=await fetch('/api/v1/documents/commands',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':p.key},body:JSON.stringify(p.body),cache:'no-store'});}catch(error){unsure();throw error;}const body=await r.json().catch(()=>null);if(r.ok&&!body){unsure();throw new Error(/_preview$/.test(p.body.action)?_householdText_documents_workspace_js("Antwort konnte nicht gelesen werden."):_householdText_documents_workspace_js("Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden."));}if(!r.ok){if(r.status<500&&!p.uncertain&&S.pending===p){S.pending=null;S.refused=p;}else unsure();throw new Error(body?.error||body?.message||(!body&&S.pending===p?_householdText_documents_workspace_js("Antwort unlesbar. Unverändert wiederholen."):_householdText_documents_workspace_js("Vorgang abgewiesen (")+r.status+_householdText_documents_workspace_js("). Aktuellen Stand prüfen.")));}S.pending=null;holdEditors();if(body.document?.id&&body.document.id===S.detail?.id){if(S.kept===p.body.version)S.kept=body.document.version;if(S.detail.version===p.body.version)S.detail.version=body.document.version;}$('error').hidden=true;say(_householdText_documents_workspace_js("Vorgang gespeichert."));if(p.after)await p.after(body);return body;}finally{S.requesting=false;}}
  // While a command's outcome is uncertain, the open editors are frozen: a confirmed retry finishes like a first success and
  // may close its editor, so a change typed in the meantime could not be sent and would be lost. The refusal of new commands
- // in send() covers editors opened later. Only controls frozen here are released again.
+ // in send() covers editors opened later. A control marked whileUncertain, such as discarding the notification draft whose
+ // own outcome is open, stays usable. Only controls frozen here are released again.
  const editors=new Set();let frozen=[];
- function holdEditors(){if(S.pending?.uncertain){for(const form of editors){if(!form.isConnected){editors.delete(form);continue;}for(const control of form.elements)if(!control.disabled){control.disabled=true;frozen.push(control);}}}else{for(const control of frozen)control.disabled=false;frozen=[];}}
+ function holdEditors(){if(S.pending?.uncertain){for(const form of editors){if(!form.isConnected){editors.delete(form);continue;}for(const control of form.elements)if(!control.disabled&&control.dataset?.whileUncertain===undefined){control.disabled=true;frozen.push(control);}}}else{for(const control of frozen)control.disabled=false;frozen=[];}}
  function dirty(form){editors.add(form);const mark=()=>{dirtyForms.add(form);};form.addEventListener('input',mark);form.addEventListener('change',mark);}
  function clean(form){dirtyForms.delete(form);}
  function empty(host,title,text){const e=el('section',undefined,'doc-empty');e.append(el('h2',title),el('p',text));host.append(e);}
@@ -172,8 +173,8 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
    if(own(S.pending)||own(S.refused)){S.pending=null;S.refused=null;holdEditors();$('error').hidden=true;$('retry').hidden=true;}
    close();
   });
-  actions.append(save,discard);form.append(actions);
-  form.addEventListener('input',()=>{S.notificationDirty=true;});form.addEventListener('change',()=>{S.notificationDirty=true;});
+  discard.dataset.whileUncertain='';actions.append(save,discard);form.append(actions);
+  form.addEventListener('input',()=>{S.notificationDirty=true;});form.addEventListener('change',()=>{S.notificationDirty=true;});editors.add(form);
   form.addEventListener('submit',event=>{
    event.preventDefault();if(submitting||S.requesting)return;
    submitting=true;for(const control of form.elements)control.disabled=true;form.setAttribute('aria-busy','true');
@@ -187,7 +188,7 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
       deadline.notification_enabled=on;deadline.notification_responsible_name=member?.name;
       deadline.notification_responsible_username=member?.username;
       deadlineNotificationSummary(host.querySelector('[data-deadline-notification-summary]'),deadline);close();});
-    }finally{submitting=false;for(const control of form.elements)control.disabled=false;form.setAttribute('aria-busy','false');}
+    }finally{submitting=false;for(const control of form.elements)control.disabled=false;holdEditors();form.setAttribute('aria-busy','false');}
    });
   });
   host.append(form);person.control.focus();form.scrollIntoView({block:'nearest'});

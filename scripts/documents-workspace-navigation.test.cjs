@@ -427,6 +427,19 @@ test('Discarding a notification draft whose save was refused closes that refusal
  assert.equal(ui.error,null,'The refusal belonged to the discarded draft');
  assert.equal(ui.buttons('Fristhinweise speichern').length,0);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,false);
 });
+test('An uncertain notification save freezes its draft, which can still be discarded, and a confirmed retry closes it',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
+ assert.ok(ui.retryShown,'The uncertain save can be repeated');
+ assert.equal(ui.field('notification_enabled').disabled,true,'The draft cannot change while its outcome is unknown');
+ assert.equal(ui.buttons('Eingaben verwerfen')[0].disabled,false,'The draft whose outcome is open can still be discarded');
+ await ui.press('doc-retry');
+ assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed retry closes the draft like a first success');
+ assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,true);
+ assert.equal(ui.field('title').disabled,false,'The confirmed outcome releases the other editors');
+});
 test('Discarding a notification draft leaves the refusal of another command visible',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
