@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"household/internal/audit"
 	"household/internal/auth"
+	"household/internal/backupplan"
 	"household/internal/buildinfo"
 	"household/internal/i18n"
 	"household/internal/metrics"
@@ -41,6 +41,11 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, binding, us
 	s.render(w, r, p)
 }
 
+// signInRefused answers every refused first sign-in step alike, whether
+// the account is unknown, disabled or the password is wrong. The second
+// step has its own message about the code.
+const signInRefused = "Benutzername oder Passwort stimmt nicht."
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.fail(w, r, store.Invalid{Message: "ungültiges Formular"})
@@ -54,7 +59,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	password, code, factor := r.FormValue("password"), r.FormValue("code"), r.FormValue("factor")
 	if len(username) > auth.MaxUsernameLength || len(password) > 72 || len(code) > 64 {
-		s.renderLogin(w, r, challenge.Value, "", "", auth.ErrCredentials.Error(), http.StatusUnauthorized)
+		s.renderLogin(w, r, challenge.Value, "", "", signInRefused, http.StatusUnauthorized)
 		return
 	}
 	var raw string
@@ -75,7 +80,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.renderLogin(w, r, challenge.Value, username, factor, err.Error(), http.StatusTooManyRequests)
 	case errors.Is(err, auth.ErrCredentials):
 		metrics.Default.Inc("household_login_failures_total")
-		message := auth.ErrCredentials.Error()
+		message := signInRefused
 		if factor != "" {
 			message = "Der Sicherheitscode ist ungültig oder wurde bereits verwendet."
 		}
@@ -105,12 +110,30 @@ func (s *Server) passwordPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, p)
 }
 func (s *Server) password(w http.ResponseWriter, r *http.Request) {
-	if err := s.Auth.ChangePassword(r.Context(), identity(r), r.FormValue("current"), r.FormValue("next"), s.rejectBreachedPassword); err != nil {
+	err := s.Auth.ChangePassword(r.Context(), identity(r), r.FormValue("current"), r.FormValue("next"), s.rejectBreachedPassword)
+	if err == nil {
+		http.SetCookie(w, s.cookie(s.cookieName(), "", -1, time.Time{}))
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	// A refused attempt keeps the form and shows the error at its field;
+	// neither password is written back into the page.
+	field, status, message := "", 0, ""
+	var rejection auth.Rejection
+	switch {
+	case errors.Is(err, auth.ErrCredentials):
+		field, status, message = "current", http.StatusUnauthorized, "Das aktuelle Passwort stimmt nicht."
+	case errors.As(err, &rejection):
+		field, status, message = "next", http.StatusUnprocessableEntity, string(rejection)
+	}
+	if status == 0 || strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
 		s.fail(w, r, err)
 		return
 	}
-	http.SetCookie(w, s.cookie(s.cookieName(), "", -1, time.Time{}))
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
+	p := s.page(r, "Passwort ändern")
+	p.View = "password"
+	p.Error, p.Extra = message, field
+	s.renderStatus(w, r, p, status)
 }
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	s.today(w, r)
@@ -144,8 +167,9 @@ func (s *Server) modulePage(w http.ResponseWriter, r *http.Request) {
 		page = 0
 	}
 	query := r.URL.Query().Get("q")
-	if len(query) > 100 {
-		query = query[:100]
+	if !value.ValidSearch(query) {
+		s.fail(w, r, errInvalidSearch)
+		return
 	}
 	rows, err := s.Store.List(r.Context(), identity(r), m, e, query, 50, page*50)
 	if err != nil {
@@ -173,6 +197,10 @@ func (s *Server) modulePage(w http.ResponseWriter, r *http.Request) {
 	if identity(r).CanWrite() {
 		p.References, err = s.references(r, e, p.Record)
 		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if p.Timezone, err = s.entityTimezone(r, e); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -204,6 +232,10 @@ func (s *Server) detailPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p.References, err = s.references(r, e, p.Record)
 	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if p.Timezone, err = s.entityTimezone(r, e); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -260,6 +292,10 @@ func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if !value.ValidSearch(r.URL.Query().Get("q")) {
+		s.fail(w, r, errInvalidSearch)
+		return
+	}
 	rows, err := s.Store.List(r.Context(), identity(r), m, e, r.URL.Query().Get("q"), 100, offset)
 	if err != nil {
 		s.fail(w, r, err)
@@ -443,6 +479,10 @@ func (s *Server) referencesAPI(w http.ResponseWriter, r *http.Request) {
 	m, e, err := s.resolve(r)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if !value.ValidSearch(r.URL.Query().Get("q")) {
+		s.fail(w, r, errInvalidSearch)
 		return
 	}
 	records, err := s.Store.List(r.Context(), identity(r), m, e, r.URL.Query().Get("q"), 100, 0)
@@ -652,7 +692,8 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	_, err := audit.Exec(r.Context(), s.Pool, "UPDATE core.notifications SET read_at=coalesce(read_at,now()) WHERE id=$1 AND user_id=$2 AND module_id IS DISTINCT FROM 'expenses'", r.PathValue("id"), identity(r).UserID)
+	id := identity(r)
+	_, err := audit.Exec(r.Context(), s.Pool, "UPDATE core.notifications SET read_at=coalesce(read_at,now()) WHERE id=$1 AND user_id=$2 AND household_id=$3 AND module_id IS DISTINCT FROM 'expenses'", r.PathValue("id"), id.UserID, id.HouseholdID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -660,18 +701,32 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/notifications", http.StatusSeeOther)
 }
 
+// purgeBackupReference reports whether reference can name a verified backup
+// run: its UUID or its full snapshot ID, the two forms the owner purge
+// command matches. Anything else could never authorize a purge.
+func purgeBackupReference(reference string) bool {
+	return value.ValidUUID(reference) || backupplan.ValidSnapshot(reference)
+}
+
 func (s *Server) requestPurge(w http.ResponseWriter, r *http.Request) {
 	id := identity(r)
 	mid := r.PathValue("module")
-	if id.Role != "admin" || !id.Recent() {
+	if id.Role != "admin" {
 		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	if !id.Recent() {
+		s.fail(w, r, auth.ErrRecent)
 		return
 	}
 	if _, ok := s.Store.Module(mid); !ok {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	if r.FormValue("confirm") != mid || r.FormValue("backup_reference") == "" {
+	// Run IDs and snapshot IDs are stored in lower case; pasted IDs may carry
+	// surrounding whitespace or upper case.
+	reference := strings.ToLower(strings.TrimSpace(r.FormValue("backup_reference")))
+	if r.FormValue("confirm") != mid || !purgeBackupReference(reference) {
 		s.fail(w, r, store.Invalid{Message: "Modulkennung und geprüften Wiederherstellungspunkt angeben"})
 		return
 	}
@@ -685,12 +740,14 @@ func (s *Server) requestPurge(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	if err = auth.LockSession(r.Context(), tx, id); err != nil {
-		s.fail(w, r, store.ErrForbidden)
+	defer rollbackRequest(r, tx)
+	// Freshness is rechecked under the session lock: the identity was loaded
+	// before the transaction began.
+	if err = auth.LockRecentSession(r.Context(), tx, id); err != nil {
+		s.fail(w, r, err)
 		return
 	}
-	_, err = tx.Exec(r.Context(), "INSERT INTO core.module_purge_requests(household_id,module_id,expected_generation,requested_by,backup_reference) VALUES($1,$2,$3,$4,$5)", id.HouseholdID, mid, states[mid].Generation, id.UserID, r.FormValue("backup_reference"))
+	_, err = tx.Exec(r.Context(), "INSERT INTO core.module_purge_requests(household_id,module_id,expected_generation,requested_by,backup_reference) VALUES($1,$2,$3,$4,$5)", id.HouseholdID, mid, states[mid].Generation, id.UserID, reference)
 	if err == nil {
 		err = tx.Commit(r.Context())
 	}
@@ -729,13 +786,9 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result["months"] = months
-	case "meters":
-		readings, err := s.Store.MeterConsumption(r.Context(), identity(r))
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		result["consumption"] = readings
+	// Meters has no legacy summary: consecutive device readings cannot be
+	// subtracted across registers, measurement kinds or device periods. The
+	// Energy workspace computes consumption per register from its intervals.
 	case "fuel":
 		rows, err := s.Pool.Query(r.Context(), `SELECT f.id,f.vehicle_id,f.odometer_series_id,f.occurred_on,f.odometer::text,f.quantity::text,f.full_tank,f.previous_fill_missing,f.fuel_type,f.total_minor,v.name,s.reason,s.started_on FROM fuel.fillups f JOIN fuel.vehicles v ON v.household_id=f.household_id AND v.id=f.vehicle_id JOIN fuel.odometer_series s ON s.household_id=f.household_id AND s.id=f.odometer_series_id WHERE f.household_id=$1 ORDER BY f.vehicle_id,f.odometer_series_id,f.occurred_on,f.odometer,f.id LIMIT $2`, identity(r).HouseholdID, store.ReportHistoryLimit+1)
 		if err != nil {
@@ -770,6 +823,3 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
-
-var _ = errors.Is
-var _ = fmt.Sprint

@@ -5,7 +5,7 @@ const _householdText_recipe_import_review_js = (source, ...args) => { const i18n
  const root=document.getElementById('recipe-import-review');if(!root)return;
  const $=id=>document.getElementById(id),text=value=>value==null?'':String(value),node=(tag,value)=>{const el=document.createElement(tag);if(value!==undefined)el.textContent=text(value);return el;};
  function quantity(value){const raw=text(value);if(!/^-?\d+(?:\.\d+)?$/.test(raw))return raw;const parts=raw.split('.'),fraction=(parts[1]||'').replace(/0+$/,'');return parts[0]+(fraction?','+fraction:'');}
- const unit=value=>({piece:_householdText_recipe_import_review_js("Stk."),portion:_householdText_recipe_import_review_js("Portionen"),tsp:'TL',tbsp:'EL'}[value]||text(value));
+ const unit=value=>({piece:_householdText_recipe_import_review_js("Stk."),portion:_householdText_recipe_import_review_js("Portionen"),tsp:_householdText_recipe_import_review_js("TL"),tbsp:_householdText_recipe_import_review_js("EL")}[value]||text(value));
  function expiry(value){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'short',timeStyle:'short'}):_householdText_recipe_import_review_js("Ablauf laut Server");}
  const writable=root.dataset.writable==='true',generation=Number(root.dataset.generation),csrf=()=>document.querySelector('meta[name="csrf-token"]')?.content||'';
  let batch=null,choice=null,returnFocus=null,busy=false;const pending=new Map();

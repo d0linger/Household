@@ -11,7 +11,7 @@
  <section id="so-generation" class="notice" hidden><h2>{{t "Früherer Einkaufsstand"}}</h2><p>{{t "Alte Kopien werden nicht mit einer neuen Modul-Generation verbunden. Alte Gerätekopien ausdrücklich löschen und danach neu auswählen."}}</p><button id="so-discard" type="button" class="danger">{{t "Alte Shopping-Lesekopien löschen"}}</button></section>
  <section id="so-selection" class="panel" data-shopping-private hidden>
   <h2 tabindex="-1" id="so-selection-title">{{t "Aktuelle Listen ausdrücklich wählen"}}</h2>
-  <label>{{t "Einkaufslisten suchen"}}<input id="so-search" type="search" maxlength="300" autocomplete="off"></label><div class="se-actions"><button id="so-find" type="button">{{t "Listen suchen"}}</button><button id="so-options-more" type="button" hidden>{{t "Weitere Treffer"}}</button></div>
+  <label>{{t "Einkaufslisten suchen"}}<input id="so-search" type="search" maxlength="100" autocomplete="off"></label><div class="se-actions"><button id="so-find" type="button">{{t "Listen suchen"}}</button><button id="so-options-more" type="button" hidden>{{t "Weitere Treffer"}}</button></div>
   <div id="so-options" class="se-rows"></div><p id="so-selection-count" role="status"></p>
   <label class="check-label"><input id="so-consent" type="checkbox">{{t "Diese vollständigen Listen einschließlich Artikelnotizen und angezeigter Zuständigkeiten auf diesem privaten Gerät speichern."}}</label>
   <button id="so-save" type="button" class="primary">{{t "Gewählte Listen vollständig speichern"}}</button>
@@ -20,7 +20,7 @@
  <section id="so-view" class="panel" data-shopping-private hidden>
   <h2 id="so-title" tabindex="-1"></h2><p class="notice">{{t "Gespeicherte Lesekopie · Serverstand nicht bestätigt. Angezeigte Erledigungen und Verfügbarkeiten gelten nur für diesen gespeicherten Stand."}}</p>
   <p id="so-asof" class="se-time"></p><p id="so-expiry" class="se-time"></p><p id="so-flags"></p>
-  <label>{{t "Nur diese gespeicherte Liste durchsuchen"}}<input id="so-filter" type="search" maxlength="300"></label>
+  <label>{{t "Nur diese gespeicherte Liste durchsuchen"}}<input id="so-filter" type="search" maxlength="100"></label>
   <div id="so-items" class="se-rows"></div><p id="so-page-note" role="status"></p>
   <div class="se-actions"><button id="so-previous" type="button" hidden>{{t "Vorherige gespeicherte Artikel"}}</button><button id="so-next" type="button" hidden>{{t "Weitere gespeicherte Artikel"}}</button></div>
   <div class="se-actions"><a id="so-online" class="button" href="/">{{t "Aktuelle Liste online öffnen"}}</a><button id="so-refresh-current" type="button">{{t "Diese Kopie aktuell neu abrufen"}}</button><button id="so-delete-current" class="danger" type="button">{{t "Nur diese Gerätekopie löschen"}}</button><button id="so-back" type="button">{{t "Zur gespeicherten Übersicht"}}</button></div>

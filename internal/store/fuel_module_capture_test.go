@@ -45,6 +45,55 @@ func TestFuelModuleCaptureReceiptRetainsExactSourceEvidence(t *testing.T) {
 	}
 }
 
+func TestFuelModuleCaptureReadsGermanDigitGrouping(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, text string
+		want             map[string]string
+		// ambiguous lists the candidates of a field that has no proposed value.
+		ambiguous map[string][]string
+	}{
+		// 123.456 is 123456 km grouped and 123.456 km as a decimal; an odometer
+		// may have up to six decimals, so neither reading is proposed alone.
+		{name: "receipt grouping", kind: "receipt", text: "KM-Stand: 123.456 km\nGesamt 1.234,56 EUR\nDiesel 12.345 l",
+			want:      map[string]string{"total_minor": "123456", "quantity": "12.345"},
+			ambiguous: map[string][]string{"odometer": {"123456", "123.456"}}},
+		{name: "receipt several groups", kind: "receipt", text: "Summe 1.234.567,89\nKilometerstand 1.234.567",
+			want: map[string]string{"total_minor": "123456789", "odometer": "1234567"}},
+		{name: "receipt ungrouped total", kind: "receipt", text: "Summe EUR 1234,56", want: map[string]string{"total_minor": "123456"}},
+		{name: "odometer display grouping", kind: "odometer", text: "123.456",
+			ambiguous: map[string][]string{"odometer": {"123456", "123.456"}}},
+		{name: "odometer several groups", kind: "odometer", text: "1.234.567", want: map[string]string{"odometer": "1234567"}},
+		{name: "odometer grouping with decimal comma", kind: "odometer", text: "123.456,7", want: map[string]string{"odometer": "123456.7"}},
+		{name: "odometer decimal point", kind: "odometer", text: "123.4", want: map[string]string{"odometer": "123.4"}},
+		{name: "odometer decimal comma", kind: "odometer", text: "123,456", want: map[string]string{"odometer": "123.456"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warnings, err := fuelModuleCaptureSuggestions(tc.kind, tc.text, fuelUnitAttachmentID, Record{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := got["values"].(Record)
+			candidates := got["candidates"].(map[string][]fuelCaptureCandidate)
+			codes := fuelUnitWarningCodes(warnings)
+			for field, want := range tc.want {
+				if values[field] != want || slices.Contains(codes, "ocr_ambiguous_"+field) {
+					t.Fatalf("%s = %#v with warnings %v; want %s", field, values[field], codes, want)
+				}
+			}
+			for field, want := range tc.ambiguous {
+				var proposed []string
+				for _, candidate := range candidates[field] {
+					proposed = append(proposed, candidate.Value)
+				}
+				if values[field] != nil || !slices.Equal(proposed, want) || !slices.Contains(codes, "ocr_ambiguous_"+field) {
+					t.Fatalf("%s = %#v, candidates %v, warnings %v; want no value, candidates %v and ocr_ambiguous_%s",
+						field, values[field], proposed, codes, want, field)
+				}
+			}
+		})
+	}
+}
+
 func TestFuelModuleCaptureAmbiguityNeverChoosesLastCandidate(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, field string

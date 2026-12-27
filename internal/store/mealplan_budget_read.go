@@ -178,7 +178,7 @@ func planningBundleCost(bundle RecipeBundle, servings string, sourceGeneration i
 		if blocked != "" {
 			catalog = nil
 		}
-		line, _, amount := recipeIngredientInsight(ingredient, catalog, selected, base, scope.ShoppingGeneration)
+		line, amount := recipeIngredientInsight(ingredient, catalog, selected, base, scope.ShoppingGeneration)
 		if blocked != "" {
 			line["status"] = blocked
 		}

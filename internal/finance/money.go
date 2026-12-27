@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"household/internal/value"
@@ -191,9 +190,4 @@ func StableID(parent, purpose string) string {
 	sum[8] = sum[8]&0x3f | 0x80
 	raw := hex.EncodeToString(sum[:16])
 	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:]
-}
-
-func CivilDate(raw string) bool {
-	parsed, err := time.Parse(time.DateOnly, raw)
-	return err == nil && parsed.Year() >= 1900 && parsed.Year() <= 2200
 }
