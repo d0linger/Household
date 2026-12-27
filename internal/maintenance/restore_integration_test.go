@@ -399,6 +399,44 @@ func TestRollbackReopensTheLiveDatabaseWhenItsRenameFails(t *testing.T) {
 	}
 }
 
+// A rollback whose maintenance connection drops after the live database was
+// closed to new sessions reopens it through a fresh connection: the dropped
+// connection can run nothing, and the app must not stay locked out until a
+// later recovery. The journal stays for that retry.
+func TestRollbackReopensTheLiveDatabaseWhenItsConnectionDrops(t *testing.T) {
+	f := newSwapFixture(t)
+	f.rename(t, f.stage, f.previous)
+	watch := f.watch()
+	var conn *pgx.Conn
+	// The rename is about to reach the server: end the maintenance
+	// connection's session, so the rename and every later statement on it fail.
+	watch.before[[2]string{f.live, f.stage}] = func(admin *pgx.Conn) error {
+		_, err := admin.Exec(f.ctx, "SELECT pg_terminate_backend($1)", conn.PgConn().PID())
+		return err
+	}
+	conn = f.restoreConn(t, watch)
+	rollback := restoreJournal{Job: f.job, Phase: "rollback", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := writeJournal(rollback); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.finishRollback(f.ctx, conn, rollback); err == nil {
+		t.Fatal("rollback succeeded although its connection dropped")
+	}
+	if !conn.IsClosed() {
+		t.Fatal("the maintenance connection survived; the test did not drop it")
+	}
+	if got := f.marker(t, f.live); got != "original" {
+		t.Fatalf("live database holds %q after the failed rollback, want it unchanged", got)
+	}
+	if !f.allowsConnections(t, f.live) {
+		t.Error("the live database still refuses sessions after the connection dropped")
+	}
+	if read, err := readJournal(); err != nil || read == nil {
+		t.Errorf("journal after the failed rollback: %+v, %v; want it kept", read, err)
+	}
+}
+
 // An undo whose result cannot be recorded keeps the journal, with the cause
 // of the failed switch, and the database names already put back. The next
 // recovery completes the undo and records that cause, not an interruption.

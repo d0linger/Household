@@ -182,6 +182,23 @@ func allowConnections(ctx context.Context, conn *pgx.Conn, name string, allow bo
 	return err
 }
 
+// reopenConnections lets sessions into name again after a failed step. The
+// failure may have been the maintenance connection itself, which then cannot
+// run the statement either, so a failed attempt is repeated on a fresh
+// connection with the same settings.
+func reopenConnections(ctx context.Context, conn *pgx.Conn, name string) error {
+	err := allowConnections(ctx, conn, name, true)
+	if err == nil {
+		return nil
+	}
+	fresh, connectErr := pgx.ConnectConfig(ctx, conn.Config())
+	if connectErr != nil {
+		return errors.Join(err, connectErr)
+	}
+	defer func() { _ = fresh.Close(context.WithoutCancel(ctx)) }()
+	return allowConnections(ctx, fresh, name, true)
+}
+
 // renameDatabase renames from → to after ending every session on from. A
 // session ended by pg_terminate_backend can linger briefly, so it retries.
 func renameDatabase(ctx context.Context, conn *pgx.Conn, from, to string) error {
@@ -1173,7 +1190,7 @@ func (s *Service) finishRollback(ctx context.Context, conn *pgx.Conn, j restoreJ
 			// retries the rollback.
 			reopenCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			return errors.Join(err, allowConnections(reopenCtx, conn, j.Live, true))
+			return errors.Join(err, reopenConnections(reopenCtx, conn, j.Live))
 		}
 		live, away = false, true
 	}
