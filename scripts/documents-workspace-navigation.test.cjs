@@ -475,30 +475,18 @@ test('Discarding a notification draft leaves the refusal of another command visi
  await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Eingaben verwerfen');
  assert.equal(ui.error,'Synthetic refusal','The refused review save is not the discarded draft');
 });
-test('A draft kept on the stored state while a save is uncertain stays frozen, also in its rebuilt fields',async()=>{
- const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
- ui.type('invoice_number','R-1');server.next.push({lost:'after'});await ui.click('Prüfung speichern');
- assert.ok(ui.retryShown,'The uncertain save can be repeated');assert.equal(ui.field('invoice_number').disabled,true);
- // Meanwhile member B corrects the invoice total, and the user keeps the draft on the stored state.
- Object.assign(server.docs.get('document-a'),{version:7,fields:{total_minor:4999,currency:'EUR'}});
- await ui.press('doc-current');await ui.click(keepOnShownState);
- assert.equal(ui.field('total_minor').disabled,true,'A rebuilt field cannot change while the outcome is unknown');
- assert.equal(ui.field('invoice_number').disabled,true);
- assert.ok(ui.retryShown,'The open outcome can still be settled by repeating the request');
-});
-test('A confirmed retry keeps the newer stored state that the draft was rebased on',async()=>{
+test('While a save is uncertain the stored state can be compared, but the draft is not rebased until the outcome is settled',async()=>{
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:100,currency:'EUR'}})]});await ui.settle();
  ui.type('invoice_number','R-1');server.next.push({lost:'after'});await ui.click('Prüfung speichern');
- assert.ok(ui.retryShown);
- // Member B changes the total after the lost save, and the user keeps the draft on that stored state.
+ assert.ok(ui.retryShown);assert.equal(ui.field('invoice_number').disabled,true);
+ // Member B changes the total after the lost save.
  const stored=server.docs.get('document-a');Object.assign(stored,{version:stored.version+1,fields:{...stored.fields,total_minor:200}});
- await ui.press('doc-current');await ui.click(keepOnShownState);
- assert.equal(ui.field('total_minor').value,'200');
+ await ui.press('doc-current');
+ assert.equal(ui.buttons(keepOnShownState).length,0,'A confirmed retry would finish on the draft it was sent from, so it is not rebased meanwhile');
+ assert.equal(ui.field('total_minor').disabled,true,'The draft stays frozen');
  await ui.press('doc-retry');
- // Member B changes the total again; the untouched total follows the stored state on the next conflict.
- Object.assign(stored,{version:stored.version+1,fields:{...stored.fields,total_minor:300}});
- ui.type('notes','Zweite Fassung');await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
- assert.equal(ui.field('total_minor').value,'300','The total the user never edited takes the newer stored value');
+ assert.equal(server.docs.get('document-a').fields.invoice_number,'R-1','The retry confirms the original save');
+ assert.equal(ui.field('total_minor').disabled,false,'The settled outcome releases the draft');
 });
 test('A kept type change names the other member’s newer field values that the save would drop',async()=>{
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();

@@ -361,3 +361,27 @@ test('copying twice within the reset delay still restores the original copy labe
   for (const [id, timer] of [...timers]) if (timer.delay === 2500) { timers.delete(id); timer.callback(); }
   assert.equal(copy.textContent, 'Kopieren');
 });
+
+test('two copies whose writes overlap leave one reset, owned by the later click', async () => {
+  const events = new Map(), timers = new Map(), writes = [];
+  let sequence = 0;
+  const document = {
+    activeElement: null,
+    addEventListener(name, handler) { events.set(name, handler); },
+    querySelector: selector => selector === '[data-backup-feedback]' ? {dataset: {}} : null,
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/backup.js'), 'utf8'), {
+    document, window: {}, navigator: {clipboard: {writeText: () => new Promise(resolve => writes.push(resolve))}}, AbortSignal,
+    setTimeout(callback, delay) { timers.set(++sequence, {callback, delay}); return sequence; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  const copy = {textContent: 'Kopieren', dataset: {copy: 'synthetic-recovery-value'}};
+  const click = () => events.get('click')({target: {closest: selector => selector === '[data-copy]' ? copy : null}});
+  const first = click(), second = click();
+  writes[1](); await second;
+  writes[0](); await first;
+  const resets = [...timers.values()].filter(timer => timer.delay === 2500);
+  assert.equal(resets.length, 1, 'Only the later copy schedules the reset');
+  resets[0].callback();
+  assert.equal(copy.textContent, 'Kopieren');
+});
