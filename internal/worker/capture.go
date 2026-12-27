@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"regexp"
@@ -122,17 +124,26 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE core.jobs j SET state='paused',lease_until=NULL,lease_token=NULL
+		var module string
+		err = tx.QueryRow(ctx, `UPDATE core.jobs j SET state='paused',lease_until=NULL,lease_token=NULL
 			FROM core.module_states m WHERE j.id=$1 AND j.lease_token=$2 AND j.state='running' AND j.lease_until>now()
-			AND m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation`, job, lease)
+			AND m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation
+			RETURNING j.module_id`, job, lease).Scan(&module)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen."); err != nil {
+		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen.", module == "fuel"); err != nil {
 			return err
+		}
+		if module == "fuel" && w.fuelHeld() {
+			// The Fuel contract verdict was withdrawn after the claim: publish
+			// nothing, as after recognition below. This is the only read of
+			// the verdict on this path, so the job and its capture are kept or
+			// rolled back together.
+			return nil
 		}
 		return tx.Commit(ctx)
 	}
@@ -153,7 +164,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.Open(key)
+	file, err := openSourceFile(root, key)
 	if err != nil {
 		return err
 	}
@@ -161,6 +172,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	ocrCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ocrCtx, "/usr/bin/tesseract", "stdin", "stdout", "-l", "deu+eng", "--psm", "6")
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = file
 	var output cappedOutput
 	cmd.Stdout = &output
@@ -173,7 +185,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	proposal := ProposeCapture(mid, text)
 	if ocrErr != nil {
 		proposal = store.Record{}
-		text = "Lokale Texterkennung fehlgeschlagen. Bitte Werte manuell am Original erfassen."
+		text = store.CaptureRecognitionFailedText
 	}
 	raw, err := json.Marshal(proposal)
 	if err != nil {
@@ -204,7 +216,9 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE core.capture_jobs SET extracted_values=$2,source_text=$3,confidence='{\"requires_review\":true}',state='review' WHERE id=$1 AND state='extracting'", capture, raw, text); err != nil {
+	// Only recognizer output carries a confidence; the failure message in
+	// source_text must not pass for recognized text when it is reused.
+	if _, err = tx.Exec(ctx, "UPDATE core.capture_jobs SET extracted_values=$2,source_text=$3,confidence=CASE WHEN $4::boolean THEN '{\"requires_review\":true}'::jsonb END,state='review' WHERE id=$1 AND state='extracting'", capture, raw, text, ocrErr == nil); err != nil {
 		return err
 	}
 	if err = store.CompleteFinanceArtifactJob(ctx, tx, operation); err != nil {
@@ -213,9 +227,20 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", job, lease); err != nil {
 		return err
 	}
+	if mid == "fuel" && w.fuelHeld() {
+		// The Fuel contract verdict was withdrawn while recognition ran or the
+		// proposal was prepared, which includes waiting for the household
+		// lock: the deferred rollback publishes nothing. The job keeps its
+		// lease until it runs out after 60 seconds; a later claim with a
+		// current pass runs it again as another of its five attempts, and a
+		// job whose attempts are used up ends through the existing expiry.
+		return nil
+	}
 	return tx.Commit(ctx)
 }
 
+// files retires tombstoned files, then scans for unreferenced ones. A
+// tombstone that cannot be retired does not hold back the scan.
 func (w *Worker) files(ctx context.Context) error {
 	ctx = audit.WithSystem(ctx, "worker")
 	if err := os.MkdirAll(w.Cfg.UploadDir, 0750); err != nil {
@@ -226,6 +251,13 @@ func (w *Worker) files(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	return errors.Join(w.retireFiles(ctx, root), w.sweepOrphans(ctx, root))
+}
+
+// retireFiles removes the files of due tombstones with their metadata. A
+// tombstone that cannot be retired is put back for an hour, so it neither
+// rolls back the others nor stays at the front of the queue.
+func (w *Worker) retireFiles(ctx context.Context, root *os.Root) error {
 	tx, err := audit.Begin(ctx, w.Pool)
 	if err != nil {
 		return err
@@ -253,49 +285,94 @@ func (w *Worker) files(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failed []string
+	var failures error
 	for _, x := range items {
-		if !value.ValidUUID(x.key) {
-			return errors.New("invalid file tombstone")
+		if err = retireFile(ctx, tx, root, x.key, x.id); err != nil {
+			failed = append(failed, x.key)
+			failures = errors.Join(failures, fmt.Errorf("file tombstone %q: %w", x.key, err))
 		}
-		var retired bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM core.attachments a WHERE a.id=$1 AND a.state IN('purged','orphaned')
- AND(a.storage_key=$2 OR EXISTS(SELECT 1 FROM core.attachment_derivatives d WHERE d.attachment_id=a.id AND d.storage_key=$2)))
- OR(NOT EXISTS(SELECT 1 FROM core.attachments WHERE id=$1)
- AND NOT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$2)
- AND NOT EXISTS(SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$2))`, x.id, x.key).Scan(&retired)
-		if err != nil {
-			return err
-		}
-		if !retired {
-			return errors.New("file deletion source is still referenced or not retired")
-		}
-		err = root.Remove(x.key)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "DELETE FROM core.capture_jobs WHERE source_attachment_id=$1", x.id); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "DELETE FROM core.attachment_derivatives WHERE attachment_id=$1", x.id); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "DELETE FROM core.attachments WHERE id=$1 AND state IN('purged','orphaned')", x.id); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "DELETE FROM core.file_deletions WHERE storage_key=$1", x.key); err != nil {
-			return err
+	}
+	// Put failed tombstones back only after the others: the audit rules let
+	// the worker delete an attachment row only while its file's tombstone is
+	// due.
+	if len(failed) > 0 {
+		if _, err = tx.Exec(ctx, "UPDATE core.file_deletions SET available_at=now()+interval '1 hour' WHERE storage_key=ANY($1)", failed); err != nil {
+			return errors.Join(failures, err)
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
+		return errors.Join(failures, err)
+	}
+	return failures
+}
+
+// retireFile removes one tombstoned file and its metadata in a savepoint, so
+// a failure leaves the rest of the batch to go on.
+func retireFile(ctx context.Context, tx pgx.Tx, root *os.Root, key, id string) error {
+	if !value.ValidUUID(key) {
+		return errors.New("invalid file tombstone")
+	}
+	nested, err := tx.Begin(ctx)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = nested.Rollback(ctx) }()
+	var retired bool
+	err = nested.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM core.attachments a WHERE a.id=$1 AND a.state IN('purged','orphaned')
+ AND(a.storage_key=$2 OR EXISTS(SELECT 1 FROM core.attachment_derivatives d WHERE d.attachment_id=a.id AND d.storage_key=$2)))
+ OR(NOT EXISTS(SELECT 1 FROM core.attachments WHERE id=$1)
+ AND NOT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$2)
+ AND NOT EXISTS(SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$2))`, id, key).Scan(&retired)
+	if err != nil {
+		return err
+	}
+	if !retired {
+		return errors.New("file deletion source is still referenced or not retired")
+	}
+	err = root.Remove(key)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err = nested.Exec(ctx, "DELETE FROM core.capture_jobs WHERE source_attachment_id=$1", id); err != nil {
+		return err
+	}
+	if _, err = nested.Exec(ctx, "DELETE FROM core.attachment_derivatives WHERE attachment_id=$1", id); err != nil {
+		return err
+	}
+	if _, err = nested.Exec(ctx, "DELETE FROM core.attachments WHERE id=$1 AND state IN('purged','orphaned')", id); err != nil {
+		return err
+	}
+	if _, err = nested.Exec(ctx, "DELETE FROM core.file_deletions WHERE storage_key=$1", key); err != nil {
+		return err
+	}
+	return nested.Commit(ctx)
+}
+
+// sweepOrphans removes unreferenced files and stale document work
+// directories, a bounded batch of directory entries per call.
+func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 	// A crash between file fsync and metadata commit can leave an unreferenced blob.
 	entries, err := w.scan.next(root)
 	if err != nil {
 		return err
 	}
+	// The scan has read these entries; it returns to them only on its next
+	// pass through the directory. An entry that cannot be removed therefore
+	// must not hold back the ones after it: its failure is reported once the
+	// batch is done.
+	var failures error
 	for _, entry := range entries {
-		if entry.IsDir() || !value.ValidUUID(entry.Name()) {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		if entry.IsDir() {
+			// A worker that stopped during a document job leaves the job's
+			// tool work directory behind.
+			failures = errors.Join(failures, removeStaleDocumentWork(root, entry, time.Now()))
+			continue
+		}
+		if !value.ValidUUID(entry.Name()) {
 			continue
 		}
 		info, err := entry.Info()
@@ -304,13 +381,43 @@ func (w *Worker) files(ctx context.Context) error {
 		}
 		var known bool
 		if err = w.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$1 UNION ALL SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$1)", entry.Name()).Scan(&known); err != nil {
-			return err
+			// The lookup does not depend on the entry, so the next ones would
+			// fail as well.
+			return errors.Join(failures, err)
 		}
 		if !known {
 			if err = root.Remove(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				failures = errors.Join(failures, err)
 			}
 		}
 	}
-	return nil
+	return failures
+}
+
+// documentWorkPrefix starts the names of the work directories that
+// document.Extract and document.Assemble create in the upload directory with
+// os.MkdirTemp, which appends decimal digits.
+const documentWorkPrefix = "document-work-"
+
+// staleDocumentWorkAge is how long a document work directory may stay
+// unchanged. Its tools run for at most a minute and the directory is removed
+// when they end, so one this old was left by a process that stopped during a
+// job.
+const staleDocumentWorkAge = 6 * time.Hour
+
+// removeStaleDocumentWork removes entry with its contents when it is a
+// document work directory that has not changed for staleDocumentWorkAge.
+// Every other entry, a symbolic link included, is left alone.
+func removeStaleDocumentWork(root *os.Root, entry fs.DirEntry, now time.Time) error {
+	digits, ok := strings.CutPrefix(entry.Name(), documentWorkPrefix)
+	if !ok || digits == "" || len(digits) > 20 || strings.Trim(digits, "0123456789") != "" || !entry.IsDir() {
+		return nil
+	}
+	info, err := entry.Info()
+	if err != nil || !info.IsDir() || now.Sub(info.ModTime()) < staleDocumentWorkAge {
+		// Like a blob, an entry that is gone or unreadable now is looked at
+		// again on the next pass.
+		return nil
+	}
+	return root.RemoveAll(entry.Name())
 }

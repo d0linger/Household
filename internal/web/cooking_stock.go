@@ -20,6 +20,9 @@ func (s *Server) cookingStockPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
+	if mid == "recipes" && !s.cookingHistoryExists(w, r) {
+		return
+	}
 	p := s.page(r, "Verbrauch nach Kochen")
 	p.View = "cooking-stock"
 	p.Module, _ = s.Store.Module(mid)

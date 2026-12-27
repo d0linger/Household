@@ -207,16 +207,17 @@ func (s *Store) DocumentTargets(ctx context.Context, id auth.Identity, mid, enti
 		return nil, energyError(err)
 	}
 	var query string
-	args := []any{id.HouseholdID, search}
+	// The search is matched literally; likeEscape keeps % and _ from acting as wildcards.
+	args := []any{id.HouseholdID, likeEscape(search)}
 	switch mid + "/" + entity {
 	case "fuel/vehicles":
-		query = `SELECT jsonb_build_object('id',id,'title',name) FROM fuel.vehicles WHERE household_id=$1 AND archived_at IS NULL AND ($2='' OR name ILIKE '%'||$2||'%') ORDER BY name,id LIMIT 51`
+		query = `SELECT jsonb_build_object('id',id,'title',name) FROM fuel.vehicles WHERE household_id=$1 AND archived_at IS NULL AND ($2='' OR name ILIKE '%'||$2||'%' ESCAPE '\') ORDER BY name,id LIMIT 51`
 	case "meters/meters":
-		query = `SELECT jsonb_build_object('id',id,'title',name) FROM meters.meters WHERE household_id=$1 AND ($2='' OR name ILIKE '%'||$2||'%') ORDER BY name,id LIMIT 51`
+		query = `SELECT jsonb_build_object('id',id,'title',name) FROM meters.meters WHERE household_id=$1 AND ($2='' OR name ILIKE '%'||$2||'%' ESCAPE '\') ORDER BY name,id LIMIT 51`
 	case "meters/devices":
-		query = `SELECT jsonb_build_object('id',id,'title',serial_number) FROM meters.devices WHERE household_id=$1 AND ($2='' OR serial_number ILIKE '%'||$2||'%') ORDER BY serial_number,id LIMIT 51`
+		query = `SELECT jsonb_build_object('id',id,'title',serial_number) FROM meters.devices WHERE household_id=$1 AND ($2='' OR serial_number ILIKE '%'||$2||'%' ESCAPE '\') ORDER BY serial_number,id LIMIT 51`
 	case "chores/task_occurrences":
-		query = `SELECT jsonb_build_object('id',o.id,'title',t.title) FROM chores.task_occurrences o JOIN chores.task_templates t ON t.id=o.template_id WHERE o.household_id=$1 AND o.state='open' AND ($2='' OR t.title ILIKE '%'||$2||'%') ORDER BY o.due_at,o.id LIMIT 51`
+		query = `SELECT jsonb_build_object('id',o.id,'title',t.title) FROM chores.task_occurrences o JOIN chores.task_templates t ON t.id=o.template_id WHERE o.household_id=$1 AND o.state='open' AND ($2='' OR t.title ILIKE '%'||$2||'%' ESCAPE '\') ORDER BY o.due_at,o.id LIMIT 51`
 	case "expenses/entries":
 		scope, e := readFinancialScope(q.ctx, q.tx, id)
 		if e != nil {
@@ -227,7 +228,7 @@ func (s *Store) DocumentTargets(ctx context.Context, id auth.Identity, mid, enti
 			return nil, e
 		}
 		args = append(args, params...)
-		query = `SELECT jsonb_build_object('id',t.id,'title',t.description) FROM expenses.entries t WHERE t.household_id=$1 AND ($2='' OR t.description ILIKE '%'||$2||'%') AND ` + predicate + ` ORDER BY t.occurred_on DESC,t.id LIMIT 51`
+		query = `SELECT jsonb_build_object('id',t.id,'title',t.description) FROM expenses.entries t WHERE t.household_id=$1 AND ($2='' OR t.description ILIKE '%'||$2||'%' ESCAPE '\') AND ` + predicate + ` ORDER BY t.occurred_on DESC,t.id LIMIT 51`
 	default:
 		return nil, ErrNotFound
 	}

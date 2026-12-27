@@ -45,6 +45,7 @@ jobs:
         with:
           name: household-container-candidate
           path: ${{ runner.temp }}/household-candidate
+          digest-mismatch: error
       - name: Install registry copy tool from signed runner distribution
         run: |
           sudo apt-get update

@@ -168,6 +168,17 @@ test('merger refuses missing, duplicate or failed shard artifacts', () => {
   assert.throws(() => validateAndMerge(failed, source), /failed/);
 });
 
+test('merger reads each shard profile once, so the hashed bytes are the parsed bytes', () => {
+  const {artifacts, source} = fixture();
+  const reads = new Array(artifacts.length).fill(0);
+  const lazy = artifacts.map((artifact, index) => {
+    const {coverage, ...rest} = artifact;
+    return Object.defineProperty(rest, 'coverage', {enumerable: true, get() { reads[index]++; return coverage; }});
+  });
+  validateAndMerge(lazy, source);
+  assert.deepEqual(reads, new Array(artifacts.length).fill(1));
+});
+
 for (const field of ['inventory', 'discovery', 'tests', 'coverage']) test('merger rejects changed ' + field + ' bytes even when semantically harmless', () => {
   const {artifacts, source} = fixture();
   artifacts[0][field] += '\n';
@@ -197,6 +208,15 @@ for (const action of ['skip', 'fail']) test('execution rejects ' + action + ' fo
   const ledger = new ExecutionLedger(inventory, 0);
   ledger.accept({Action: 'run', Package: event.Package, Test: event.Test.split('/')[0]});
   assert.throws(() => ledger.accept({...event, Action: action}), /failed or skipped/);
+});
+
+test('a failed test names its package, test and action, so a shard log shows which one failed', () => {
+  const {inventory, artifacts} = fixture();
+  const event = jsonLines(artifacts[0].tests).find(item => item.Test?.includes('/'));
+  const ledger = new ExecutionLedger(inventory, 0);
+  ledger.accept({Action: 'run', Package: event.Package, Test: event.Test.split('/')[0]});
+  assert.throws(() => ledger.accept({...event, Action: 'fail'}), error => error.message === `Test/subtest failed or skipped: ${event.Package}/${event.Test} (fail)`);
+  assert.throws(() => new ExecutionLedger(inventory, 0).accept({Action: 'fail', Package: event.Package}), error => error.message === `Go package failed: ${event.Package}`);
 });
 
 test('execution refuses missing, duplicate, unexpected and unassigned registrations', () => {

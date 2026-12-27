@@ -348,19 +348,22 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     if (method !== 'POST' || !/^\/api\/v1\/m\/[^/]+\/[^/]+$/.test(url)) return;
     form.reset(); all('[data-time]', form).forEach(localTime);
   }
-  // A reviewed send ends after sendLimit without an answer, so it releases the
-  // entry's Web Lock and leaves the entry queued under its key: sending it
-  // again repeats nothing, because the server answers a known key with its
-  // first result. The server stops writing after 30 seconds, so the limit never
-  // cuts off an answer that is still coming.
+  // A reviewed send ends after sendLimit without a complete answer, so it
+  // releases the entry's Web Lock and leaves the entry queued under its key:
+  // sending it again repeats nothing, because the server answers a known key
+  // with its first result. The server stops writing after 30 seconds, so the
+  // limit never cuts off an answer that is still coming.
   const sendLimit = 45000;
   async function request(url, method, body, key, limit = 0) {
     const controller = limit ? new AbortController() : null, timer = controller ? setTimeout(() => controller.abort(), limit) : 0;
+    // The limit covers the answer's body too: a body cut off after a successful
+    // status is no answer, so the caller keeps its entry instead of deleting it.
+    const unanswered = () => new Error((_householdText_app_js('Der Server hat nicht innerhalb von %s Sekunden geantwortet.', limit / 1000)));
     try {
       let response;
       try {response = await fetch(url,{method,headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':key},body:JSON.stringify(body),...(controller ? {signal: controller.signal} : {})});}
-      catch (error) {if (controller?.signal.aborted) throw new Error((_householdText_app_js('Der Server hat nicht innerhalb von %s Sekunden geantwortet.', limit / 1000))); throw error;}
-      const result = await response.json().catch(() => ({error:(_householdText_app_js('Unerwartete Serverantwort'))}));
+      catch (error) {if (controller?.signal.aborted) throw unanswered(); throw error;}
+      const result = await response.json().catch(() => {if (controller?.signal.aborted) throw unanswered(); return {error:(_householdText_app_js('Unerwartete Serverantwort'))};});
       if (!response.ok) {const error = new Error(result.error || (_householdText_app_js('Vorgang fehlgeschlagen'))); error.status = response.status; throw error;}
       return result;
     } finally {clearTimeout(timer);}
@@ -584,9 +587,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
         const response=await fetch(report.dataset.report,{headers:{Accept:'application/json'},signal:controller.signal});
         const data=await response.json();
         if(!response.ok)throw new Error(data.error||(_householdText_app_js('Auswertung konnte nicht geladen werden.')));
-        const meterReport=report.dataset.report.includes('/meters/');
-        const sections={months:{title:(_householdText_app_js('Monatsausgaben')),columns:['month','amount_minor']},products:{title:(_householdText_app_js('Bestände')),columns:['name','stock','unit','minimum']},fillups:{title:(_householdText_app_js('Tankverlauf')),columns:['vehicle_name','series_label','date','odometer','quantity','fuel_type','full','missing','total_minor']},consumption:{title:(_householdText_app_js('Verbrauch')),columns:meterReport?['name','device_label','from','to','consumption','unit','rollover_inferred']:['vehicle_name','series_label','from_date','to_date','distance','quantity','per_100km','unit']}};
-        const labels={month:(_householdText_app_js('Monat')),amount_minor:(_householdText_app_js('Betrag')),name:(_householdText_app_js('Name')),device_label:(_householdText_app_js('Gerät / Seriennummer')),vehicle_name:(_householdText_app_js('Fahrzeug')),series_label:(_householdText_app_js('Kilometerzähler')),from:(_householdText_app_js('Von')),to:(_householdText_app_js('Bis')),from_date:(_householdText_app_js('Von')),to_date:(_householdText_app_js('Bis')),unit:(_householdText_app_js('Einheit')),stock:(_householdText_app_js('Bestand')),minimum:(_householdText_app_js('Mindestbestand')),date:(_householdText_app_js('Datum')),per_100km:(_householdText_app_js('Verbrauch / 100 km')),distance:(_householdText_app_js('Strecke (km)')),quantity:(_householdText_app_js('Menge')),consumption:(_householdText_app_js('Verbrauch')),rollover_inferred:(_householdText_app_js('Überlauf abgeleitet')),odometer:(_householdText_app_js('Kilometerstand')),total_minor:(_householdText_app_js('Gesamtpreis')),full:(_householdText_app_js('Vollgetankt')),missing:(_householdText_app_js('Fehlende Tankung')),fuel_type:(_householdText_app_js('Kraftstoff'))};
+        const sections={months:{title:(_householdText_app_js('Monatsausgaben')),columns:['month','amount_minor']},products:{title:(_householdText_app_js('Bestände')),columns:['name','stock','unit','minimum']},fillups:{title:(_householdText_app_js('Tankverlauf')),columns:['vehicle_name','series_label','date','odometer','quantity','fuel_type','full','missing','total_minor']},consumption:{title:(_householdText_app_js('Verbrauch')),columns:['vehicle_name','series_label','from_date','to_date','distance','quantity','per_100km','unit']}};
+        const labels={month:(_householdText_app_js('Monat')),amount_minor:(_householdText_app_js('Betrag')),name:(_householdText_app_js('Name')),vehicle_name:(_householdText_app_js('Fahrzeug')),series_label:(_householdText_app_js('Kilometerzähler')),from_date:(_householdText_app_js('Von')),to_date:(_householdText_app_js('Bis')),unit:(_householdText_app_js('Einheit')),stock:(_householdText_app_js('Bestand')),minimum:(_householdText_app_js('Mindestbestand')),date:(_householdText_app_js('Datum')),per_100km:(_householdText_app_js('Verbrauch / 100 km')),distance:(_householdText_app_js('Strecke (km)')),quantity:(_householdText_app_js('Menge')),odometer:(_householdText_app_js('Kilometerstand')),total_minor:(_householdText_app_js('Gesamtpreis')),full:(_householdText_app_js('Vollgetankt')),missing:(_householdText_app_js('Fehlende Tankung')),fuel_type:(_householdText_app_js('Kraftstoff'))};
         for(const [name,section]of Object.entries(sections)){
           const rows=data[name];if(!Array.isArray(rows)||!rows.length)continue;
           const title=document.createElement('h2');title.textContent=section.title;
@@ -595,7 +597,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           const table=document.createElement('table'),thead=document.createElement('thead'),head=document.createElement('tr');
           for(const key of section.columns){const th=document.createElement('th');th.scope='col';th.textContent=labels[key];head.append(th);}thead.append(head);table.append(thead);
           const body=document.createElement('tbody');
-          for(const row of rows){const tr=document.createElement('tr');for(const key of section.columns){const td=document.createElement('td');let value=row[key];if(value!==null&&value!==undefined){if(key.endsWith('_minor'))value=window.HouseholdReportValues.euroMinor(value);else if(['from','to','from_date','to_date','date'].includes(key))value=localDate(value,meterReport&&['from','to'].includes(key));else if(typeof value==='boolean')value=value?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));else if(['stock','minimum','distance','quantity','per_100km','consumption','odometer'].includes(key))value=String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',(globalThis.HouseholdI18n?.language()==='en'?'.':','));else value=choiceText(value);}td.textContent=value??'–';tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);content.append(title,hint,wrap);regions.push({wrap,hint});
+          for(const row of rows){const tr=document.createElement('tr');for(const key of section.columns){const td=document.createElement('td');let value=row[key];if(value!==null&&value!==undefined){if(key.endsWith('_minor'))value=window.HouseholdReportValues.euroMinor(value);else if(['from_date','to_date','date'].includes(key))value=localDate(value);else if(typeof value==='boolean')value=value?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));else if(['stock','minimum','distance','quantity','per_100km','odometer'].includes(key))value=String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',(globalThis.HouseholdI18n?.language()==='en'?'.':','));else value=choiceText(value);}td.textContent=value??'–';tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);content.append(title,hint,wrap);regions.push({wrap,hint});
         }
 
         status.textContent=regions.length?(_householdText_app_js('Auswertung geladen.')):(_householdText_app_js('Noch keine auswertbaren Daten.'));

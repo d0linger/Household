@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"household/internal/auth"
-	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -14,9 +13,17 @@ import (
 func (s *Store) PrepareFinanceArtifact(ctx context.Context, tx pgx.Tx, id auth.Identity,
 	kind, rid string, sources []FinanceResourceRef,
 ) (string, error) {
+	// Canonical references are well formed: an audit reference carries only an
+	// audit ID and an import row a row number, so neither reaches the lookup
+	// below with an empty or row-less resource ID. Both point into finance
+	// history and are treated as sensitive without a lookup.
+	canonical, err := canonicalFinanceRefs(sources)
+	if err != nil {
+		return "", err
+	}
 	var sensitive bool
-	for _, ref := range sources {
-		if financeDomainKind(ref.Kind) {
+	for _, ref := range canonical {
+		if financeDomainKind(ref.Kind) || ref.Kind == "audit" || ref.Kind == "import_row" {
 			sensitive = true
 			break
 		}
@@ -57,24 +64,6 @@ func (s *Store) PrepareFinanceImport(ctx context.Context, tx pgx.Tx, id auth.Ide
 		return "", err
 	}
 	return prepareFinanceArtifact(ctx, tx, id, scope, "import_batch", batch, refs)
-}
-
-// AuthorizeFinanceArtifact checks the retained original scope as well as the
-// current parent. Call before exposing any filename, metadata, bytes or OCR.
-func (s *Store) AuthorizeFinanceArtifact(ctx context.Context, tx pgx.Tx, id auth.Identity, kind, rid, intent string) error {
-	if !value.ValidUUID(rid) {
-		return ErrNotFound
-	}
-	var allowed bool
-	err := tx.QueryRow(ctx, `SELECT core.finance_artifact_visible($1,$2,$3,$4,$5,$6,$7,$8)`,
-		id.HouseholdID, id.UserID, id.MembershipID, id.SessionID, id.AuthVersion, kind, rid, intent).Scan(&allowed)
-	if err != nil {
-		return financeAuthorityError(err)
-	}
-	if !allowed {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func (s *Store) LockFinanceArtifact(ctx context.Context, tx pgx.Tx, id auth.Identity, kind, rid, intent string) error {

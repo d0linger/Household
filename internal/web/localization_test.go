@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -155,6 +156,40 @@ func TestLocalizedMetadataPreservesCanonicalValuesAndConcurrentGerman(t *testing
 	group.Wait()
 	if descriptor.Title != "Aufgaben" || descriptor.Entities[0].Title != "Aufgaben" {
 		t.Fatal("shared descriptors mutated")
+	}
+}
+
+func TestFormatMoneyIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, locale string
+		minor        any
+		want         string
+	}{
+		// German keeps the established server format byte for byte.
+		{"German", "de", "123456", "1234,56 €"},
+		{"German negative", "de", "-5", "−0,05 €"},
+		// English matches HouseholdI18n.moneyExact in the browser.
+		{"English", "en", "123456", "€1,234.56"},
+		{"English small", "en", "5", "€0.05"},
+		{"English negative", "en", "-5", "-€0.05"},
+		{"English millions", "en", json.Number("123456789012"), "€1,234,567,890.12"},
+		{"English zero", "en", "0", "€0.00"},
+		{"English smallest int64", "en", "-9223372036854775808", "-€92,233,720,368,547,758.08"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatMoneyIn(tc.locale, tc.minor); got != tc.want {
+				t.Fatalf("formatMoneyIn(%q, %v) = %q, want %q", tc.locale, tc.minor, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalizedMoneyTemplate(t *testing.T) {
+	for locale, want := range map[string]string{"de": "1234,56 €", "en": "€1,234.56"} {
+		money := localizedTemplateFuncs(locale)["money"].(func(any) string)
+		if got := money("123456"); got != want {
+			t.Errorf("money in %s = %q, want %q", locale, got, want)
+		}
 	}
 }
 

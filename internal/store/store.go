@@ -58,6 +58,13 @@ type Store struct {
 	Gate           sync.RWMutex
 	// gatePending counts module changes waiting for or holding Gate.
 	gatePending atomic.Int32
+	// FuelContracts, when set, reports whether the database contract is
+	// still known to hold. While it reports false, Fuel projection, capture
+	// and notification housekeeping do nothing. Each of their transactions
+	// asks again as its last step before the commit, because a build, a
+	// recognition or a lock wait can outlast the verdict; a verdict withdrawn
+	// after that read, while the commit runs, is not caught.
+	FuelContracts func() bool
 }
 type Mutation struct {
 	Data              map[string]json.RawMessage `json:"data"`
@@ -261,29 +268,13 @@ func (s *Store) List(ctx context.Context, id auth.Identity, m module.Descriptor,
 		}
 		order = "checked_at NULLS FIRST,group_name,sort_order,name,id"
 	}
+	var tag []any
 	if m.ID == "recipes" && e.ID == "recipes" && strings.HasPrefix(query, "#") {
 		where = " AND EXISTS(SELECT 1 FROM recipes.recipe_tags rt JOIN recipes.tags tag ON tag.household_id=rt.household_id AND tag.id=rt.tag_id WHERE rt.household_id=t.household_id AND rt.recipe_id=t.id AND lower(tag.name)=lower($6))"
-		tag := strings.TrimPrefix(query, "#")
-		rows, err := s.Pool.Query(ctx, "SELECT "+pantryMovementRecordJSON(m.ID, e.ID)+" FROM "+table+" t WHERE household_id=$1 AND ($2='' OR "+primary+"::text ILIKE $3)"+where+" ORDER BY "+order+" LIMIT $4 OFFSET $5", id.HouseholdID, "", "", limit, offset, tag)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		list := []Record{}
-		for rows.Next() {
-			var raw []byte
-			if err = rows.Scan(&raw); err != nil {
-				return nil, err
-			}
-			record, err := decode(raw)
-			if err != nil {
-				return nil, err
-			}
-			list = append(list, record)
-		}
-		return list, rows.Err()
+		tag, query = []any{strings.TrimPrefix(query, "#")}, ""
 	}
-	rows, err := s.Pool.Query(ctx, "SELECT "+pantryMovementRecordJSON(m.ID, e.ID)+" FROM "+table+" t WHERE household_id=$1 AND ($2='' OR "+primary+"::text ILIKE $3)"+where+" ORDER BY "+order+" LIMIT $4 OFFSET $5", id.HouseholdID, query, "%"+query+"%", limit, offset)
+	args := append([]any{id.HouseholdID, query, "%" + likeEscape(query) + "%", limit, offset}, tag...)
+	rows, err := s.Pool.Query(ctx, "SELECT "+pantryMovementRecordJSON(m.ID, e.ID)+" FROM "+table+" t WHERE household_id=$1 AND ($2='' OR "+primary+"::text ILIKE $3 ESCAPE '\\')"+where+" ORDER BY "+order+" LIMIT $4 OFFSET $5", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list %s.%s: %w", m.ID, e.ID, err)
 	}
@@ -301,6 +292,12 @@ func (s *Store) List(ctx context.Context, id auth.Identity, m module.Descriptor,
 		list = append(list, record)
 	}
 	return list, rows.Err()
+}
+
+// likeEscape makes text match itself in a LIKE or ILIKE pattern with the
+// backslash escape, so a search for "%" or "_" finds only that character.
+func likeEscape(text string) string {
+	return strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(text)
 }
 
 func (s *Store) Get(ctx context.Context, id auth.Identity, m module.Descriptor, e module.Entity, rid string) (Record, error) {
@@ -762,9 +759,15 @@ func String(v any) string {
 	return fmt.Sprint(v)
 }
 func Int(v any) int64 { n, _ := strconv.ParseInt(String(v), 10, 64); return n }
+
+// rollbackTimeout bounds a rollback. It runs when the caller's context may
+// already have ended, so it cannot use that context, and a connection that
+// stops answering must not hold the caller forever: pgx closes a connection
+// whose rollback runs out of time instead of returning it to the pool.
+const rollbackTimeout = 3 * time.Second
+
 func rollback(tx pgx.Tx) {
-	err := tx.Rollback(context.Background())
-	if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-		return
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(ctx)
 }

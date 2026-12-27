@@ -99,10 +99,9 @@ func (s *Server) pantryExtensionsContextAPI(w http.ResponseWriter, r *http.Reque
 		_ = tx.Rollback(cleanup)
 	}()
 	id := identity(r)
+	// A session that ended since the request resolved it answers 401, as on
+	// every other route; the scan pages lock on 401 and 403 alike.
 	if err = auth.LockSession(ctx, tx, id); err != nil {
-		if errors.Is(err, auth.ErrSession) {
-			err = store.ErrForbidden
-		}
 		s.fail(w, r, err)
 		return
 	}

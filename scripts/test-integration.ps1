@@ -14,11 +14,11 @@ try {
     $env:HOUSEHOLD_TEST_SUPERUSER_URL="postgres://postgres:${taskSuperuser}@localhost:55434/postgres?sslmode=disable"
     $env:HOUSEHOLD_REQUIRE_INTEGRATION='1'
     New-Item -ItemType Directory -Force outputs/qa | Out-Null
-    go test -tags=integration,testtools -p 1 -shuffle=on '-coverpkg=./internal/...' '-coverprofile=outputs/qa/integration-coverage.out' ./... -count=1 -timeout=25m
+    go test '-tags=integration,testtools' -p 1 -shuffle=on '-coverpkg=./internal/...' '-coverprofile=outputs/qa/integration-coverage.out' ./... -count=1 -timeout=25m
     if ($LASTEXITCODE -ne 0) {throw 'Integration tests failed'}
     node scripts/check-coverage.cjs outputs/qa/integration-coverage.out 55 outputs/qa/integration-coverage.json
     if ($LASTEXITCODE -ne 0) {throw 'Coverage report failed'}
 } finally {
-    foreach($taskName in $taskPrevious.Keys){[Environment]::SetEnvironmentVariable($taskName,$taskPrevious[$taskName])}
+    foreach($taskName in $taskPrevious.Keys){if($null -eq $taskPrevious[$taskName]){Remove-Item -LiteralPath "Env:$taskName" -ErrorAction Ignore}else{[Environment]::SetEnvironmentVariable($taskName,$taskPrevious[$taskName])}}
     Pop-Location
 }

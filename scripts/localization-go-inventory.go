@@ -109,6 +109,24 @@ func main() {
 						add(value.Rhs[index], file, "authored reason")
 					}
 				}
+				// Handlers assign a page's title, success and error, and fail
+				// its message, often beside a view name or status in one
+				// statement. The page renderer and fail translate all of them.
+				if strings.HasPrefix(filepath.ToSlash(file), "internal/web/") && len(value.Lhs) == len(value.Rhs) {
+					for index, left := range value.Lhs {
+						switch target := left.(type) {
+						case *ast.SelectorExpr:
+							page, ok := target.X.(*ast.Ident)
+							if ok && page.Name == "p" && (target.Sel.Name == "Title" || target.Sel.Name == "Success" || target.Sel.Name == "Error") {
+								add(value.Rhs[index], file, "page "+strings.ToLower(target.Sel.Name))
+							}
+						case *ast.Ident:
+							if target.Name == "message" || target.Name == "title" {
+								add(value.Rhs[index], file, "authored "+target.Name)
+							}
+						}
+					}
+				}
 			case *ast.CallExpr:
 				name, owner := "", ""
 				switch callee := value.Fun.(type) {

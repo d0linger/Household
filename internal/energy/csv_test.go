@@ -36,4 +36,8 @@ func TestCSVRequiresExplicitTimeUnitAndExactValues(t *testing.T) {
 	if _, _, err := ParseCSV("value;value;kind;unit_code\n1;1;actual;kWh", "UTC", "kWh", "cumulative", ";"); err == nil {
 		t.Fatal("duplicate header accepted")
 	}
+	rows, problems, err := ParseCSV("interval_started_at;measured_at;value;kind;unit_code\nnot a time;2026-01-01T01:00:00Z;1;actual;kWh", "UTC", "kWh", "interval", ";")
+	if err != nil || len(rows) != 1 || len(problems) != 1 || rows[0].StartedAt != nil {
+		t.Fatal("an unreadable interval start became a zero instant", rows, problems, err)
+	}
 }
