@@ -94,7 +94,7 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
  const offlineEdits=['Offline Änderung A '+Date.now(),'Offline Änderung B '+Date.now()],editForm=page.locator('form[data-method=PATCH]');
  await page.goto(itemURL);must((await queueEntries()).length===0,'Offline edit check starts without pending changes');await context.setOffline(true);
  for(const name of offlineEdits){await editForm.locator('[name=name]').fill(name);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();for(let attempt=0;attempt<100&&!(await queueEntries()).some(entry=>entry.name===name);attempt++)await page.waitForTimeout(50);}
- const queuedEdits=await queueEntries();must(queuedEdits.length===1&&queuedEdits[0].method==='PATCH'&&queuedEdits[0].name===offlineEdits[1],'A second offline save of one edit form replaces its queued first save');
+ let queuedEdits=await queueEntries();for(let attempt=0;attempt<100&&!(queuedEdits.length===1&&queuedEdits[0].name===offlineEdits[1]);attempt++){await page.waitForTimeout(50);queuedEdits=await queueEntries();}must(queuedEdits.length===1&&queuedEdits[0].method==='PATCH'&&queuedEdits[0].name===offlineEdits[1],'A second offline save of one edit form replaces its queued first save');
  await context.setOffline(false);await page.goto(base+'/settings');await page.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await page.getByRole('button',{name:'Geprüft übertragen',exact:true}).click();
  must((await waitForQueue(0)).length===0,'The replacing offline edit replays without a conflict');await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===offlineEdits[1],'The final offline edit is saved');
  // Separate drafts of one record stay queued for review: an edit saved offline in another tab and an entry queued before drafts were named are not replaced.
@@ -136,8 +136,11 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
   await page.goto(itemURL);must((await queueEntries()).length===0,'Parallel review check starts without pending changes');const before=await editForm.locator('[name=name]').inputValue();
   await context.setOffline(true);await editForm.locator('[name=name]').fill(reviewed);await editForm.getByRole('button',{name:'Änderungen speichern'}).click();const [queued]=await waitForQueue(1);await context.setOffline(false);
   const isEntry=url=>url.pathname===queued.url,gates=[];let firstSends=0;
-  // Each PATCH of the second tab waits until the check opens its gate and then fails; the first tab counts its PATCH requests.
-  await second.route(isEntry,async route=>{if(route.request().method()!=='PATCH')return route.continue().catch(()=>{});await new Promise(resolve=>gates.push(resolve));await route.abort('failed').catch(()=>{});});
+  // The first PATCH of the second tab waits until the check opens its gate and then fails. Its later PATCH goes to a local listener that never
+  // answers: closing the tab interrupts that send, and the browser cannot release it to the app server as the tab closes. The first tab counts its PATCH requests.
+  const held=new Set();let heldSends=0,secondSends=0;const hole=require('node:net').createServer(socket=>{held.add(socket);socket.unref();socket.on('error',()=>{});socket.on('close',()=>held.delete(socket));let start='';const read=chunk=>{start+=chunk.toString('latin1');if(start.length<6)return;socket.off('data',read);if(start.startsWith('PATCH '))heldSends++;};socket.on('data',read);});
+  await new Promise((resolve,reject)=>{hole.once('error',reject);hole.listen(0,'127.0.0.1',resolve);});hole.unref();
+  await second.route(isEntry,async route=>{if(route.request().method()!=='PATCH')return route.continue().catch(()=>{});if(secondSends++){const away=new URL(route.request().url());away.host='127.0.0.1:'+hole.address().port;return route.continue({url:away.href}).catch(()=>{});}await new Promise(resolve=>gates.push(resolve));await route.abort('failed').catch(()=>{});});
   await first.route(isEntry,route=>{if(route.request().method()!=='PATCH')return route.continue();firstSends++;return route.abort('failed');});
   for(const tab of [first,second]){await tab.goto(base+'/settings');await tab.getByRole('button',{name:'Wartende Änderungen prüfen'}).click();await tab.locator('.queue-entry').filter({hasText:reviewed}).waitFor();}
   const pending=second.locator('.queue-entry').filter({hasText:reviewed}),other=first.locator('.queue-entry').filter({hasText:reviewed});
@@ -158,11 +161,12 @@ const must=(value,message)=>{if(!value)throw new Error(message);report.checks.pu
   for(let attempt=0;attempt<200&&await pendingSend.isDisabled();attempt++)await second.waitForTimeout(50);
   must(await pendingSend.isEnabled()&&await pendingDiscard.isEnabled()&&(await queueEntries()).some(entry=>entry.name===reviewed),'A failed send keeps the entry and returns Send and Discard');
   sent=second.waitForRequest(request=>request.method()==='PATCH'&&isEntry(new URL(request.url())));await pendingSend.click();await sent;
+  for(let attempt=0;attempt<100&&!heldSends;attempt++)await second.waitForTimeout(50);must(heldSends===1,'The interrupted send is under way and held where it cannot reach the app');
   await second.close();
   let discarded=false;for(let attempt=0;attempt<20&&!discarded;attempt++){await firstToast.evaluate(box=>{box.textContent='';});await otherDiscard.click();for(let wait=0;wait<40&&await other.count()&&(await firstToast.textContent())!==busy;wait++)await first.waitForTimeout(50);discarded=!(await other.count());if(!discarded)await first.waitForTimeout(100);}
   for(const open of gates.splice(0))open();
   must(discarded&&JSON.stringify((await queueEntries()).map(entry=>entry.name))===JSON.stringify([later]),'Closing the tab of a pending send ends it, so another review can discard the entry');
-  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===before,'The failed and the interrupted send saved nothing');
+  await page.goto(itemURL);must(await editForm.locator('[name=name]').inputValue()===before,'The failed and the interrupted send saved nothing');for(const socket of held)socket.destroy();hole.close();
   await page.evaluate(()=>new Promise((resolve,reject)=>{const open=indexedDB.open('household-offline',1);open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,tx=db.transaction('queue','readwrite');tx.objectStore('queue').clear();tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}));
   must((await queueEntries()).length===0,'Parallel review check leaves no pending changes');
   await first.close();
