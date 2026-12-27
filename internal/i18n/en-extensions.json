@@ -94,6 +94,8 @@
   "Ansicht speichern": "Save view",
   "Ansicht wurde inzwischen ungültig.": "This view has since become invalid.",
   "Ansichten verwalten": "Manage views",
+  " · Suche gekürzt": " · search shortened",
+  "Der gespeicherte Suchbegriff dieser Ansicht war länger als 100 Zeichen. Gesucht wird nur nach den ersten 100 Zeichen; erst „Ansicht speichern“ übernimmt den gekürzten Begriff.": "This view's saved search was longer than 100 characters. Only its first 100 characters are searched; the shortened search is stored only when you choose “Save view”.",
   "Antwort ist zu groß; Auswahl begrenzen.": "The response is too large; limit the selection.",
   "Antwort ist zu groß; Auswahl eingrenzen.": "The response is too large; narrow the selection.",
   "Antwort unlesbar. Unverändert wiederholen.": "The response is unreadable. Retry without changes.",

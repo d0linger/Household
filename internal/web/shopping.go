@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/store"
+	"household/internal/value"
 )
 
 // shoppingItems pages one household-owned list, with totals over the entire list.
@@ -27,7 +27,7 @@ func (s *Server) shoppingItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(query) > 300 || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
+	if !value.ValidSearch(query) {
 		s.fail(w, r, store.Invalid{Message: "Suchbegriff ist ungültig oder zu lang"})
 		return
 	}

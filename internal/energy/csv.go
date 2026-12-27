@@ -119,7 +119,9 @@ func ParseCSV(text, zone, unit, kind, delimiter string) ([]CSVRow, []CSVProblem,
 		if kind == "interval" {
 			start, err := ParseTimestamp(field("interval_started_at"), zone)
 			valid = valid && err == nil && start.Before(at)
-			row.StartedAt = &start
+			if err == nil {
+				row.StartedAt = &start
+			}
 		} else if field("interval_started_at") != "" {
 			valid = false
 		}

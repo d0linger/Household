@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"household/internal/store"
 	"household/internal/value"
@@ -195,7 +194,7 @@ func (s *Server) parseAuditFilter(query url.Values) (auditFilter, error) {
 		}
 	}
 	if len(f.Action) > 64 || strings.ContainsAny(f.Action, " \t\n\r") ||
-		!utf8.ValidString(f.Query) || utf8.RuneCountInString(f.Query) > 100 || strings.ContainsFunc(f.Query, unicode.IsControl) ||
+		!value.ValidSearch(f.Query) || strings.ContainsFunc(f.Query, unicode.IsControl) ||
 		(f.Resource != "" && !value.ValidUUID(f.Resource)) || (f.Request != "" && !value.ValidUUID(f.Request)) {
 		return f, invalid
 	}

@@ -216,8 +216,10 @@ func TestApplicationContract(t *testing.T) {
 	meter := create("meters", "meters", store.Record{"name": "Electricity " + prefix})
 	device := create("meters", "devices", store.Record{"meter_id": meter["id"], "serial_number": prefix, "installed_on": "2026-01-01", "initial_reading": "100"})
 	create("meters", "readings", store.Record{"device_id": device["id"], "measured_at": "2026-02-01T12:00:00Z", "value": "150"})
-	if report := call("GET", "/api/v1/m/meters/reports/summary", nil, ""); report.status != 200 || !bytes.Contains(report.body, []byte(`"device_label":"`+prefix+`"`)) || !bytes.Contains(report.body, []byte(`"from":`)) || !bytes.Contains(report.body, []byte(`"to":`)) {
-		t.Fatal("meter report lacks device/period context")
+	// The legacy meter summary is retired; the Energy workspace owns consumption.
+	if report := call("GET", "/api/v1/m/meters/reports/summary", nil, ""); report.status != 200 || bytes.Contains(report.body, []byte(`"consumption"`)) ||
+		!bytes.Contains(report.body, []byte(`"message":"Keine aggregierte Auswertung für dieses Modul"`)) {
+		t.Fatal("retired meter summary still derives legacy consumption", report.status, string(report.body))
 	}
 	if report := call("GET", "/api/v1/m/fuel/reports/summary", nil, ""); report.status != 200 || !bytes.Contains(report.body, []byte(`"vehicle_name":"Car `+prefix+`"`)) || !bytes.Contains(report.body, []byte(`"series_label":"Original`)) {
 		t.Fatal("fuel report lacks vehicle/series context")

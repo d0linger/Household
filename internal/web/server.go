@@ -38,6 +38,7 @@ import (
 	"household/internal/value"
 	"household/internal/webpush"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -51,6 +52,7 @@ const identityKey requestKey = 0
 const nonceKey requestKey = 1
 const csrfKey requestKey = 2
 const traceKey requestKey = 3
+const admissionKey requestKey = 4
 
 type Server struct {
 	Cfg           config.Config
@@ -68,7 +70,7 @@ type Server struct {
 	checks        optionalChecks
 	readiness     readinessCache
 	imageSlots    chan struct{}
-	recipeFetcher *recipeimport.Fetcher
+	recipeFetcher recipeURLFetcher
 }
 type Page struct {
 	Workspace    WorkspaceNavigation
@@ -92,6 +94,7 @@ type Page struct {
 	Success      string
 	View         string
 	Key          string
+	Timezone     string
 	Page         int
 	Query        string
 	Extra        any
@@ -214,7 +217,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /login", s.login)
 	mux.Handle("GET /{$}", s.require(s.home))
 	mux.Handle("GET /api/v1/core/today", s.require(s.todayAPI))
-	mux.Handle("GET /m/{module}/manage", s.require(s.workspaceManage))
+	mux.Handle("GET /m/{module}/manage", s.require(s.moduleContract(s.workspaceManage)))
 	mux.Handle("GET /change-password", s.require(s.passwordPage))
 	mux.Handle("POST /change-password", s.require(s.password))
 	mux.Handle("POST /logout", s.require(s.logout))
@@ -299,9 +302,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/planning/{plan}/meals/{meal}/reservation-lots/{lot}", s.require(s.reservationAPI))
 	mux.Handle("POST /api/v1/planning/{plan}/meals/{meal}/reservations/{reservation}/release", s.require(s.reservationAPI))
 	mux.Handle("GET /api/v1/core/search", s.require(s.searchAPI))
-	mux.Handle("GET /api/v1/core/references/{module}/{entity}", s.require(s.referencesAPI))
-	mux.Handle("GET /api/v1/core/reference-options/{module}/{entity}", s.require(s.referenceOptions))
-	mux.Handle("GET /api/v1/core/reference-options/{module}/{entity}/{id}", s.require(s.referenceOptions))
+	mux.Handle("GET /api/v1/core/references/{module}/{entity}", s.require(s.moduleContract(s.referencesAPI)))
+	mux.Handle("GET /api/v1/core/reference-options/{module}/{entity}", s.require(s.moduleContract(s.referenceOptions)))
+	mux.Handle("GET /api/v1/core/reference-options/{module}/{entity}/{id}", s.require(s.moduleContract(s.referenceOptions)))
 	mux.Handle("GET /api/v1/shopping/lists/{id}/items", s.require(s.shoppingItems))
 	mux.Handle("GET /api/v1/shopping/lists/{id}/repurchase", s.require(s.shoppingRepurchase))
 	mux.Handle("POST /api/v1/shopping/lists/{id}/repurchase", s.require(s.shoppingRepurchase))
@@ -332,21 +335,21 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/pantry/extensions/food-facts/operations/{key}", s.require(s.pantryFoodFactsAPI))
 	mux.Handle("POST /api/v1/pantry/extensions/food-facts/operations/{key}/abandon", s.require(s.pantryFoodFactsAPI))
 	mux.Handle("GET /api/v1/pantry/extensions/food-facts/provenance/{product}", s.require(s.pantryFoodFactsAPI))
-	mux.Handle("GET /m/fuel/overview", s.require(s.fuelOverviewPage))
-	mux.Handle("GET /api/v1/fuel/overview", s.require(s.fuelOverviewAPI))
-	mux.Handle("GET /m/fuel/workspace/{pane}", s.require(s.fuelModulePage))
-	mux.Handle("GET /api/v1/fuel/module", s.require(s.fuelModuleWorkspaceAPI))
-	mux.Handle("GET /api/v1/fuel/module/records/{entity}/{id}", s.require(s.fuelModuleRecordAPI))
-	mux.Handle("GET /api/v1/fuel/module/export", s.require(s.fuelModuleExportAPI))
-	mux.Handle("POST /api/v1/fuel/module/preview", s.require(s.fuelModulePreviewAPI))
-	mux.Handle("POST /api/v1/fuel/module/execute", s.require(s.fuelModuleExecuteAPI))
-	mux.Handle("GET /api/v1/fuel/module/operations/{key}", s.require(s.fuelModuleOperationStatusAPI))
-	mux.Handle("POST /api/v1/fuel/module/operations/{key}/abandon", s.require(s.fuelModuleAbandonAPI))
+	mux.Handle("GET /m/fuel/overview", s.require(s.fuelContract(s.fuelOverviewPage)))
+	mux.Handle("GET /api/v1/fuel/overview", s.require(s.fuelContract(s.fuelOverviewAPI)))
+	mux.Handle("GET /m/fuel/workspace/{pane}", s.require(s.fuelContract(s.fuelModulePage)))
+	mux.Handle("GET /api/v1/fuel/module", s.require(s.fuelContract(s.fuelModuleWorkspaceAPI)))
+	mux.Handle("GET /api/v1/fuel/module/records/{entity}/{id}", s.require(s.fuelContract(s.fuelModuleRecordAPI)))
+	mux.Handle("GET /api/v1/fuel/module/export", s.require(s.fuelContract(s.fuelModuleExportAPI)))
+	mux.Handle("POST /api/v1/fuel/module/preview", s.require(s.fuelContract(s.fuelModulePreviewAPI)))
+	mux.Handle("POST /api/v1/fuel/module/execute", s.require(s.fuelContract(s.fuelModuleExecuteAPI)))
+	mux.Handle("GET /api/v1/fuel/module/operations/{key}", s.require(s.fuelContract(s.fuelModuleOperationStatusAPI)))
+	mux.Handle("POST /api/v1/fuel/module/operations/{key}/abandon", s.require(s.fuelContract(s.fuelModuleAbandonAPI)))
 	for _, entity := range []string{"charging_sessions", "trips", "odometer_observations", "vehicle_costs", "maintenance_plans", "maintenance_events"} {
-		mux.Handle("GET /m/fuel/"+entity+"/{id}", s.require(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("GET /m/fuel/"+entity+"/{id}", s.require(s.fuelContract(func(w http.ResponseWriter, r *http.Request) {
 			r.SetPathValue("entity", entity)
 			s.fuelModuleFactPage(w, r)
-		}))
+		})))
 	}
 	mux.Handle("GET /m/pantry/recipe-suggestions", s.require(s.pantrySuggestionsPage))
 	mux.Handle("GET /api/v1/pantry/recipe-suggestions", s.require(s.pantrySuggestionsAPI))
@@ -394,21 +397,21 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/core/push/subscriptions", s.require(s.pushSubscriptionsAPI))
 	mux.Handle("POST /api/v1/core/push/subscriptions", s.require(s.pushSubscriptionsAPI))
 	mux.Handle("DELETE /api/v1/core/push/subscriptions/{id}", s.require(s.pushDisableAPI))
-	mux.Handle("GET /m/{module}/{entity}", s.require(s.modulePage))
-	mux.Handle("GET /m/{module}/reports", s.require(s.reportPage))
-	mux.Handle("GET /m/{module}/{entity}/{id}", s.require(s.detailPage))
-	mux.Handle("GET /api/v1/m/{module}/{entity}", s.require(s.listRecords))
-	mux.Handle("POST /api/v1/m/{module}/{entity}", s.require(s.createRecord))
-	mux.Handle("GET /api/v1/m/{module}/{entity}/{id}", s.require(s.getRecord))
-	mux.Handle("PATCH /api/v1/m/{module}/{entity}/{id}", s.require(s.updateRecord))
-	mux.Handle("DELETE /api/v1/m/{module}/{entity}/{id}", s.require(s.deleteRecord))
-	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/actions/{action}", s.require(s.actionRecord))
-	mux.Handle("GET /api/v1/m/{module}/reports/summary", s.require(s.report))
-	mux.Handle("GET /api/v1/m/{module}/{entity}/export.csv", s.require(s.exportCSV))
-	mux.Handle(csvImportPattern, s.require(s.importCSV))
-	mux.Handle("POST /api/v1/core/imports/{module}/{entity}/{id}/confirm", s.require(s.confirmImport))
-	mux.Handle("GET /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.attachmentList))
-	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.upload))
+	mux.Handle("GET /m/{module}/{entity}", s.require(s.moduleContract(s.modulePage)))
+	mux.Handle("GET /m/{module}/reports", s.require(s.moduleContract(s.reportPage)))
+	mux.Handle("GET /m/{module}/{entity}/{id}", s.require(s.moduleContract(s.detailPage)))
+	mux.Handle("GET /api/v1/m/{module}/{entity}", s.require(s.moduleContract(s.listRecords)))
+	mux.Handle("POST /api/v1/m/{module}/{entity}", s.require(s.moduleContract(s.createRecord)))
+	mux.Handle("GET /api/v1/m/{module}/{entity}/{id}", s.require(s.moduleContract(s.getRecord)))
+	mux.Handle("PATCH /api/v1/m/{module}/{entity}/{id}", s.require(s.moduleContract(s.updateRecord)))
+	mux.Handle("DELETE /api/v1/m/{module}/{entity}/{id}", s.require(s.moduleContract(s.deleteRecord)))
+	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/actions/{action}", s.require(s.moduleContract(s.actionRecord)))
+	mux.Handle("GET /api/v1/m/{module}/reports/summary", s.require(s.moduleContract(s.report)))
+	mux.Handle("GET /api/v1/m/{module}/{entity}/export.csv", s.require(s.moduleContract(s.exportCSV)))
+	mux.Handle(csvImportPattern, s.require(s.moduleContract(s.importCSV)))
+	mux.Handle("POST /api/v1/core/imports/{module}/{entity}/{id}/confirm", s.require(s.moduleContract(s.confirmImport)))
+	mux.Handle("GET /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.moduleContract(s.attachmentList)))
+	mux.Handle("POST /api/v1/m/{module}/{entity}/{id}/attachments", s.require(s.moduleContract(s.upload)))
 	mux.Handle("GET /attachments/{id}", s.require(s.download))
 	mux.Handle("GET /attachments/{id}/preview", s.require(s.download))
 	mux.Handle("GET /capture/{id}", s.require(s.capturePage))
@@ -416,7 +419,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerBackupRoutes(mux)
 	s.registerExportRoutes(mux)
 	mux.HandleFunc("GET /maintenance/status", s.maintenanceStatus)
-	return s.middleware(s.maintenanceGate(mux))
+	return s.middleware(s.maintenanceGate(s.unknownPages(mux)))
 }
 
 func (s *Server) Stop() { s.shutting.Store(true) }
@@ -522,6 +525,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), nonceKey, nonce)
 		ctx = context.WithValue(ctx, traceKey, requestID)
 		ctx = audit.WithRequest(ctx, requestID)
+		ctx = context.WithValue(ctx, admissionKey, &admission{})
 		r = r.WithContext(ctx)
 		// The authenticated archive upload streams under its own limit.
 		if !archiveUpload(r) {
@@ -537,6 +541,10 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+		// No cross-origin window keeps a reference, and no other site embeds a
+		// response (both are XS-leak hardening on top of SameSite cookies).
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("Cache-Control", "no-store")
 		if s.Cfg.Production {
@@ -685,6 +693,41 @@ func (s *Server) writeBytes(w http.ResponseWriter, r *http.Request, data []byte)
 	if _, err := w.Write(data); err != nil {
 		s.Log.Debug("response interrupted", "request_id", trace(r))
 	}
+}
+
+// downloadRate is the slowest throughput a prepared download is given time
+// for: 30 seconds plus one second per downloadRate bytes.
+const downloadRate = 256 << 10
+
+// writeDownload sends a download that was built in memory. The server write
+// timeout runs from the request headers and so includes the build time; a
+// prepared body instead gets a fresh deadline scaled to its size, so a slow
+// but progressing connection completes while a stalled one is still cut off.
+// Callers release the store gate first. The restore drain admission ends here
+// too: sending prepared bytes no longer touches the database.
+func (s *Server) writeDownload(w http.ResponseWriter, r *http.Request, data []byte) {
+	s.startDownload(w, r, len(data))
+	s.writeBytes(w, r, data)
+}
+
+// writeDownloadBuffer sends a download that was built in a downloadBuffer, as
+// writeDownload does.
+func (s *Server) writeDownloadBuffer(w http.ResponseWriter, r *http.Request, data *downloadBuffer) {
+	s.startDownload(w, r, data.Len())
+	if _, err := data.WriteTo(w); err != nil {
+		s.Log.Debug("response interrupted", "request_id", trace(r))
+	}
+}
+
+// startDownload ends the restore drain admission, gives a prepared body of
+// size bytes its own send deadline and announces its length.
+func (s *Server) startDownload(w http.ResponseWriter, r *http.Request, size int) {
+	releaseAdmission(r)
+	deadline := 30*time.Second + time.Duration(size/downloadRate)*time.Second
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deadline)); err != nil {
+		s.Log.Warn("download write deadline unchanged", "request_id", trace(r), "error", err)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(size))
 }
 func identity(r *http.Request) auth.Identity {
 	id, _ := r.Context().Value(identityKey).(auth.Identity)
@@ -835,7 +878,9 @@ func (s *Server) page(r *http.Request, title string) Page {
 }
 func (s *Server) render(w http.ResponseWriter, r *http.Request, p Page) {
 	p.Workspace = workspaceNavigation(r, p)
-	if p.User.UserID != "" && !p.OfflineShell {
+	// During a forced password change every other page redirects back, so
+	// the notice and its link to the security settings wait until after it.
+	if p.User.UserID != "" && !p.OfflineShell && !p.User.MustChange {
 		p.MFANotice = s.mfaNotice(r, p.User)
 	}
 	p.Locale, p.LanguageTag = requestLocale(r), i18n.LanguageTag(requestLocale(r))
@@ -855,6 +900,17 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, p Page) {
 		s.Log.Error("render response", "request_id", trace(r), "error", err)
 	}
 }
+
+// rollbackRequest ends a request transaction after its handler, also after
+// the client disconnected. It gives up after three seconds; pgx then closes
+// the connection instead of returning it, so a stalled connection cannot
+// keep the handler waiting.
+func rollbackRequest(r *http.Request, tx pgx.Tx) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	defer cancel()
+	_ = tx.Rollback(ctx)
+}
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := 500, "Vorgang fehlgeschlagen; bitte erneut versuchen"
 	var invalid store.Invalid
@@ -880,6 +936,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrBusy):
 		status, message = 503, "Module werden gerade verwendet; bitte in einigen Sekunden erneut versuchen"
 		w.Header().Set("Retry-After", "5")
+	case errors.Is(err, errFuelContract):
+		// A failed contract inspection is retried within a minute.
+		status, message = http.StatusServiceUnavailable, "Fahrzeugmodul vorübergehend nicht verfügbar: Datenbankvertrag wird geprüft."
+		w.Header().Set("Retry-After", "60")
+		w.Header().Set("Cache-Control", "private, no-store")
 	case errors.Is(err, auth.ErrLimited):
 		status, message = 429, auth.ErrLimited.Error()
 		// Keep a shorter interval a caller already chose (for example uploads).
@@ -888,6 +949,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.Is(err, auth.ErrCredentials):
 		status, message = 401, auth.ErrCredentials.Error()
+	case errors.As(err, &pgerr) && (pgerr.Code == "22021" || pgerr.Code == "22P05"):
+		// PostgreSQL refuses NUL and invalid UTF-8 in text (22021) and \u0000 in
+		// jsonb (22P05). The request is correctable; nothing was stored.
+		status, message = http.StatusUnprocessableEntity, "Eingabe enthält ungültige Zeichen"
 	case errors.As(err, &pgerr) && (pgerr.Code == "23503" || pgerr.Code == "23505" || pgerr.Code == "23514" || pgerr.Code == "23502" || pgerr.Code == "22003" || pgerr.Code == "22P02"):
 		status, message = 409, "Daten widersprechen bestehenden Einträgen oder einer Integritätsregel"
 	}
@@ -902,9 +967,27 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, status, body)
 		return
 	}
+	if status == http.StatusNotFound && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// A missing page or record refused no input: say that nothing is
+		// there and lead back to its module and the household start.
+		p := s.page(r, "Nicht gefunden")
+		p.View = "not-found"
+		p.Extra = notFoundModule(r.URL.Path)
+		s.renderStatus(w, r, p, status)
+		return
+	}
 	p := s.page(r, "Vorgang prüfen")
 	p.View = "error"
 	p.Error = message
+	s.renderStatus(w, r, p, status)
+}
+
+// renderStatus renders a page with a status other than 200. The headers
+// render sets would come after WriteHeader and be dropped, so they are set
+// first here.
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, p Page, status int) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Language", i18n.LanguageTag(requestLocale(r)))
 	w.WriteHeader(status)
 	s.render(w, r, p)
 }

@@ -1,11 +1,14 @@
 package web
 
 import (
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"household/internal/modules"
 	"household/internal/store"
 )
 
@@ -44,5 +47,26 @@ func TestChoreRoutesPreserveCalendarSecretInPatternOnly(t *testing.T) {
 		if pattern != tc.pattern {
 			t.Fatalf("route %s resolved as %s", tc.path, pattern)
 		}
+	}
+}
+
+// A chores feed URL is a capability. Whatever answers it, a calendar or a
+// refusal, must not be indexed or archived, like the meal plan feed.
+func TestChoreCalendarIsNeverIndexed(t *testing.T) {
+	s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Store: store.New(nil, modules.Registry())}
+	const robots = "noindex, nofollow, noarchive"
+	for _, token := range []string{strings.Repeat("a", 43) + ".ics", "short.ics"} {
+		request := httptest.NewRequest(http.MethodGet, "/calendar/chores/"+token, nil)
+		request.SetPathValue("token", token)
+		response := httptest.NewRecorder()
+		s.choreCalendarFeed(response, request)
+		if response.Code != http.StatusNotFound || response.Header().Get("X-Robots-Tag") != robots {
+			t.Errorf("feed %s: status %d, X-Robots-Tag %q", token, response.Code, response.Header().Get("X-Robots-Tag"))
+		}
+	}
+	response := httptest.NewRecorder()
+	s.writeChoreCalendar(response, httptest.NewRequest(http.MethodGet, "/m/chores/calendar.ics", nil), nil, true)
+	if response.Code != http.StatusOK || response.Header().Get("X-Robots-Tag") != robots {
+		t.Errorf("calendar download: status %d, X-Robots-Tag %q", response.Code, response.Header().Get("X-Robots-Tag"))
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"household/internal/auth"
@@ -13,7 +12,7 @@ import (
 )
 
 func (s *Store) EnergyOverview(ctx context.Context, id auth.Identity, search string) (Record, error) {
-	if len(search) > 200 {
+	if !value.ValidSearch(search) {
 		return nil, Invalid{"Suchtext ist zu lang"}
 	}
 	scope, err := s.energyRead(ctx, id)
@@ -222,5 +221,5 @@ func (s *Store) EnergyHistory(ctx context.Context, id auth.Identity, query Energ
 		next = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return Record{"generation": scope.generation, "rows": rows, "next_cursor": next, "from": from, "through": through,
-		"register_id": query.RegisterID, "private_history": true, "filter": strings.TrimSpace(query.Search)}, nil
+		"register_id": query.RegisterID, "private_history": true}, nil
 }
