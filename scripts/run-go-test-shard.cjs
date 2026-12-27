@@ -139,7 +139,7 @@ class ExecutionLedger {
     if (!event.Package) return;
     if (!this.inventory.packages.includes(event.Package)) throw Error('Unexpected Go package in execution');
     if (!event.Test) {
-      if (event.Action === 'fail') throw Error('Go package failed');
+      if (event.Action === 'fail') throw Error('Go package failed: ' + event.Package);
       if (event.Action === 'pass' || event.Action === 'skip') {
         if (event.Action === 'skip' && this.assignedPackages.has(event.Package)) throw Error('Assigned package skipped');
         if (this.packages.has(event.Package)) throw Error('Duplicate Go package terminal event');
@@ -147,10 +147,9 @@ class ExecutionLedger {
       }
       return;
     }
-    const main = event.Test.split('/')[0], top = event.Package + '/' + main;
-    if (!this.expected.has(top)) throw Error('Unexpected or unassigned test executed');
-    const key = event.Package + '/' + event.Test;
-    if (event.Action === 'fail' || event.Action === 'skip') throw Error('Test/subtest failed or skipped');
+    const main = event.Test.split('/')[0], top = event.Package + '/' + main, key = event.Package + '/' + event.Test;
+    if (!this.expected.has(top)) throw Error('Unexpected or unassigned test executed: ' + key);
+    if (event.Action === 'fail' || event.Action === 'skip') throw Error('Test/subtest failed or skipped: ' + key + ' (' + event.Action + ')');
     if (event.Action === 'run') {
       if (this.states.has(key)) throw Error('Duplicate test run');
       if (event.Test.includes('/') && this.states.get(top) !== 'run') throw Error('Subtest ran without its parent');

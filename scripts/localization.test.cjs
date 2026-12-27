@@ -10,6 +10,18 @@ const root=path.resolve(__dirname,'..');
 function runtime(lang){const context=vm.createContext({document:{documentElement:{lang}},Intl,Date,console});for(const file of ['i18n-catalog.js','i18n.js'])vm.runInContext(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),context);return context;}
 test('catalog covers every explicit authored message and raw source candidates',()=>{const result=audit();assert.equal(result.missing.size,0,'Untranslated application copy: '+[...result.missing.keys()].slice(0,20).join('; '));assert.deepEqual(result.raw,[],'Unwrapped authored source copy remains');});
 test('Go descriptors and explicit validation/HTTP message boundaries have reviewed coverage',()=>{assert.deepEqual(goAudit(),[],'Uncataloged authored Go message; translate it or document a precise technical exclusion');});
+test('the Go inventory reads page fields and fail messages that handlers assign',()=>{
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'household-go-inventory-'));
+  try{
+    fs.mkdirSync(path.join(dir,'internal','web'),{recursive:true});
+    fs.mkdirSync(path.join(dir,'internal','store'),{recursive:true});
+    fs.writeFileSync(path.join(dir,'internal','web','sample.go'),['package web','','func sample(p *page) (int, string) {','\tp.Title, p.View = "Seitentitel", "list"','\tp.Success = "Gespeichert und geprüft"','\tstatus, message := 500, "Vorgang fehlgeschlagen"','\tview, title := "scans", "Ansichtstitel"','\t_, _ = view, title','\treturn status, message','}',''].join('\n'));
+    // Outside the web package an assigned Message is data, not page copy.
+    fs.writeFileSync(path.join(dir,'internal','store','sample.go'),['package store','','func sample(out *result) { out.Message = "Daten aus dem Speicher" }',''].join('\n'));
+    const rows=JSON.parse(execFileSync('go',['run',path.join(__dirname,'localization-go-inventory.go')],{cwd:dir,encoding:'utf8',timeout:120000,env:{...process.env,GOFLAGS:'',GOWORK:'off'}}))||[];
+    assert.deepEqual(rows.map(row=>[row.kind,row.source]).sort(),[['authored message','Vorgang fehlgeschlagen'],['authored title','Ansichtstitel'],['page success','Gespeichert und geprüft'],['page title','Seitentitel']].sort());
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
 test('translation does not wrap selector, key-event or browser protocol values',()=>{assert.deepEqual(technicalTranslations(),[]);});
 test('displayed literals beside explicit messages are translated too',()=>{assert.deepEqual(untranslatedSiblings(),[]);});
 test('technical-translation rule follows values into lookups, headers and iterated global names',()=>{

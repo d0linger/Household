@@ -2,6 +2,19 @@
 
 Household pins production dependencies and images so a release can be rebuilt and reviewed. Check the versions that are **declared and actually used**; the Go module graph also lists modules mentioned only by dependencies' `go.mod` files. Those graph entries do not become Household runtime dependencies merely by appearing in `go list -m all`.
 
+## CI tool update on 26 December 2026
+
+The CI tools that Dependabot does not track moved to their latest releases:
+
+| Tool | Change | Check before the change |
+| --- | --- | --- |
+| golangci-lint | 2.15.0 → 2.16.0 (`quality.yml`) | Both versions report 0 issues on the same tree, with the default tags and with `integration,testtools`. |
+| gosec | 2.30.0 → 2.31.0 (`quality.yml`) | Both versions exit 0 with the CI flags. |
+| govulncheck | 1.9.0 → 1.11.0 (`quality.yml`, `security-maintenance.yml`) | Both versions report no vulnerabilities. |
+| Trivy | 0.76.2 → 0.77.0 (`container.yml`) | The pinned SHA-256 `c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6` of `trivy_0.77.0_Linux-64bit.tar.gz` matches the digest GitHub lists for the release asset. Both versions, run with the CI flags on the release candidate image of dd2bd25 on 24 December, exit 0. |
+
+The Go tools ran in the Go 1.27.5 builder image with the module cache and no network, on the tree of the follow-up branch before this change. The pull request's own CI runs the new versions on the final tree.
+
 ## Security update on 23 December 2026
 
 The scheduled security maintenance on `main` failed on 15 and 21 December. The production image published on 2 December was built with Go 1.27.4 and `golang.org/x/net` 0.63.0. govulncheck found six standard-library vulnerabilities that Household calls, all fixed in Go 1.27.5:

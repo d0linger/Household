@@ -25,7 +25,7 @@ func localizedTemplateFuncs(locale string) template.FuncMap {
 		"t":      func(source string, args ...any) string { return i18n.Text(locale, source, args...) },
 		"choice": func(value any) string { return i18n.Text(locale, formatChoice(value)) },
 		"qty":    func(value any) string { return localizedNumeric(locale, formatQuantity(value)) },
-		"money":  func(value any) string { return localizedNumeric(locale, formatMoney(value)) },
+		"money":  func(value any) string { return formatMoneyIn(locale, value) },
 	}
 }
 

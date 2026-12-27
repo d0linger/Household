@@ -109,10 +109,22 @@ func waitParseSlot(ctx context.Context, pool chan struct{}) bool {
 	select {
 	case pool <- struct{}{}:
 		return true
+	default:
+	}
+	if parseSlotHook != nil {
+		parseSlotHook(pool)
+	}
+	select {
+	case pool <- struct{}{}:
+		return true
 	case <-ctx.Done():
 		return false
 	}
 }
+
+// parseSlotHook lets tests observe a request about to wait for a slot of a
+// full pool; it is nil in production.
+var parseSlotHook func(pool chan struct{})
 
 // multipartForm reports whether ParseMultipartForm reads r's body as a
 // multipart form.

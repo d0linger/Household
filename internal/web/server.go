@@ -1018,6 +1018,34 @@ func formatMoney(v any) string {
 	}
 	return fmt.Sprintf("%s%d,%02d €", sign, n/100, n%100)
 }
+
+// formatMoneyIn formats an amount in minor units in the page language. German
+// keeps formatMoney; English matches HouseholdI18n.moneyExact in the browser,
+// "€1,234.56" and "-€0.05".
+func formatMoneyIn(locale string, v any) string {
+	if locale != "en" {
+		return formatMoney(v)
+	}
+	n := store.Int(v)
+	sign := ""
+	if n < 0 {
+		sign = "-"
+	}
+	// Division truncates toward zero, so neither part overflows, not even
+	// for the smallest int64.
+	whole, cents := strings.TrimPrefix(strconv.FormatInt(n/100, 10), "-"), n%100
+	if cents < 0 {
+		cents = -cents
+	}
+	var grouped strings.Builder
+	for i, digit := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			grouped.WriteByte(',')
+		}
+		grouped.WriteRune(digit)
+	}
+	return fmt.Sprintf("%s€%s.%02d", sign, grouped.String(), cents)
+}
 func formValue(f module.Field, v any) string {
 	if v == nil {
 		return f.Default
