@@ -61,16 +61,18 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
  // repeating the same key loads the stored result, such as a new document's id. The answer to the user's own change
  // carries the document's new version. The rendered state, and drafts kept after a conflict, adopt it when the command
  // named their version: the exact-version lock proves that no other change came in between, so nothing is lost.
- async function retry(){if(!S.pending||S.requesting)return;S.requesting=true;const p=S.pending,unsure=()=>{if(!/_preview$/.test(p.body.action)){p.uncertain=true;holdEditors();}else if(S.pending===p)S.pending=null;};try{let r;try{r=await fetch('/api/v1/documents/commands',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':p.key},body:JSON.stringify(p.body),cache:'no-store'});}catch(error){unsure();throw error;}const body=await r.json().catch(()=>null);if(r.ok&&!body){unsure();throw new Error(/_preview$/.test(p.body.action)?_householdText_documents_workspace_js("Antwort konnte nicht gelesen werden."):_householdText_documents_workspace_js("Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden."));}if(!r.ok){if(r.status<500&&!p.uncertain&&S.pending===p){S.pending=null;S.refused=p;}else unsure();throw new Error(body?.error||body?.message||(!body&&S.pending===p?_householdText_documents_workspace_js("Antwort unlesbar. Unverändert wiederholen."):_householdText_documents_workspace_js("Vorgang abgewiesen (")+r.status+_householdText_documents_workspace_js("). Aktuellen Stand prüfen.")));}if(S.pending===p)S.pending=null;holdEditors();if(body.document?.id&&body.document.id===S.detail?.id){if(S.kept===p.body.version)S.kept=body.document.version;if(S.detail.version===p.body.version)S.detail.version=body.document.version;}$('error').hidden=true;say(_householdText_documents_workspace_js("Vorgang gespeichert."));if(p.after)await p.after(body);return body;}finally{S.requesting=false;}}
- // While a command's outcome is uncertain, the open editors are frozen: a confirmed retry finishes like a first success and
- // may close its editor, so a change typed in the meantime could not be sent and would be lost. The refusal of new commands
- // in send() covers editors opened later. A control marked whileUncertain, such as discarding the notification draft whose
- // own outcome is open, stays usable. Only controls frozen here are released again.
+ async function retry(){if(!S.pending||S.requesting)return;S.requesting=true;holdEditors();const p=S.pending,unsure=()=>{if(!/_preview$/.test(p.body.action)){p.uncertain=true;holdEditors();}else if(S.pending===p)S.pending=null;};try{let r;try{r=await fetch('/api/v1/documents/commands',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':p.key},body:JSON.stringify(p.body),cache:'no-store'});}catch(error){unsure();throw error;}const body=await r.json().catch(()=>null);if(r.ok&&!body){unsure();throw new Error(/_preview$/.test(p.body.action)?_householdText_documents_workspace_js("Antwort konnte nicht gelesen werden."):_householdText_documents_workspace_js("Vorgang angenommen, aber die Antwort war unlesbar. Unverändert wiederholen, um das Ergebnis zu laden."));}if(!r.ok){if(r.status<500&&!p.uncertain&&S.pending===p){S.pending=null;S.refused=p;}else unsure();throw new Error(body?.error||body?.message||(!body&&S.pending===p?_householdText_documents_workspace_js("Antwort unlesbar. Unverändert wiederholen."):_householdText_documents_workspace_js("Vorgang abgewiesen (")+r.status+_householdText_documents_workspace_js("). Aktuellen Stand prüfen.")));}if(S.pending===p)S.pending=null;holdEditors();if(body.document?.id&&body.document.id===S.detail?.id){if(S.kept===p.body.version)S.kept=body.document.version;if(S.detail.version===p.body.version)S.detail.version=body.document.version;}$('error').hidden=true;say(_householdText_documents_workspace_js("Vorgang gespeichert."));if(p.after)await p.after(body);return body;}finally{S.requesting=false;holdEditors();}}
+ // While a command runs and while its outcome is uncertain, the open editors are frozen: its success, also that of a confirmed
+ // retry, may close its editor, so a change typed in the meantime could not be sent and would be lost. The refusal of new
+ // commands in send() covers editors opened later. A control marked whileUncertain, such as discarding the notification draft
+ // whose own outcome is open, stays usable while no request runs. Only controls frozen here are released again.
  const editors=new Set();let frozen=[];
-// A rule apply raises the versions of the documents it changed. A list kept to protect a draft still shows the old ones,
-// so selecting such a document again takes the raised version instead.
-const applied=new Map(),known=d=>Math.max(d.version,applied.get(d.id)??0);
- function holdEditors(){for(const form of editors)if(!form.isConnected)editors.delete(form);if(S.pending?.uncertain){for(const form of editors){for(const control of form.elements)if(!control.disabled&&control.dataset?.whileUncertain===undefined){control.disabled=true;frozen.push(control);}}}else{for(const control of frozen)control.disabled=false;frozen=[];}}
+ // A rule apply raises the versions of the documents it changed. A list kept to protect a draft still shows the old ones,
+ // so selecting such a document again takes the raised version instead.
+ const applied=new Map(),known=d=>Math.max(d.version,applied.get(d.id)??0);
+ function holdEditors(){for(const form of editors)if(!form.isConnected)editors.delete(form);const held=control=>Boolean(S.requesting||S.pending?.uncertain&&control.dataset?.whileUncertain===undefined);
+ frozen=frozen.filter(control=>{if(held(control))return true;control.disabled=false;return false;});
+ for(const form of editors)for(const control of form.elements)if(!control.disabled&&held(control)){control.disabled=true;frozen.push(control);}}
  function dirty(form){editors.add(form);const mark=()=>{dirtyForms.add(form);};form.addEventListener('input',mark);form.addEventListener('change',mark);}
  function clean(form){dirtyForms.delete(form);}
  function empty(host,title,text){const e=el('section',undefined,'doc-empty');e.append(el('h2',title),el('p',text));host.append(e);}
@@ -168,9 +170,10 @@ const applied=new Map(),known=d=>Math.max(d.version,applied.get(d.id)??0);
    link(_householdText_documents_workspace_js("Konto und Geräte freigeben"),'/settings/notifications'));
   const actions=el('div',undefined,'actions'),save=el('button',_householdText_documents_workspace_js("Fristhinweise speichern"),'primary');save.type='submit';
   let submitting=false;
-  function close(){S.notificationDirty=false;form.remove();opener.focus();}
+  // Only the open draft clears the flag: an older draft's late outcome must not unguard a newer one.
+  function close(){if(!form.isConnected)return;S.notificationDirty=false;form.remove();opener.focus();}
   const discard=button(_householdText_documents_workspace_js("Eingaben verwerfen"),()=>{
-   if(submitting)return;
+   if(submitting||S.requesting)return;
    // The open outcome or the refusal of this draft's own save ends with the draft; another command's refusal stays.
    const own=command=>command?.body.action==='notification'&&command.body.data.deadline_id===deadline.id;
    if(own(S.pending)||own(S.refused)){S.pending=null;S.refused=null;holdEditors();$('error').hidden=true;$('retry').hidden=true;}

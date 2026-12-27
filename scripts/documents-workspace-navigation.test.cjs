@@ -192,6 +192,7 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
   }
   const key=options.headers['Idempotency-Key'],command=JSON.parse(options.body),plan=server.next.shift()??{};server.commands.push({key,...command});
   if(plan.lost==='before')throw new TypeError('Failed to fetch');
+  if(plan.hold)await plan.hold;
   let result=server.receipts.get(key);
   if(!result){result=plan.status?{status:plan.status,body:{error:'Synthetic refusal'}}:apply(command);if(result.status<300)server.receipts.set(key,result);}
   if(plan.lost==='after')throw new TypeError('Failed to fetch');
@@ -440,6 +441,17 @@ test('Discarding a notification draft whose save was refused closes that refusal
  assert.equal(ui.error,null,'The refusal belonged to the discarded draft');
  assert.equal(ui.buttons('Fristhinweise speichern').length,0);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,false);
 });
+test('Editors are frozen while a documents command runs, so nothing typed then is lost when its success closes the editor',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');ui.check('confirmed');
+ let answer;server.next.push({hold:new Promise(resolve=>{answer=resolve;})});
+ ui.answer(false);await ui.click('Frist speichern');
+ assert.equal(server.commands.length,1,'The save is on its way');
+ assert.equal(ui.field('due_on').disabled,true,'The deadline cannot change while its save runs');assert.equal(ui.field('notes').disabled,true,'Other editors wait as well');
+ answer();await ui.settle();
+ assert.equal(ui.buttons('Frist speichern').length,0,'The saved deadline closes');
+ assert.equal(ui.field('notes').disabled,false,'The editors are released once the outcome is known');
+});
 test('An uncertain notification save freezes its draft, which can still be discarded, and a confirmed retry closes it',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
@@ -448,7 +460,9 @@ test('An uncertain notification save freezes its draft, which can still be disca
  assert.ok(ui.retryShown,'The uncertain save can be repeated');
  assert.equal(ui.field('notification_enabled').disabled,true,'The draft cannot change while its outcome is unknown');
  assert.equal(ui.buttons('Eingaben verwerfen')[0].disabled,false,'The draft whose outcome is open can still be discarded');
- await ui.press('doc-retry');
+ let answer;server.next.push({hold:new Promise(resolve=>{answer=resolve;})});await ui.press('doc-retry');
+ assert.equal(ui.buttons('Eingaben verwerfen')[0].disabled,true,'While the retry runs, the draft cannot be discarded under it');
+ answer();await ui.settle();
  assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed retry closes the draft like a first success');
  assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,true);
  assert.equal(ui.field('title').disabled,false,'The confirmed outcome releases the other editors');
