@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"household/internal/audit"
@@ -21,6 +22,16 @@ func Purge(ctx context.Context, pool *pgxpool.Pool, requestID string) error {
 		return errors.New("purge requires the exact request UUID")
 	}
 	ctx = audit.WithRequest(audit.WithSystem(ctx, "operator"), requestID)
+	// A backup binds its snapshot before pg_dump locks the module tables, and
+	// TRUNCATE is not MVCC-safe: it would empty tables that snapshot still
+	// reads. Every backup holds the repository lock from before its snapshot
+	// until it is published, so purge takes it first, before the household
+	// lock as a backup does.
+	unlock, err := lockRepository(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("wait for running backup work: %w", err)
+	}
+	defer unlock()
 	return retryPurgeDeadlock(ctx, func() error { return purgeAttempt(ctx, pool, requestID) })
 }
 

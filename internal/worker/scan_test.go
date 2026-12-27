@@ -132,3 +132,21 @@ func (e fakeEntry) Name() string             { return e.name }
 func (fakeEntry) IsDir() bool                { return false }
 func (fakeEntry) Type() fs.FileMode          { return 0 }
 func (fakeEntry) Info() (fs.FileInfo, error) { return nil, errors.New("unused fixture metadata") }
+
+func TestDirectoryScanReturnsKeptEntriesFirst(t *testing.T) {
+	t.Parallel()
+	_, _, entries := staleDocumentWorkFixture(t)
+	scan := directoryScan{directory: &listedDirectory{entries: entries}}
+	first, err := scan.next(nil)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("first cycle: %d entries, %v", len(first), err)
+	}
+	scan.keep(first[1:])
+	again, err := scan.next(nil)
+	if err != nil || len(again) != 1 || again[0].Name() != first[1].Name() {
+		t.Fatalf("cycle after keep: %v, %v; want the kept entry", again, err)
+	}
+	if rest, err := scan.next(nil); len(rest) != 0 {
+		t.Fatalf("cycle after the kept entry: %v, %v; want the end of the directory", rest, err)
+	}
+}

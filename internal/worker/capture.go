@@ -263,6 +263,9 @@ func (w *Worker) retireFiles(ctx context.Context, root *os.Root) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if free, lockErr := outsideBackupWork(ctx, tx); lockErr != nil || !free {
+		return lockErr
+	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR SHARE"); err != nil {
 		return err
 	}
@@ -357,12 +360,23 @@ func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 	if err != nil {
 		return err
 	}
+	// Blobs are looked up and removed in one transaction that holds the
+	// repository lock shared; it begins with the first blob old enough. While
+	// backup work runs, the rest of the batch is kept for the next tick.
+	var tx pgx.Tx
+	defer func() {
+		if tx != nil {
+			end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = tx.Rollback(end)
+		}
+	}()
 	// The scan has read these entries; it returns to them only on its next
 	// pass through the directory. An entry that cannot be removed therefore
 	// must not hold back the ones after it: its failure is reported once the
 	// batch is done.
 	var failures error
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failures, err)
 		}
@@ -379,8 +393,19 @@ func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
 			continue
 		}
+		if tx == nil {
+			begun, beginErr := w.Pool.Begin(ctx)
+			if beginErr != nil {
+				return errors.Join(failures, beginErr)
+			}
+			tx = begun
+			if free, lockErr := outsideBackupWork(ctx, tx); lockErr != nil || !free {
+				w.scan.keep(entries[i:])
+				return errors.Join(failures, lockErr)
+			}
+		}
 		var known bool
-		if err = w.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$1 UNION ALL SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$1)", entry.Name()).Scan(&known); err != nil {
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$1 UNION ALL SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$1)", entry.Name()).Scan(&known); err != nil {
 			// The lookup does not depend on the entry, so the next ones would
 			// fail as well.
 			return errors.Join(failures, err)

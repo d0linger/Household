@@ -548,13 +548,22 @@ func TestMutationDuringHouseholdBarrierReturnsBusy(t *testing.T) {
 }
 
 // Backup work holds the repository lock while it copies the upload files its
-// database snapshot lists. The worker deletes no upload file meanwhile and
-// catches up once the lock is free.
+// database snapshot lists. The worker deletes no upload file meanwhile,
+// neither a retired one nor an orphan, and catches up once the lock is free.
 func TestFileDeletionWaitsForBackupWork(t *testing.T) {
 	f := newIntegrationFixture(t)
 	key := value.UUID()
 	path := filepath.Join(f.app.Cfg.UploadDir, key)
 	if err := os.WriteFile(path, []byte("retired synthetic upload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// An orphan is removed only once it is a day old.
+	orphan := filepath.Join(f.app.Cfg.UploadDir, value.UUID())
+	if err := os.WriteFile(orphan, []byte("orphaned synthetic upload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(orphan, old, old); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.owner.Exec(f.ctx, "INSERT INTO core.file_deletions(storage_key,household_id,attachment_id) VALUES($1,$2,$3)", key, f.identity.HouseholdID, value.UUID()); err != nil {
@@ -585,6 +594,9 @@ func TestFileDeletionWaitsForBackupWork(t *testing.T) {
 	if _, statErr := os.Stat(path); statErr != nil || pending() != 1 {
 		t.Fatalf("the worker deleted an upload file during backup work: %v, queued=%d", statErr, pending())
 	}
+	if _, statErr := os.Stat(orphan); statErr != nil {
+		t.Fatalf("the worker deleted an orphan during backup work: %v", statErr)
+	}
 	if _, err = backup.Exec(f.ctx, "SELECT pg_advisory_unlock($1)", backupplan.RepositoryLock); err != nil {
 		t.Fatal(err)
 	}
@@ -593,6 +605,9 @@ func TestFileDeletionWaitsForBackupWork(t *testing.T) {
 	}
 	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) || pending() != 0 {
 		t.Fatalf("the worker did not catch up after backup work: %v, queued=%d", statErr, pending())
+	}
+	if _, statErr := os.Stat(orphan); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the worker did not remove the orphan after backup work: %v", statErr)
 	}
 }
 
@@ -739,23 +754,42 @@ func TestBackupNoticesOffsiteOverdue(t *testing.T) {
  ON CONFLICT(household_id) DO UPDATE SET offsite_enabled=true,offsite_interval_hours=24,offsite_label='/mnt/offsite'`, f.identity.HouseholdID); err != nil {
 		t.Fatal(err)
 	}
+	// Both repositories had their last copy at the same second.
+	copied := time.Now().Add(-96 * time.Hour).Truncate(time.Second)
 	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at)
- VALUES('complete','0.1.0','/mnt/offsite','offsite',$1,'{}',now()-interval '4 days',now()-interval '4 days')`, backupFixtureSnapshot); err != nil {
+ VALUES('complete','0.1.0','/mnt/offsite','offsite',$1,'{}',$2,$2)`, backupFixtureSnapshot, copied); err != nil {
 		t.Fatal(err)
 	}
 	background := &worker.Worker{Pool: f.pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Cfg: f.app.Cfg}
-	for range 2 {
-		if err := background.BackupNotices(f.ctx); err != nil {
+	overdue := func(want int) {
+		t.Helper()
+		for range 2 {
+			if err := background.BackupNotices(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var notices int
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notifications WHERE user_id=$1 AND kind='backup_offsite_overdue'", f.identity.UserID).Scan(&notices); err != nil {
 			t.Fatal(err)
 		}
+		if notices != want {
+			t.Fatalf("overdue offsite notices = %d, want %d", notices, want)
+		}
 	}
-	var notices int
-	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notifications WHERE user_id=$1 AND kind='backup_offsite_overdue'", f.identity.UserID).Scan(&notices); err != nil {
+	overdue(1)
+	// A replaced repository that is overdue as well raises its own notice,
+	// even after the first one was dismissed.
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.notifications SET dismissed_at=now() WHERE user_id=$1 AND kind='backup_offsite_overdue'", f.identity.UserID); err != nil {
 		t.Fatal(err)
 	}
-	if notices != 1 {
-		t.Fatalf("overdue offsite notices = %d, want 1", notices)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.backup_settings SET offsite_label='/mnt/offsite-new' WHERE household_id=$1", f.identity.HouseholdID); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at)
+ VALUES('complete','0.1.0','/mnt/offsite-new','offsite',$1,'{}',$2,$2)`, "eeeeeeee"+backupFixtureSnapshot[8:], copied); err != nil {
+		t.Fatal(err)
+	}
+	overdue(2)
 	response, body, err := f.request("GET", "/notifications", f.token, "", "", nil, map[string]string{"Accept": "text/html"})
 	if err != nil || response.StatusCode != 200 || !strings.Contains(string(body), "Die externe Sicherungskopie ist überfällig.") {
 		t.Fatalf("notices page: %v %v", response, err)

@@ -277,9 +277,10 @@ func ProbeStale(now time.Time, intervalDays int, lastVerified *time.Time) bool {
 
 // RepositoryLock is the PostgreSQL advisory lock key of backup repository
 // work. The backup service holds it exclusively for every backup, offsite
-// copy, restore check and restore. The worker's file deletion takes it shared
-// and skips its turn while repository work runs, so a backup always finds the
-// upload files its database snapshot lists.
+// copy, restore check and restore, and a module purge takes it before it
+// truncates. The worker's transactions that remove upload files take it
+// shared and skip their turn while repository work runs, so a backup always
+// finds the upload files its database snapshot lists.
 const RepositoryLock int64 = 721607137
 
 var snapshotID = regexp.MustCompile(`^[0-9a-f]{64}$`)

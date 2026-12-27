@@ -194,7 +194,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		}},
 		{"device notification schedule", w.notificationSchedule},
 		{"device notification delivery", w.notificationJobs},
-		{"files", w.filesOutsideBackups},
+		{"files", w.files},
 		{"document inputs", w.scheduleDocumentInputs},
 		{"fuel projections", w.fuelWork(func(ctx context.Context) error { return records.FuelModuleHousekeeping(ctx, 1) })},
 		{"fuel capture", w.fuelWork(func(ctx context.Context) error {

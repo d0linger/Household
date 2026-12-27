@@ -85,6 +85,10 @@ func (f backupFixture) mutation(t *testing.T, ctx context.Context, wait string) 
 		rollbackCrypto(tx)
 		return nil, err
 	}
+	// A test that stops before it commits must not leave the transaction
+	// holding a pool connection, or the fixture's pool would wait for it on
+	// close; a rollback after the commit does nothing.
+	t.Cleanup(func() { rollbackCrypto(tx) })
 	return tx, nil
 }
 

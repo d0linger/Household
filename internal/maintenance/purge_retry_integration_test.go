@@ -109,3 +109,30 @@ func TestPurgeDeadlockRetryRollsBackActualPostgresTransaction(t *testing.T) {
 		t.Fatalf("want one actual aborted transaction: calls=%d victims=%d", calls, victims)
 	}
 }
+
+// Purge waits while backup work holds the repository lock: a backup's
+// snapshot would otherwise read module tables that TRUNCATE emptied before
+// pg_dump locked them.
+func TestPurgeWaitsForBackupWork(t *testing.T) {
+	f := newRestoreBarcodeFixture(t)
+	holder, err := f.owner.Acquire(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	if _, err = holder.Exec(f.ctx, "SELECT pg_advisory_lock(721607137)"); err != nil {
+		t.Fatal(err)
+	}
+	unknown := "00000000-0000-4000-8000-0000000000aa"
+	waiting, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+	defer cancel()
+	if err = Purge(waiting, f.owner, unknown); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("purge while backup work runs returned %v; want it to wait for the repository lock", err)
+	}
+	if _, err = holder.Exec(f.ctx, "SELECT pg_advisory_unlock(721607137)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = Purge(f.ctx, f.owner, unknown); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("purge after backup work returned %v; want the refusal of the unknown request", err)
+	}
+}

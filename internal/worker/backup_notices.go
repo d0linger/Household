@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -22,10 +24,11 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 	var localTime time.Time
 	settings := backupplan.Defaults()
 	var serviceSeen, created *time.Time
+	var offsiteLabel string
 	err := w.Pool.QueryRow(ctx, `SELECT h.timezone,coalesce(b.local_time,'03:00'::time),coalesce(b.local_interval_hours,24),coalesce(b.offsite_enabled,false),
- coalesce(b.offsite_interval_hours,24),coalesce(b.probe_interval_days,7),b.service_seen_at,h.created_at
+ coalesce(b.offsite_interval_hours,24),coalesce(b.probe_interval_days,7),b.service_seen_at,h.created_at,coalesce(b.offsite_label,'')
  FROM core.households h LEFT JOIN core.backup_settings b ON b.household_id=h.id WHERE h.singleton=1`).Scan(
-		&zone, &localTime, &settings.LocalIntervalHours, &settings.OffsiteEnabled, &settings.OffsiteIntervalHours, &settings.ProbeIntervalDays, &serviceSeen, &created)
+		&zone, &localTime, &settings.LocalIntervalHours, &settings.OffsiteEnabled, &settings.OffsiteIntervalHours, &settings.ProbeIntervalDays, &serviceSeen, &created, &offsiteLabel)
 	if err != nil {
 		return err
 	}
@@ -72,7 +75,9 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		case backupplan.StateFailed:
 			notices = append(notices, backupNotice{"backup_offsite_failed", "Die externe Sicherungskopie ist fehlgeschlagen.", fmt.Sprintf("backup/offsite-failed/%d", unix(offsite.ended))})
 		case backupplan.StateOverdue:
-			notices = append(notices, backupNotice{"backup_offsite_overdue", "Die externe Sicherungskopie ist überfällig.", fmt.Sprintf("backup/offsite-overdue/%d", unix(offsite.success))})
+			// The repository is part of the incident: a replaced repository that is
+			// overdue as well, also before its first copy, raises its own notice.
+			notices = append(notices, backupNotice{"backup_offsite_overdue", "Die externe Sicherungskopie ist überfällig.", fmt.Sprintf("backup/offsite-overdue/%s/%d", repositoryKey(offsiteLabel), unix(offsite.success))})
 		}
 	}
 	// A new installation gets a day before missing service or probe reports count.
@@ -128,4 +133,11 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// repositoryKey identifies a repository label in a notice key without
+// repeating the label, which can be long.
+func repositoryKey(label string) string {
+	sum := sha256.Sum256([]byte(label))
+	return hex.EncodeToString(sum[:8])
 }
