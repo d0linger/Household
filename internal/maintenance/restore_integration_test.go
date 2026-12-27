@@ -496,6 +496,41 @@ func TestUndoSwapKeepsTheJournalUntilTheFailureIsRecorded(t *testing.T) {
 	}
 }
 
+// A switch whose maintenance connection drops between its two renames puts
+// the original database back under the live name and opens it again through
+// a fresh connection, instead of leaving the app locked out until a later
+// recovery.
+func TestSwapUndoesTheSwitchWhenItsConnectionDrops(t *testing.T) {
+	f := newSwapFixture(t)
+	watch := f.watch()
+	var conn *pgx.Conn
+	watch.before[[2]string{f.stage, f.live}] = func(admin *pgx.Conn) error {
+		_, err := admin.Exec(f.ctx, "SELECT pg_terminate_backend($1)", conn.PgConn().PID())
+		return err
+	}
+	conn = f.restoreConn(t, watch)
+	j := restoreJournal{Job: f.job, Phase: "prepared", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.reopen(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.swap(f.ctx, conn, &j); err == nil {
+		t.Fatal("switch succeeded although its connection dropped")
+	}
+	if !conn.IsClosed() {
+		t.Fatal("the maintenance connection survived; the test did not drop it")
+	}
+	if got := f.marker(t, f.live); got != "original" || f.exists(t, f.previous) || !f.allowsConnections(t, f.live) {
+		t.Fatalf("undo left live=%q previous=%v open=%v; want the original database back and open", got, f.exists(t, f.previous), f.allowsConnections(t, f.live))
+	}
+	if read, err := readJournal(); err != nil || read != nil {
+		t.Errorf("journal after a recorded undo: %+v, %v; want none", read, err)
+	}
+}
+
 // A switch whose second rename fails puts the original database back under
 // the live name, opens it again, records the failure and removes the stage
 // and the journal.

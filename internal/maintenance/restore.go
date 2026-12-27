@@ -182,21 +182,30 @@ func allowConnections(ctx context.Context, conn *pgx.Conn, name string, allow bo
 	return err
 }
 
-// reopenConnections lets sessions into name again after a failed step. The
-// failure may have been the maintenance connection itself, which then cannot
-// run the statement either, so a failed attempt is repeated on a fresh
-// connection with the same settings.
+// usableConn returns conn while it still answers. A step that failed because
+// the maintenance connection dropped cannot be compensated on it, so it is
+// replaced by a fresh connection with the same settings; release closes that
+// connection and does nothing for conn itself.
+func usableConn(ctx context.Context, conn *pgx.Conn) (usable *pgx.Conn, release func(), err error) {
+	if !conn.IsClosed() && conn.Ping(ctx) == nil {
+		return conn, func() {}, nil
+	}
+	fresh, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return fresh, func() { _ = fresh.Close(context.WithoutCancel(ctx)) }, nil
+}
+
+// reopenConnections lets sessions into name again after a failed step, on a
+// fresh connection if the maintenance connection no longer answers.
 func reopenConnections(ctx context.Context, conn *pgx.Conn, name string) error {
-	err := allowConnections(ctx, conn, name, true)
-	if err == nil {
-		return nil
+	usable, release, err := usableConn(ctx, conn)
+	if err != nil {
+		return err
 	}
-	fresh, connectErr := pgx.ConnectConfig(ctx, conn.Config())
-	if connectErr != nil {
-		return errors.Join(err, connectErr)
-	}
-	defer func() { _ = fresh.Close(context.WithoutCancel(ctx)) }()
-	return allowConnections(ctx, fresh, name, true)
+	defer release()
+	return allowConnections(ctx, usable, name, true)
 }
 
 // renameDatabase renames from → to after ending every session on from. A
@@ -609,6 +618,12 @@ func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal
 		// Best effort: without it, a recovery records the undo as interrupted.
 		_ = writeJournal(j)
 	}
+	// The failed step may have been the maintenance connection dropping.
+	conn, release, err := usableConn(cleanupCtx, conn)
+	if err != nil {
+		return errors.Join(cause, err) // the journal stays; the next start completes the undo
+	}
+	defer release()
 	liveExists, err := exists(cleanupCtx, conn, j.Live)
 	if err == nil && !liveExists {
 		if previousExists, _ := exists(cleanupCtx, conn, j.Previous); previousExists {
@@ -1182,12 +1197,14 @@ func (s *Service) finishRollback(ctx context.Context, conn *pgx.Conn, j restoreJ
 		// reconnects would otherwise hold the restored database and fail
 		// every rename attempt. The database moved aside stays closed, like
 		// the previous database a restore keeps.
-		if err = allowConnections(ctx, conn, j.Live, false); err != nil {
-			return err
+		err = allowConnections(ctx, conn, j.Live, false)
+		if err == nil {
+			err = renameDatabase(ctx, conn, j.Live, j.Stage)
 		}
-		if err = renameDatabase(ctx, conn, j.Live, j.Stage); err != nil {
-			// Let the app back in; the journal stays and the next start
-			// retries the rollback.
+		if err != nil {
+			// Let the app back in, also when the failed step was the closing
+			// one: the server may have applied it before the connection
+			// dropped. The journal stays and the next start retries.
 			reopenCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			return errors.Join(err, reopenConnections(reopenCtx, conn, j.Live))
