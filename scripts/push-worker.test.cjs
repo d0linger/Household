@@ -520,6 +520,8 @@ test('a shared image preview keeps its object URL while it is shown and releases
  assert.equal(list.children.length,1);assert.equal(errorBox.hidden,true);assert.equal(preview.src,'blob:synthetic-preview');assert.deepEqual(revoked,[]);
  for(const loaded of preview.events.load||[])loaded();
  assert.deepEqual(revoked,[],'A loaded preview can still be opened in a new tab');
+ for(const hidden of pageEvents.pagehide||[])hidden({persisted:true});
+ assert.deepEqual(revoked,[],'A page kept for the back/forward cache keeps its preview');
  for(const discarded of nodes['[data-share-discard]'].events.click||[])await discarded();
  assert.deepEqual(revoked,['blob:synthetic-preview'],'Discarding the preview releases its file');
  for(const hidden of pageEvents.pagehide||[])hidden();

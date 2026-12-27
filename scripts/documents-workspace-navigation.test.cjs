@@ -484,6 +484,21 @@ test('A draft kept on the stored state while a save is uncertain stays frozen, a
  await ui.press('doc-current');await ui.click(keepOnShownState);
  assert.equal(ui.field('total_minor').disabled,true,'A rebuilt field cannot change while the outcome is unknown');
  assert.equal(ui.field('invoice_number').disabled,true);
+ assert.ok(ui.retryShown,'The open outcome can still be settled by repeating the request');
+});
+test('A confirmed retry keeps the newer stored state that the draft was rebased on',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:100,currency:'EUR'}})]});await ui.settle();
+ ui.type('invoice_number','R-1');server.next.push({lost:'after'});await ui.click('Prüfung speichern');
+ assert.ok(ui.retryShown);
+ // Member B changes the total after the lost save, and the user keeps the draft on that stored state.
+ const stored=server.docs.get('document-a');Object.assign(stored,{version:stored.version+1,fields:{...stored.fields,total_minor:200}});
+ await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.field('total_minor').value,'200');
+ await ui.press('doc-retry');
+ // Member B changes the total again; the untouched total follows the stored state on the next conflict.
+ Object.assign(stored,{version:stored.version+1,fields:{...stored.fields,total_minor:300}});
+ ui.type('notes','Zweite Fassung');await ui.click('Prüfung speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.field('total_minor').value,'300','The total the user never edited takes the newer stored value');
 });
 test('A kept type change names the other member’s newer field values that the save would drop',async()=>{
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
