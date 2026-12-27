@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,12 +182,15 @@ func (s *Store) SetModule(ctx context.Context, id auth.Identity, mid string, ena
 		}
 		return err
 	}
-	// The change is committed: reload the snapshot even when the request ended
-	// meanwhile, so a disconnecting client never reports a committed change as
-	// failed.
+	// The change is committed, so it is reported as done. The snapshot is
+	// reloaded even when the request ended meanwhile; if that fails, the next
+	// authenticated request reloads it, as every one does.
 	reload, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return s.LoadStates(reload)
+	if err := s.LoadStates(reload); err != nil {
+		slog.Default().Warn("could not reload module states after a committed change", "module", mid, "error", err)
+	}
+	return nil
 }
 
 // changeModule commits one module state change. Every request waits for the

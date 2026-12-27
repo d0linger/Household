@@ -622,4 +622,44 @@ func TestModuleChangeWaitsBoundedAndReloadsAfterCommit(t *testing.T) {
 			t.Fatalf("state snapshot after the committed change: %+v, want %s", got, want)
 		}
 	})
+	t.Run("reload failure after commit", func(t *testing.T) {
+		config, err := pgxpool.ParseConfig(os.Getenv("HOUSEHOLD_TEST_APP_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Every connection acquired after the commit fails, so the reload does.
+		var failing atomic.Bool
+		tracer := &commitCanceller{cancel: func() { failing.Store(true) }}
+		config.ConnConfig.Tracer = tracer
+		config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
+			if failing.Load() {
+				return true, errors.New("synthetic reload failure")
+			}
+			return true, nil
+		}
+		config.MaxConns = 2
+		pool, err := pgxpool.NewWithConfig(f.ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		records := store.New(pool, f.app.Store.Modules)
+		if err = records.LoadStates(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		state := records.States()[mid]
+		tracer.armed.Store(true)
+		if err = records.SetModule(f.ctx, f.identity, mid, state.State != "enabled", state.Version, value.UUID()); err != nil {
+			t.Fatalf("committed module change reported its reload failure: %v", err)
+		}
+		if !failing.Load() {
+			t.Fatal("the module change did not commit")
+		}
+		if err = f.app.Store.LoadStates(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.app.Store.States()[mid]; got.Version != state.Version+1 {
+			t.Fatalf("stored state after the change: %+v, want version %d", got, state.Version+1)
+		}
+	})
 }
