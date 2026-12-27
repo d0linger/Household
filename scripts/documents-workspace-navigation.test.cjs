@@ -28,6 +28,9 @@ test('Actual document click guard preserves both drafts during keyboard tools an
  vm.runInNewContext(line,environment);
  handler({button:0,target:{closest:()=>({href:current+'#doc-tool-details',hasAttribute:()=>false})},preventDefault(){prevented++;}});
  assert.equal(focused,1);assert.equal(scrolled,1);assert.equal(confirmations,0);assert.equal(prevented,1);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
+ // A modified click on a section link keeps the browser's own handling, such as opening a new tab.
+ handler({button:0,ctrlKey:true,target:{closest:()=>({href:current+'#doc-tool-details',hasAttribute:()=>false})},preventDefault(){prevented++;}});
+ assert.equal(focused,1);assert.equal(prevented,1);
  handler({button:0,target:{closest:()=>({href:'https://household.invalid/m/documents/manage',hasAttribute:()=>false})},preventDefault(){prevented++;}});
  assert.equal(confirmations,1);assert.equal(prevented,2);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
 });
