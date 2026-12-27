@@ -132,6 +132,29 @@ func PendingRestore() (bool, error) {
 	return j != nil, err
 }
 
+// ResumeOrRollback runs the restore-rollback command. One invocation either
+// finishes an interrupted restore or rollback or starts one new rollback,
+// never both: after a recovery the live database changed, and rolling back
+// again would undo a second restore. resumed reports the former.
+func (s *Service) ResumeOrRollback(ctx context.Context) (resumed bool, err error) {
+	if s.RecoveryBusy {
+		// Another process held the restore lock at start and completes the
+		// interrupted operation; whatever it leaves is no decision of ours.
+		return true, errRestoreBusy
+	}
+	if s.Recovered {
+		return true, nil
+	}
+	pending, err := PendingRestore()
+	if err != nil {
+		return false, err
+	}
+	if pending {
+		return true, s.RecoverRestore(ctx)
+	}
+	return false, s.Rollback(ctx)
+}
+
 func databaseName(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -716,11 +739,16 @@ func (s *Service) swap(ctx context.Context, conn *pgx.Conn, j *restoreJournal) e
 	// connection dropped after the second rename or the caller stopped.
 	reopenCtx, cancelReopen := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancelReopen()
+	// From here on the switch has committed: a failure is left to recovery,
+	// which completes the restore from the journal.
 	if err := reopenConnections(reopenCtx, conn, j.Live); err != nil {
-		return err
+		return errors.Join(errResultDeferred, err)
 	}
 	j.Phase = "swapped"
-	return writeJournal(*j)
+	if err := writeJournal(*j); err != nil {
+		return errors.Join(errResultDeferred, err)
+	}
+	return nil
 }
 
 // undoSwap restores the original live database name and connections, marks

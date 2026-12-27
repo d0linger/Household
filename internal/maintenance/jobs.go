@@ -34,6 +34,9 @@ type Service struct {
 	// Recovered reports that NewService completed an interrupted restore or
 	// rollback before it could open the live database.
 	Recovered bool
+	// RecoveryBusy reports that NewService found an interrupted restore or
+	// rollback while another process held the restore lock to complete it.
+	RecoveryBusy bool
 
 	mu   sync.Mutex
 	pool *pgxpool.Pool
@@ -70,7 +73,9 @@ func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superu
 		case errors.Is(recoverErr, errRestoreBusy):
 			// Another process holds the restore lock and finishes its own
 			// switch; the live database may be back already. Nothing was
-			// recovered here, so Recovered stays false.
+			// recovered here, so Recovered stays false, and RecoveryBusy
+			// keeps this invocation from deciding anything new.
+			service.RecoveryBusy = true
 		default:
 			return nil, errors.Join(err, recoverErr)
 		}
@@ -813,10 +818,17 @@ func (s *Service) alert(ctx context.Context, job Job, err error) {
 		return
 	}
 	message := alerts.Message{Critical: job.Kind == "backup" || job.Kind == "restore"}
-	if err == nil {
+	switch {
+	case err == nil:
 		message.Title = "Wiederherstellung abgeschlossen"
 		message.Body = "Household wurde aus einer Sicherung wiederhergestellt. Alle Benutzer melden sich neu an; der frühere Stand bleibt aufbewahrt, bis ein Administrator ihn verwirft."
-	} else {
+	case job.Kind == "restore" && errors.Is(err, errResultDeferred):
+		// The switch committed; recovery completes the restore, and the app
+		// stays paused until then.
+		message.Title = "Wiederherstellung noch nicht abgeschlossen"
+		message.Body = "Ziel: " + job.Target + "\nGrund: " + ResultCode(err) +
+			"\nDie Datenbank ist bereits umgestellt. Der Dienst backup schließt die Wiederherstellung ab; bis dahin bleibt Household pausiert. Details stehen im Protokoll des Dienstes backup."
+	default:
 		message.Title = alertTitles[job.Kind]
 		if message.Title == "" {
 			message.Title = "Sicherungsauftrag fehlgeschlagen"
