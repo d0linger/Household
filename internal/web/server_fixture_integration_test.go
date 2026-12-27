@@ -124,6 +124,12 @@ func newIntegrationFixture(t *testing.T) *integrationFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The compiled migrations just built this database, and
+	// TestReadinessProbeAnswersWithoutWaitingForTheContractInspection inspects
+	// such a database for real. Serve as after a first passed background
+	// inspection instead of running the inspection in every fixture; tests of
+	// the verdict itself replace it.
+	app.readiness.verdict.Store(&contractVerdict{passed: true, pause: app.maintenance.generation.Load(), at: time.Now()})
 	if _, err = owner.Exec(ctx, "UPDATE core.users SET must_change_password=false WHERE username=$1", cfg.AdminUsername); err != nil {
 		t.Fatal(err)
 	}

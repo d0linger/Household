@@ -5,12 +5,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const {execFileSync} = require('node:child_process');
-const {audit,goAudit,technicalTranslations} = require('./check-localization.cjs');
+const {audit,goAudit,technicalTranslations,technicalTranslationsIn,untranslatedSiblings,untranslatedSiblingsIn} = require('./check-localization.cjs');
 const root=path.resolve(__dirname,'..');
 function runtime(lang){const context=vm.createContext({document:{documentElement:{lang}},Intl,Date,console});for(const file of ['i18n-catalog.js','i18n.js'])vm.runInContext(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),context);return context;}
 test('catalog covers every explicit authored message and raw source candidates',()=>{const result=audit();assert.equal(result.missing.size,0,'Untranslated application copy: '+[...result.missing.keys()].slice(0,20).join('; '));assert.deepEqual(result.raw,[],'Unwrapped authored source copy remains');});
 test('Go descriptors and explicit validation/HTTP message boundaries have reviewed coverage',()=>{assert.deepEqual(goAudit(),[],'Uncataloged authored Go message; translate it or document a precise technical exclusion');});
 test('translation does not wrap selector, key-event or browser protocol values',()=>{assert.deepEqual(technicalTranslations(),[]);});
+test('displayed literals beside explicit messages are translated too',()=>{assert.deepEqual(untranslatedSiblings(),[]);});
+test('technical-translation rule follows values into lookups, headers and iterated global names',()=>{
+  const hits=source=>technicalTranslationsIn(source,'fixture.js').map(hit=>hit.source+' @ '+hit.position);
+  const t='_householdText_fixture_js';
+  assert.deepEqual(hits(`for(const name of [${t}("Leftovers"),${t}("Autoplan")]){const c=window["HouseholdPlanning"+name]?.create();}`),['Leftovers @ computed property via name','Autoplan @ computed property via name']);
+  assert.deepEqual(hits(`const names=[${t}("Budget")];names.forEach(name=>window["HouseholdPlanning"+name]);`),['Budget @ computed property via name']);
+  assert.deepEqual(hits(`const wait=response.headers.get(${t}("Retry-After"));`),['Retry-After @ header name']);
+  assert.deepEqual(hits(`if(event.key===${t}("Enter"))go();switch(kind){case ${t}("aktiv"):break;}`),['Enter @ comparison','aktiv @ case label']);
+  assert.deepEqual(hits(`const key=${t}("household-draft");localStorage.setItem(key,'1');node.closest(${t}(".row"));`),['household-draft @ setItem key via key','.row @ selector']);
+  assert.deepEqual(hits(`toast(${t}("Gespeichert"));node.textContent=${t}("Name")+': '+value;const label=${t}("Budget");node.append(label);node.setAttribute('aria-label',${t}("Schließen"));response.headers.get('Retry-After');`),[],'Displayed copy and raw protocol values are not reported');
+});
+test('sibling rule reports raw display literals next to explicit messages without flagging technical values',()=>{
+  const hits=source=>untranslatedSiblingsIn(source,'fixture.js').map(hit=>hit.source+' @ '+hit.position);
+  const t='_householdText_fixture_js';
+  assert.deepEqual(hits(`const unit=value=>({piece:${t}("Stk."),portion:${t}("Portionen"),tsp:'TL',tbsp:'EL'}[value]);`),['TL @ label map','EL @ label map']);
+  assert.deepEqual(hits(`const state=reversed?${t}("zurückgenommen"):'wirksam';const kind=a?${t}("unvollständig"):b?${t}("geschätzt"):'gemessen';`),['wirksam @ message alternative','gemessen @ message alternative']);
+  assert.deepEqual(hits(`changes.push(label+': '+(before||'leer')+' → '+(after||'leer'));line=${t}("Wert")+(value??'offen');`),['leer @ composed fallback','leer @ composed fallback','offen @ composed fallback']);
+  assert.deepEqual(hits(`const units={kWh:'kWh',m3:'m³'};const css=open?'is-open':'';const via=adapter==='mqtt'?'MQTT':${t}("Home Assistant");const map={a:${t}("Eins"),b:${t}("Zwei")};const id=(row.id||'')+'-'+index;const sep=${t}("Summe")+' · '+(total||0);`),[],'Unit symbols, CSS tokens, excluded names and non-copy fallbacks are not reported');
+});
 test('generated browser catalog matches the reviewed source catalogs',()=>{execFileSync(process.execPath,['scripts/build-localization.cjs','--check'],{cwd:root});});
 test('translation chooses language without transforming parameters or user strings',()=>{const de=runtime('de-AT').HouseholdI18n,en=runtime('en-GB').HouseholdI18n;assert.equal(de.t('Speichern'),'Speichern');assert.equal(en.t('Speichern'),'Save');assert.equal(en.t('%s','<img src=x onerror=alert(1)> Speichern'),'<img src=x onerror=alert(1)> Speichern');assert.equal(en.locale(),'en-GB');assert.equal(de.locale(),'de-AT');});
 test('English exact currency and decimal formatting retains arbitrary integer precision',()=>{const en=runtime('en-GB').HouseholdI18n,de=runtime('de-AT').HouseholdI18n;assert.equal(en.moneyExact('900719925474099301'),'€9,007,199,254,740,993.01');assert.equal(de.moneyExact('900719925474099301'),'9.007.199.254.740.993,01\u00a0€');assert.equal(en.moneyExact('-101'),'-€1.01');assert.equal(en.moneyExact('0'),'€0.00');assert.equal(en.exactDecimal('123456789012345678.000001'),'123456789012345678.000001');assert.equal(de.exactDecimal('123456789012345678.000001'),'123456789012345678,000001');assert.throws(()=>en.moneyExact(9007199254740992),/Inexact/);});
@@ -45,4 +64,30 @@ test('typed Recipe import diagnostics preserve numbered positions and leave impo
   const raw='User recipe: <script> Speichern';assert.equal(message(raw),raw);
   const de=actualFunction(runtime('de-AT'),'recipe-import-review.js',' function importMessage(','\n function losses(','importMessage');
   assert.equal(de('beschreibung: unzulässiger oder zu langer Text'),'beschreibung: unzulässiger oder zu langer Text');
+});
+test('spoon units use the reviewed English abbreviations in every unit display',()=>{
+  for(const [file,start,end] of [['recipe-import-review.js',' const unit=value=>','\n function expiry('],['recipe-insights.js',' const unit=value=>','\n const PRICE_REASO'],['recipe-offline.js',' const unit=value=>','\n const NUTRIENT_NA']]){
+    for(const [lang,expected] of [['en-GB',['tsp','tbsp']],['de-AT',['TL','EL']]]){
+      const context=runtime(lang);context.text=value=>String(value??'');
+      const unit=actualFunction(context,file,start,end,'unit');
+      assert.deepEqual([unit('tsp'),unit('tbsp')],expected,file+' '+lang);
+    }
+  }
+  for(const [lang,expected] of [['en-GB',['tsp','tbsp']],['de-AT',['TL','EL']]]){
+    const choice=actualFunction(runtime(lang),'app.js','  const choiceText=','\n  function localDate(','choiceText');
+    assert.deepEqual([choice('tsp'),choice('tbsp')],expected,'app.js '+lang);
+  }
+});
+test('generic date-time fields show and read household wall-clock time with the household fold and gap rule',()=>{
+  const {civilValue,civilInstant}=actualFunction(runtime('de-AT'),'app.js','  const civilParts = ','\n  const localTime = ','({civilValue,civilInstant})');
+  const vienna='Europe/Vienna';
+  for(const [instant,wall] of [['2026-01-15T07:08:09Z','2026-01-15T08:08'],['2026-01-15T07:08:09+00:00','2026-01-15T08:08'],['2026-01-15T12:38:09.123456+05:30','2026-01-15T08:08'],['2026-01-14T23:00:00+00:00','2026-01-15T00:00'],['2026-07-01T10:00:00Z','2026-07-01T12:00']])assert.equal(civilValue(instant,vienna),wall,instant);
+  assert.equal(civilValue('2026-01-15T07:08:09Z','America/New_York'),'2026-01-15T02:08');
+  for(const invalid of ['','not a time','2026-01-15T07:08:09','2026-01-15 07:08:09+00:00'])assert.equal(civilValue(invalid,vienna),'',invalid);
+  assert.throws(()=>civilValue('2026-01-15T07:08:09Z',''),error=>error?.name==='RangeError','A missing household zone never falls back to the device zone');
+  for(const [wall,instant] of [['2026-01-15T08:08','2026-01-15T07:08:00.000Z'],['2026-01-15T00:00','2026-01-14T23:00:00.000Z'],['2026-07-01T12:00','2026-07-01T10:00:00.000Z'],['2026-10-25T02:30','2026-10-25T00:30:00.000Z'],['2026-03-29T02:30','2026-03-29T01:30:00.000Z']])assert.equal(civilInstant(wall,vienna),instant,wall);
+  assert.equal(civilInstant('2026-01-15T02:08','America/New_York'),'2026-01-15T07:08:00.000Z');
+  assert.equal(civilInstant('0050-06-01T12:00','UTC'),'0050-06-01T12:00:00.000Z','Two-digit years are not shifted into the 1900s');
+  assert.equal(civilInstant('2026-01-15 08:08',vienna),'');
+  for(const wall of ['2026-01-15T08:08','2026-10-25T01:59','2026-10-25T03:00'])assert.equal(civilValue(civilInstant(wall,vienna),vienna),wall,'round trip '+wall);
 });

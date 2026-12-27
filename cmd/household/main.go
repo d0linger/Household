@@ -215,7 +215,7 @@ func run(log *slog.Logger) error {
 	}
 	defer app.Push.Close()
 	server := &http.Server{Addr: cfg.Listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10}
-	background := &worker.Worker{Pool: pool, Log: log, Cfg: cfg, Push: app.Push, Admit: app.AdmitWork}
+	background := &worker.Worker{Pool: pool, Log: log, Cfg: cfg, Push: app.Push, Admit: app.AdmitWork, Contracts: app.ContractsPassed}
 	app.CheckRestoreOnce(ctx)
 	// Readiness reports ready only after this background contract inspection
 	// passed; the start-up gate above ran the same inspection once already.

@@ -328,6 +328,125 @@ func TestDocumentsNativeArchiveNoOpRemindersAndLegacyDeadlineCancel(t *testing.T
 	}
 }
 
+// Saved views took searches of up to 200 characters while the library takes
+// value.SearchLimit, so selecting such a view failed every time. Saving uses
+// the library rule now. A view saved before keeps its stored filters in the
+// listing, and its applied filters hold the part of its search that the
+// library accepts, marked as shortened, so the workspace can say so instead
+// of searching with the shorter term silently. The household quota of 100
+// views and 100 rules refuses only new ones: a view saved under the user's
+// own existing name and an updated rule need no room.
+func TestDocumentsNativeViewSearchFollowsTheLibraryLimit(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	long := strings.Repeat("ä", value.SearchLimit+1)
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, Record{"name": "Too long", "filters": Record{"search": long}})); err == nil {
+		t.Fatal("a view with a search the library rejects was saved")
+	}
+	documentNativeWrite(t, f, "view", "", 0, Record{"name": "At the limit", "filters": Record{"search": long[:len(long)-len("ä")]}})
+	old := strings.Repeat("ö", 150)
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) VALUES($1,$2,'Saved before',jsonb_build_object('search',$3::text,'document_type','invoice'))`, f.identity.HouseholdID, f.identity.UserID, old); err != nil {
+		t.Fatal(err)
+	}
+	context, err := f.store.DocumentContext(f.ctx, f.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	searches, storedSearches, shortened := map[string]string{}, map[string]string{}, map[string]bool{}
+	var appliedBefore map[string]any
+	for _, view := range context["views"].([]Record) {
+		name := String(view["name"])
+		applied, _ := view["applied_filters"].(map[string]any)
+		filters, _ := view["filters"].(map[string]any)
+		searches[name], _ = applied["search"].(string)
+		storedSearches[name], _ = filters["search"].(string)
+		shortened[name], _ = view["search_shortened"].(bool)
+		if name == "Saved before" {
+			appliedBefore = applied
+			if filters["document_type"] != "invoice" {
+				t.Fatal("listing the view changed its stored filters", filters)
+			}
+		}
+	}
+	// A workspace opened before applied_filters existed reads filters. It gets
+	// the stored search, which the library refuses as it did before, and not
+	// a shorter search without notice.
+	if storedSearches["Saved before"] != old {
+		t.Fatalf("the older view lists a stored search of %d characters, want %d", len([]rune(storedSearches["Saved before"])), len([]rune(old)))
+	}
+	if searches["At the limit"] != long[:len(long)-len("ä")] || storedSearches["At the limit"] != searches["At the limit"] {
+		t.Fatal("a search at the limit was changed", len([]rune(searches["At the limit"])), len([]rune(storedSearches["At the limit"])))
+	}
+	if searches["Saved before"] != old[:value.SearchLimit*len("ö")] || appliedBefore["document_type"] != "invoice" {
+		t.Fatalf("the older view applies %d characters and %v, want %d and its other filters", len([]rune(searches["Saved before"])), appliedBefore, value.SearchLimit)
+	}
+	if !shortened["Saved before"] || shortened["At the limit"] {
+		t.Fatal("the listing does not mark exactly the view whose search it shortened", shortened)
+	}
+	// Adopting the shortened search saves the view under its name again, also
+	// when the household holds 100 views; only a new name needs room.
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) SELECT $1,$2,'Filler '||g,'{}'::jsonb FROM generate_series(1,98) g`, f.identity.HouseholdID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	adopted := Record{"name": "Saved before", "filters": Record{"search": searches["Saved before"], "document_type": "invoice"}}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, adopted)); err != nil {
+		t.Fatal("saving a view under its existing name in a household with 100 views was refused:", err)
+	}
+	quota := func(err error) bool {
+		var invalid Invalid
+		return errors.As(err, &invalid) && invalid.Message == "Höchstens 100 gespeicherte Ansichten beziehungsweise Regeln pro Haushalt"
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", value.UUID(), 0, Record{"name": "One too many", "filters": Record{}})); !quota(err) {
+		t.Fatal("a view under a new name was saved in a household with 100 views:", err)
+	}
+	// Only the user's own views count as existing names: another member's view
+	// of the same name does not make room for this user's new view.
+	uid, member := value.UUID(), value.UUID()
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.users(id,username,display_name,password_hash,must_change_password)
+ SELECT $1,$2,'Second viewer',password_hash,false FROM core.users WHERE id=$3`, uid, "document-viewer-"+uid, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.memberships(id,household_id,user_id,role) VALUES($1,$2,$3,'editor')`, member, f.identity.HouseholdID, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `DELETE FROM documents.saved_views WHERE household_id=$1 AND user_id=$2 AND name='Filler 98'`, f.identity.HouseholdID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.saved_views(household_id,user_id,name,filters) VALUES($1,$2,'Shared name','{}'::jsonb)`, f.identity.HouseholdID, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, Record{"name": "Shared name", "filters": Record{}})); !quota(err) {
+		t.Fatal("another member's view of the same name made room for a new view in a household with 100 views:", err)
+	}
+	var count int
+	var stored string
+	if err := f.owner.QueryRow(f.ctx, `SELECT count(*), max(filters->>'search') FILTER (WHERE name='Saved before') FROM documents.saved_views WHERE household_id=$1`, f.identity.HouseholdID).Scan(&count, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if count != 100 || stored != searches["Saved before"] {
+		t.Fatalf("the household holds %d views and the adopted view searches %d characters, want 100 and %d", count, len([]rune(stored)), value.SearchLimit)
+	}
+	// A rule is updated by its id, also when the household holds 100 rules;
+	// only a new rule needs room.
+	rule := documentNativeWrite(t, f, "rule_save", "", 0, Record{"name": "Kept rule", "contains_text": "Rechnung", "document_type": "invoice", "issuer": "", "category": "", "enabled": true})
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO documents.rules(household_id,name,contains_text,document_type,created_by) SELECT $1,'Filler rule '||g,'Filler '||g,'other',$2 FROM generate_series(1,99) g`, f.identity.HouseholdID, f.identity.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "rule_save", String(rule["id"]), 1, Record{"name": "Kept rule", "contains_text": "Rechnung 2027", "document_type": "invoice", "issuer": "", "category": "", "enabled": true})); err != nil {
+		t.Fatal("updating a rule in a household with 100 rules was refused:", err)
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "rule_save", "", 0, Record{"name": "One rule too many", "contains_text": "Neu", "document_type": "other", "issuer": "", "category": "", "enabled": true})); !quota(err) {
+		t.Fatal("a new rule was saved in a household with 100 rules:", err)
+	}
+	var rules int
+	var contains string
+	if err := f.owner.QueryRow(f.ctx, `SELECT count(*), max(contains_text) FILTER (WHERE id=$2) FROM documents.rules WHERE household_id=$1`, f.identity.HouseholdID, String(rule["id"])).Scan(&rules, &contains); err != nil {
+		t.Fatal(err)
+	}
+	if rules != 100 || contains != "Rechnung 2027" {
+		t.Fatalf("the household holds %d rules and the updated rule matches %q, want 100 and %q", rules, contains, "Rechnung 2027")
+	}
+}
+
 // documentNativeOriginal registers a three-page PDF original for document rid
 // and returns its file version.
 func documentNativeOriginal(t *testing.T, f *recipeExpansionFixture, rid string) string {
@@ -539,4 +658,125 @@ func TestDocumentsNativeJobControlLocksTheJobFirstAndKeepsEndedJobs(t *testing.T
 			t.Fatal("the ended job changed", processing, state)
 		}
 	})
+}
+
+// Regression (CodeRabbit round 2 on #53): an edit checked earlier values
+// against fields it read before the document lock. An edit that removed such
+// a value and committed in between, with the version the waiting edit names,
+// let the waiting edit bring the removed value back. The fields are read under
+// the lock now, so the value counts as new and has to meet the limits.
+func TestDocumentsNativeKeepOnlyValuesOfTheLockedVersion(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	rid := String(documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Earlier invoice"))["id"])
+	if _, err := f.owner.Exec(f.ctx, `UPDATE documents.profiles SET fields='{"total_minor":5000000000000,"currency":"EUR"}' WHERE document_id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := f.store.DocumentDetail(f.ctx, f.identity, rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := documentNativeMetadata("Earlier invoice kept")
+	metadata["fields"] = Record{"total_minor": 5000000000000, "currency": "EUR"}
+	command := documentNativeCommand(t, f, "save", rid, Int(detail["version"])+1, metadata)
+	// The other edit holds the document row while the waiting edit starts.
+	other, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(other)
+	if _, err = other.Exec(f.ctx, `SELECT id FROM documents.documents WHERE id=$1 FOR UPDATE`, rid); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, time.Minute)
+	defer cancel()
+	saved := make(chan error, 1)
+	go func() {
+		_, e := f.store.DocumentWrite(ctx, f.identity, value.UUID(), value.UUID(), command)
+		saved <- e
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for waiting := false; !waiting; {
+		if err = f.owner.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND locktype='transactionid')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if !waiting {
+			select {
+			case <-poll.C:
+			case <-ctx.Done():
+				t.Fatal("the waiting edit never waited for the document row:", ctx.Err())
+			}
+		}
+	}
+	if _, err = other.Exec(f.ctx, `UPDATE documents.profiles SET fields='{"currency":"EUR"}' WHERE document_id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = other.Exec(f.ctx, `UPDATE documents.documents SET version=version+1 WHERE id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	if err = other.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var invalid Invalid
+	if err = <-saved; !errors.As(err, &invalid) {
+		t.Fatalf("an edit brought back an earlier total that another edit had removed: %v, want a refusal", err)
+	}
+	var total *string
+	if err = f.owner.QueryRow(f.ctx, `SELECT fields->>'total_minor' FROM documents.profiles WHERE document_id=$1`, rid).Scan(&total); err != nil || total != nil {
+		t.Fatalf("stored total after the refused edit: %v %v", total, err)
+	}
+}
+
+// Regression: values saved before document totals and dates took the finance
+// limits stay usable. An edit may keep a stored earlier total or date
+// unchanged, a changed one meets the limits, and a due-date filter, as saved
+// views hold it, accepts every date PostgreSQL can compare.
+func TestDocumentsNativeKeepEarlierFieldsAndFilters(t *testing.T) {
+	f := newRecipeExpansionFixture(t)
+	d := documentNativeWrite(t, f, "save", "", 0, documentNativeMetadata("Earlier invoice"))
+	rid := String(d["id"])
+	// The earlier rules accepted totals up to 9e15 minor units and any date.
+	if _, err := f.owner.Exec(f.ctx, `UPDATE documents.profiles SET fields='{"total_minor":5000000000000,"currency":"EUR","issued_on":"1850-06-01"}' WHERE document_id=$1`, rid); err != nil {
+		t.Fatal(err)
+	}
+	save := func(title string, fields Record) error {
+		detail, err := f.store.DocumentDetail(f.ctx, f.identity, rid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata := documentNativeMetadata(title)
+		metadata["fields"] = fields
+		_, err = f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "save", rid, Int(detail["version"]), metadata))
+		return err
+	}
+	if err := save("Earlier invoice renamed", Record{"total_minor": 5000000000000, "currency": "EUR", "issued_on": "1850-06-01"}); err != nil {
+		t.Errorf("an edit that keeps the stored total and date was refused: %v", err)
+	} else {
+		var title, total, issued string
+		if err = f.owner.QueryRow(f.ctx, `SELECT d.title,p.fields->>'total_minor',p.fields->>'issued_on' FROM documents.documents d JOIN documents.profiles p ON p.document_id=d.id WHERE d.id=$1`, rid).Scan(&title, &total, &issued); err != nil ||
+			title != "Earlier invoice renamed" || total != "5000000000000" || issued != "1850-06-01" {
+			t.Errorf("stored after the edit: %q %q %q %v", title, total, issued, err)
+		}
+	}
+	for _, changed := range []Record{
+		{"total_minor": 5000000000001, "currency": "EUR", "issued_on": "1850-06-01"},
+		{"total_minor": 5000000000000, "currency": "EUR", "issued_on": "1850-06-02"},
+	} {
+		var invalid Invalid
+		if err := save("Earlier invoice changed", changed); !errors.As(err, &invalid) {
+			t.Errorf("a changed value outside the finance limits (%v) was not refused: %v", changed, err)
+		}
+	}
+	for _, due := range []string{"2201-01-01", "0001-01-01"} {
+		if _, err := f.store.DocumentLibrary(f.ctx, f.identity, document.Filters{DueBefore: due}); err != nil {
+			t.Errorf("due-date filter %s: %v", due, err)
+		}
+	}
+	if _, err := f.store.DocumentWrite(f.ctx, f.identity, value.UUID(), value.UUID(), documentNativeCommand(t, f, "view", "", 0, Record{"name": "Far deadlines", "filters": Record{"due_before": "2300-01-01"}})); err != nil {
+		t.Errorf("a view with a due date after 2200: %v", err)
+	}
+	var invalid Invalid
+	if _, err := f.store.DocumentLibrary(f.ctx, f.identity, document.Filters{DueBefore: "0000-01-01"}); !errors.As(err, &invalid) {
+		t.Errorf("due-date filter in year zero, which PostgreSQL refuses: %v, want a refusal", err)
+	}
 }

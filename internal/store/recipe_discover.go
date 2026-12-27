@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"household/internal/auth"
 	"household/internal/value"
@@ -49,8 +48,7 @@ type RecipeDiscoverPage struct {
 }
 
 func validRecipeDiscoverFilter(f RecipeDiscoverFilter) error {
-	if !utf8.ValidString(f.Query) || utf8.RuneCountInString(f.Query) > 100 ||
-		strings.IndexFunc(f.Query, unicode.IsControl) >= 0 ||
+	if !value.ValidSearch(f.Query) || strings.IndexFunc(f.Query, unicode.IsControl) >= 0 ||
 		len(f.Tags) > 5 || len(f.Catalog) > 5 ||
 		f.MaxMinutes < 0 || f.MaxMinutes > 10080 || f.NeverCooked && f.CookedAfter != nil {
 		return Invalid{Message: "Rezeptfilter ist ungültig oder zu umfangreich"}

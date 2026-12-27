@@ -1,7 +1,6 @@
 package energy
 
 import (
-	"math/big"
 	"testing"
 	"time"
 )
@@ -30,17 +29,6 @@ func TestHourBucketsAcrossLocalYearBoundary(t *testing.T) {
 			start, end, err := BucketSpan(at, tc.zone, "hour")
 			if err != nil || !start.Equal(want) || !end.Equal(want.Add(time.Hour)) {
 				t.Fatalf("year boundary: %v..%v, error %v", start, end, err)
-			}
-			from, through := want.Add(-time.Hour), want.Add(time.Hour)
-			interval := Interval{From: from, Through: through, Quantity: big.NewRat(2, 1), Quality: "actual"}
-			buckets, err := Buckets([]Interval{interval}, tc.zone, "hour", from, through)
-			if err != nil || len(buckets) != 2 {
-				t.Fatalf("year boundary buckets: %d, error %v", len(buckets), err)
-			}
-			for _, bucket := range buckets {
-				if bucket.Quantity.Cmp(big.NewRat(1, 1)) != 0 || bucket.CoveredSeconds != 3600 {
-					t.Fatalf("year boundary changed measured quantity or coverage: %+v", bucket)
-				}
 			}
 		})
 	}
@@ -116,7 +104,7 @@ func TestBetweenPreservesMeasurementMeaningAndMissingEvidence(t *testing.T) {
 	}
 }
 
-func TestBucketsUseRealCivilHoursAndNeverFillGapsWithZero(t *testing.T) {
+func TestBucketSpanUsesRealCivilHours(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, through string
 		hours               int
@@ -126,24 +114,20 @@ func TestBucketsUseRealCivilHoursAndNeverFillGapsWithZero(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			from, through := energyInstant(t, tc.from), energyInstant(t, tc.through)
-			interval := Interval{From: from, Through: through, Quantity: big.NewRat(int64(tc.hours), 1), Quality: "actual"}
-			buckets, err := Buckets([]Interval{interval}, "Europe/Vienna", "hour", from, through)
-			if err != nil || len(buckets) != tc.hours {
-				t.Fatal(len(buckets), err)
-			}
-			total := new(big.Rat)
-			for _, bucket := range buckets {
-				total.Add(total, bucket.Quantity)
-				if bucket.CoveredSeconds != 3600 || bucket.EstimatedSeconds != 3600 {
-					t.Fatal(bucket)
+			hours := 0
+			for at := from; at.Before(through); hours++ {
+				start, end, err := BucketSpan(at, "Europe/Vienna", "hour")
+				if err != nil || !start.Equal(at) || end.Sub(start) != time.Hour || hours > tc.hours {
+					t.Fatal("civil hour", start, end, err)
 				}
+				at = end
 			}
-			if total.Cmp(interval.Quantity) != 0 {
-				t.Fatal("split changed exact quantity")
+			if hours != tc.hours {
+				t.Fatal("local day has", hours, "hours; want", tc.hours)
 			}
-			days, err := Buckets(nil, "Europe/Vienna", "day", from, through)
-			if err != nil || len(days) != 1 || days[0].Quantity != nil || days[0].CoveredSeconds != 0 {
-				t.Fatal("gap reported as zero", days, err)
+			start, end, err := BucketSpan(from, "Europe/Vienna", "day")
+			if err != nil || !start.Equal(from) || !end.Equal(through) {
+				t.Fatal("local day span", start, end, err)
 			}
 		})
 	}

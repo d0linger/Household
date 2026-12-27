@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"household/internal/store"
 	"household/internal/value"
@@ -56,7 +55,7 @@ func (s *Server) referenceOptions(w http.ResponseWriter, r *http.Request) {
 		selected = selectedID
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(query) > 300 || !utf8.ValidString(query) || strings.ContainsRune(query, '\x00') {
+	if !value.ValidSearch(query) {
 		s.fail(w, r, store.Invalid{Message: "Suchbegriff ist ungültig oder zu lang"})
 		return
 	}

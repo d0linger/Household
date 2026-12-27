@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"household/internal/auth"
+	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -32,4 +33,32 @@ func prepareLegacyFinanceMutation(ctx context.Context, tx pgx.Tx, id auth.Identi
 	origin, refs := financeOriginFor(ctx, financeMutationRefs(kind, data))
 	operation, err := prepareFinanceOrigin(ctx, tx, id, scope, kind, rid, origin, refs)
 	return operation, scope, err
+}
+
+// legacyReversalReason is the stored reason of reversals made through the
+// legacy "Ausgleichsbuchung erstellen" entry action.
+const legacyReversalReason = "Ausgleichsbuchung"
+
+// financeLegacyReverse routes the legacy entry reversal through the guarded
+// finance reversal. Like a workspace reversal it negates the payment's account
+// movement, the person split and the original money, records the reversal
+// relation, refuses while refunds still count against the entry, and is dated
+// on the household's civil day. It returns the posted reversal row.
+func financeLegacyReverse(ctx context.Context, tx pgx.Tx, id auth.Identity, rid string, version int64) ([]byte, error) {
+	scope, err := readFinancialScope(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	var today string
+	if err = tx.QueryRow(ctx, `SELECT (transaction_timestamp() AT TIME ZONE timezone)::date::text FROM core.households WHERE id=$1`,
+		id.HouseholdID).Scan(&today); err != nil {
+		return nil, err
+	}
+	newID := value.UUID()
+	if _, err = financeReverseCommand(ctx, tx, id, scope, newID, rid, version, today, legacyReversalReason); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err = tx.QueryRow(ctx, "SELECT to_jsonb(t) FROM expenses.entries t WHERE household_id=$1 AND id=$2", id.HouseholdID, newID).Scan(&raw)
+	return raw, err
 }

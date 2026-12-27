@@ -61,7 +61,7 @@ type ChorePreferencesInput struct {
 // Management lists use UUID keyset pages. Totals are computed for the selected
 // page/window rather than silently presenting a truncated global list.
 func (s *Store) ChoreManagement(ctx context.Context, id auth.Identity, kind, after, search string, archived bool) (Record, error) {
-	if after != "" && kind != "areas" && !value.ValidUUID(after) || len(after) > 4096 || utf8.RuneCountInString(search) > 120 {
+	if after != "" && kind != "areas" && !value.ValidUUID(after) || len(after) > 4096 || !value.ValidSearch(search) {
 		return nil, Invalid{"Seite oder Suchtext prüfen"}
 	}
 	scope, err := s.choreRead(ctx, id)
@@ -183,6 +183,13 @@ func choreSuitableMember(ctx context.Context, tx pgx.Tx, household, versionID, m
 	if err := choreActiveMember(ctx, tx, household, memberID, true); err != nil {
 		return err
 	}
+	return choreRotationEligible(ctx, tx, household, versionID, memberID)
+}
+
+// choreRotationEligible accepts any member for a template version without a
+// rotation and only the eligible rotation members otherwise. It takes no row
+// lock, so read-only reviews use it too.
+func choreRotationEligible(ctx context.Context, tx pgx.Tx, household, versionID, memberID string) error {
 	var suitable bool
 	if err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM chores.rotation_members WHERE household_id=$1 AND version_id=$2)
  OR EXISTS(SELECT 1 FROM chores.rotation_members WHERE household_id=$1 AND version_id=$2 AND membership_id=$3 AND eligible)`, household, versionID, memberID).Scan(&suitable); err != nil {

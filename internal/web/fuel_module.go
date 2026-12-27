@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"household/internal/csvsafe"
 	"household/internal/store"
 	"household/internal/value"
 )
@@ -320,8 +322,20 @@ func (s *Server) fuelModuleAbandonAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
+	// The CSV is built in memory up to 32 MiB, so it takes one of the shared
+	// export slots for building and sending.
+	select {
+	case exportSlots <- struct{}{}:
+		defer func() { <-exportSlots }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		s.fail(w, r, store.ErrBusy)
+		return
+	}
 	s.Store.Gate.RLock()
-	defer s.Store.Gate.RUnlock()
+	// The gate guards the reads; sending the finished file does not need it.
+	unlockGate := sync.OnceFunc(s.Store.Gate.RUnlock)
+	defer unlockGate()
 	if len(r.URL.RawQuery) > 20000 {
 		s.fail(w, r, store.Invalid{Message: "Exportauswahl zu lang"})
 		return
@@ -345,37 +359,27 @@ func (s *Server) fuelModuleExportAPI(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	// CSV is a spreadsheet download. Prefix formula-leading text; precise
+	// CSV is a spreadsheet download. Prefix formula-leading cells; precise
 	// source strings remain otherwise unchanged and are never float-parsed.
-	var data bytes.Buffer
-	writer := csv.NewWriter(&data)
+	data := newDownloadBuffer(32 << 20)
+	writer := csv.NewWriter(data)
 	for _, row := range append([][]string{header}, rows...) {
 		clean := append([]string(nil), row...)
 		for i, cell := range clean {
-			trimmed := strings.TrimLeft(cell, " \t\r\n")
-			if strings.HasPrefix(cell, "\t") || strings.HasPrefix(cell, "\r") || strings.HasPrefix(cell, "\n") || trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0])) {
-				clean[i] = "'" + cell
-			}
+			clean[i] = csvsafe.Cell(cell)
 		}
 		if err = writer.Write(clean); err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		if data.Len() > 32<<20 {
-			s.fail(w, r, store.Invalid{Message: "CSV-Ausgabe zu groß. Datumsfenster verkleinern"})
+			s.fail(w, r, budgetError(err, "CSV-Ausgabe zu groß. Datumsfenster verkleinern"))
 			return
 		}
 	}
 	writer.Flush()
 	if err = writer.Error(); err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, budgetError(err, "CSV-Ausgabe zu groß. Datumsfenster verkleinern"))
 		return
 	}
-	if data.Len() > 32<<20 {
-		s.fail(w, r, store.Invalid{Message: "CSV-Ausgabe zu groß. Datumsfenster verkleinern"})
-		return
-	}
+	unlockGate()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="household-fahrzeuge.csv"`)
-	_, _ = w.Write(data.Bytes())
+	s.writeDownloadBuffer(w, r, data)
 }
