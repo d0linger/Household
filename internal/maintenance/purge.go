@@ -32,7 +32,8 @@ func Purge(ctx context.Context, pool *pgxpool.Pool, requestID string) error {
 	wait, stopWaiting := context.WithTimeout(ctx, 5*time.Minute)
 	defer stopWaiting()
 	for {
-		err := retryPurgeDeadlock(wait, func() error { return purgeAttempt(wait, pool, requestID) })
+		// Only the waiting is bounded: a started purge keeps the request's context.
+		err := retryPurgeDeadlock(ctx, func() error { return purgeAttempt(ctx, pool, requestID) })
 		if !errors.Is(err, errRepositoryBusy) {
 			return err
 		}

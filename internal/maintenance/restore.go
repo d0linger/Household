@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1259,10 +1260,16 @@ func (s *Service) finishRollback(ctx context.Context, conn *pgx.Conn, j restoreJ
 		if err != nil {
 			// Let the app back in, also when the failed step was the closing
 			// one: the server may have applied it before the connection
-			// dropped. The journal stays and the next start retries.
+			// dropped. The journal stays and the next start retries and
+			// reopens the database. A rename that committed although its
+			// reply was lost leaves no live database to reopen, so a failed
+			// reopen is logged, not reported as a second failure.
 			reopenCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			return errors.Join(err, reopenConnections(reopenCtx, conn, j.Live))
+			if reopenErr := reopenConnections(reopenCtx, conn, j.Live); reopenErr != nil {
+				slog.Default().Warn("could not reopen the live database after a failed rollback step; the journal stays", "code", ResultCode(reopenErr))
+			}
+			return err
 		}
 		live, away = false, true
 	}

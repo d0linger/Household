@@ -579,12 +579,10 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 	}
 	// The lock kept purge from truncating module tables before pg_dump locked
 	// them and kept the listed upload files in place. A backup whose lock
-	// session ended meanwhile may hold neither, so it fails.
-	if err = lock.held(ctx); err != nil {
-		return "", nil, err
-	}
+	// session ended meanwhile may hold neither, so it is recorded complete
+	// only on that session, while it still holds the lock.
 	schemas, _ := json.Marshal(manifest.Schemas)
-	if _, err = audit.Exec(ctx, pool, "UPDATE core.backup_runs SET state='complete',finished_at=now(),snapshot_reference=$2,schema_manifest=$3,data_added=$4,total_bytes=$5 WHERE id=$1",
+	if err = lock.record(ctx, "UPDATE core.backup_runs SET state='complete',finished_at=now(),snapshot_reference=$2,schema_manifest=$3,data_added=$4,total_bytes=$5 WHERE id=$1",
 		run, snapshot, schemas, max(summary.DataAdded, 0), max(summary.TotalBytes, 0)); err != nil {
 		return "", nil, err
 	}
@@ -713,20 +711,30 @@ func (l *repositoryLock) release() {
 	_ = l.conn.Close(closeCtx)
 }
 
-// held confirms that the session still holds the lock. Work that relied on it
-// checks this before it is recorded: a session that ended released the lock,
-// so purge or file deletion may have run meanwhile.
-func (l *repositoryLock) held(ctx context.Context) error {
-	check, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+// record writes the outcome of work that relied on the lock in a transaction
+// on the lock's own session, after confirming that this session still holds
+// the lock. A session that ended released the lock, so purge or file deletion
+// may have run meanwhile; the outcome then cannot commit.
+func (l *repositoryLock) record(ctx context.Context, query string, args ...any) error {
+	tx, err := l.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return errors.Join(errRepositoryLockLost, err)
+	}
+	defer rollbackCrypto(tx)
+	if err = audit.Bind(ctx, tx); err != nil {
+		return err
+	}
 	var held bool
-	if err := l.conn.QueryRow(check, repositoryLockHeld).Scan(&held); err != nil {
+	if err = tx.QueryRow(ctx, repositoryLockHeld).Scan(&held); err != nil {
 		return errors.Join(errRepositoryLockLost, err)
 	}
 	if !held {
 		return errRepositoryLockLost
 	}
-	return nil
+	if _, err = tx.Exec(ctx, query, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // lockRepository takes the repository lock on its own connection, outside
