@@ -3521,4 +3521,5 @@ Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f, 7d649e
 - [x] An eighth local review raised two minor issues:
   - Documents: a Ctrl/Cmd or other modified click on a section link was taken over to scroll the page, so it could not open a new tab. Modified clicks, downloads and new-tab links are now excluded before the section-link handling. This was older than this branch; the section-link test now checks a modified click and fails without the fix.
   - Not changed: the English fragment for "“ enthält → " omits "contains" because the English sentence carries it in the first fragment ("If text contains “…” → type").
+- [x] The ninth local CodeRabbit review on b20b309 found nothing in 101 files. On b20b309, `npm test` passed (653 tests) and the documents browser check passed on a rebuilt OCR image against an isolated test database (124 checks, no console errors, no external requests). Gemini did not run.
 - [x] `npm test`: 589, 590, 592, 594, 595 and 597 tests pass after the six fixes, and `check-localization` is clear.
