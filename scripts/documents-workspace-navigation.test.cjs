@@ -488,6 +488,19 @@ test('While a save is uncertain the stored state can be compared, but the draft 
  assert.equal(server.docs.get('document-a').fields.invoice_number,'R-1','The retry confirms the original save');
  assert.equal(ui.field('total_minor').disabled,false,'The settled outcome releases the draft');
 });
+test('A keep button shown before a save started does not rebase the draft while that save runs',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ ui.type('title','Neuer Titel');
+ Object.assign(server.docs.get('document-a'),{version:6,issuer:'Anderer Aussteller'});
+ await ui.click('Prüfung speichern');await ui.press('doc-current');
+ assert.equal(ui.buttons(keepOnShownState).length,1,'The refused save offers keeping the draft');
+ let answer;server.next.push({hold:new Promise(resolve=>{answer=resolve;})});await ui.click('Prüfung speichern');
+ assert.equal(server.commands.length,2,'The second save is on its way');
+ await ui.click(keepOnShownState);
+ assert.equal(ui.error,'Ein Vorgang läuft bereits.');
+ assert.notEqual(ui.field('issuer').value,'Anderer Aussteller','The draft is not rebased while the save runs');
+ answer();await ui.settle();
+});
 test('A kept type change names the other member’s newer field values that the save would drop',async()=>{
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
  ui.field('document_type').value='warranty';ui.field('document_type').dispatch('change');ui.type('serial_number','SN-7');
