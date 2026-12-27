@@ -24,11 +24,12 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 	var localTime time.Time
 	settings := backupplan.Defaults()
 	var serviceSeen, created *time.Time
-	var offsiteLabel string
+	var offsiteLabel, localLabel, probeTarget string
 	err := w.Pool.QueryRow(ctx, `SELECT h.timezone,coalesce(b.local_time,'03:00'::time),coalesce(b.local_interval_hours,24),coalesce(b.offsite_enabled,false),
- coalesce(b.offsite_interval_hours,24),coalesce(b.probe_interval_days,7),b.service_seen_at,h.created_at,coalesce(b.offsite_label,'')
+ coalesce(b.offsite_interval_hours,24),coalesce(b.probe_interval_days,7),b.service_seen_at,h.created_at,coalesce(b.offsite_label,''),
+ coalesce(b.local_label,''),coalesce(b.probe_target,'local')
  FROM core.households h LEFT JOIN core.backup_settings b ON b.household_id=h.id WHERE h.singleton=1`).Scan(
-		&zone, &localTime, &settings.LocalIntervalHours, &settings.OffsiteEnabled, &settings.OffsiteIntervalHours, &settings.ProbeIntervalDays, &serviceSeen, &created, &offsiteLabel)
+		&zone, &localTime, &settings.LocalIntervalHours, &settings.OffsiteEnabled, &settings.OffsiteIntervalHours, &settings.ProbeIntervalDays, &serviceSeen, &created, &offsiteLabel, &localLabel, &probeTarget)
 	if err != nil {
 		return err
 	}
@@ -98,11 +99,17 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		return err
 	}
 	if settled && local.success != nil && backupplan.ProbeStale(now, settings.ProbeIntervalDays, verified) {
-		since := int64(0)
-		if verified != nil {
-			since = verified.Unix()
+		// A time of a check keys its incident. A repository that was never
+		// checked is named instead, so a replaced untested repository raises
+		// its own notice although the earlier one was dismissed.
+		key := "backup/probe/never/" + probeTarget + "/" + repositoryKey(localLabel)
+		if probeTarget != "local" {
+			key = "backup/probe/never/" + probeTarget + "/" + repositoryKey(offsiteLabel)
 		}
-		notices = append(notices, backupNotice{"backup_probe_stale", "Keine Sicherung wurde kürzlich durch eine Probewiederherstellung geprüft.", fmt.Sprintf("backup/probe/%d", since)})
+		if verified != nil {
+			key = fmt.Sprintf("backup/probe/%d", verified.Unix())
+		}
+		notices = append(notices, backupNotice{"backup_probe_stale", "Keine Sicherung wurde kürzlich durch eine Probewiederherstellung geprüft.", key})
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT id::text,state FROM core.backup_jobs WHERE kind='restore' AND state IN('complete','failed') AND finished_at>now()-interval '7 days'`)
 	if err != nil {

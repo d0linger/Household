@@ -379,11 +379,11 @@ func RunBackup(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, optio
 	if _, err := maintenanceURL(cfg.DatabaseURL); err != nil {
 		return BackupResult{}, err
 	}
-	unlock, err := lockRepository(ctx, pool)
+	lock, err := holdRepository(ctx, pool)
 	if err != nil {
 		return BackupResult{}, err
 	}
-	defer unlock()
+	defer lock.release()
 	local, err := config.LocalBackupTarget()
 	if err != nil {
 		return BackupResult{}, err
@@ -401,7 +401,7 @@ func RunBackup(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, optio
 		slog.Default().Warn("could not reclaim unreferenced backup files", "code", ResultCode(err))
 	}
 	reportBackupPhase(ctx, pool, options.JobID, "saving_local")
-	snapshot, schemas, err := backupLocked(ctx, pool, cfg, local, settings, options.JobID, true)
+	snapshot, schemas, err := backupLocked(ctx, pool, cfg, local, settings, lock, options.JobID, true)
 	result := BackupResult{Snapshot: snapshot}
 	if !copyAfterLocalBackup(err) || !options.Offsite {
 		return result, err
@@ -442,7 +442,7 @@ var ErrOffsiteUnconfigured = errors.New("no offsite repository is configured")
 // applies the configured retention afterwards; a live restore's safety backup
 // passes false, because a same-day prune could forget the very snapshot that
 // is being restored.
-func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, local config.BackupTarget, settings backupplan.Settings, jobID string, retain bool) (string, []byte, error) {
+func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, local config.BackupTarget, settings backupplan.Settings, lock *repositoryLock, jobID string, retain bool) (string, []byte, error) {
 	manifest, err := newManifest(cfg.UploadDir, time.Now())
 	if err != nil {
 		return "", nil, err
@@ -577,6 +577,12 @@ func backupLocked(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, lo
 	if err != nil {
 		return "", nil, err
 	}
+	// The lock kept purge from truncating module tables before pg_dump locked
+	// them and kept the listed upload files in place. A backup whose lock
+	// session ended meanwhile may hold neither, so it fails.
+	if err = lock.held(ctx); err != nil {
+		return "", nil, err
+	}
 	schemas, _ := json.Marshal(manifest.Schemas)
 	if _, err = audit.Exec(ctx, pool, "UPDATE core.backup_runs SET state='complete',finished_at=now(),snapshot_reference=$2,schema_manifest=$3,data_added=$4,total_bytes=$5 WHERE id=$1",
 		run, snapshot, schemas, max(summary.DataAdded, 0), max(summary.TotalBytes, 0)); err != nil {
@@ -687,6 +693,42 @@ func nullableUUID(id string) any {
 // so operators and tests find the statement in pg_stat_activity.
 const repositoryTryLock = "SELECT pg_try_advisory_lock(721607137)"
 
+// repositoryTryXactLock tries the same lock for the current transaction only.
+const repositoryTryXactLock = "SELECT pg_try_advisory_xact_lock(721607137)"
+
+// repositoryLockHeld reports whether the current session holds the lock.
+const repositoryLockHeld = `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=721607137 AND objsubid=1
+ AND pid=pg_backend_pid() AND granted AND mode='ExclusiveLock')`
+
+// errRepositoryLockLost reports repository work whose lock session ended.
+var errRepositoryLockLost = errors.New("the repository lock was lost")
+
+// repositoryLock is the repository lock, held by its own session.
+type repositoryLock struct{ conn *pgx.Conn }
+
+// release ends the session and with it the lock.
+func (l *repositoryLock) release() {
+	closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = l.conn.Close(closeCtx)
+}
+
+// held confirms that the session still holds the lock. Work that relied on it
+// checks this before it is recorded: a session that ended released the lock,
+// so purge or file deletion may have run meanwhile.
+func (l *repositoryLock) held(ctx context.Context) error {
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var held bool
+	if err := l.conn.QueryRow(check, repositoryLockHeld).Scan(&held); err != nil {
+		return errors.Join(errRepositoryLockLost, err)
+	}
+	if !held {
+		return errRepositoryLockLost
+	}
+	return nil
+}
+
 // lockRepository takes the repository lock on its own connection, outside
 // the pool: waiters must not hold pool connections that the lock holder needs
 // for its work. Closing that connection ends the session and releases the
@@ -694,6 +736,16 @@ const repositoryTryLock = "SELECT pg_try_advisory_lock(721607137)"
 // file deletion takes the same lock shared, so no upload file disappears
 // while repository work runs (see backupplan.RepositoryLock).
 func lockRepository(ctx context.Context, pool *pgxpool.Pool) (func(), error) {
+	lock, err := holdRepository(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	return lock.release, nil
+}
+
+// holdRepository takes the repository lock like lockRepository and returns
+// it, so work that relies on it can confirm it was held throughout.
+func holdRepository(ctx context.Context, pool *pgxpool.Pool) (*repositoryLock, error) {
 	wait, stopWaiting := context.WithTimeout(ctx, 5*time.Minute)
 	defer stopWaiting()
 	conn, err := pgx.ConnectConfig(wait, pool.Config().ConnConfig)
@@ -725,7 +777,7 @@ func lockRepository(ctx context.Context, pool *pgxpool.Pool) (func(), error) {
 		case <-retry.C:
 		}
 	}
-	return closeConn, nil
+	return &repositoryLock{conn: conn}, nil
 }
 
 // VerifyRestore restores one completed snapshot of target into a disposable

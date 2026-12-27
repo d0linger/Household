@@ -356,11 +356,11 @@ func (s *Service) prepareStage(ctx context.Context, conn *pgx.Conn, serverURL st
 	if err := s.setPhase(ctx, job.ID, "preparing", "safety_backup"); err != nil {
 		return nil, err
 	}
-	unlock, err := lockRepository(ctx, pool)
+	lock, err := holdRepository(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lock.release()
 	var needed int64
 	if err = pool.QueryRow(ctx, "SELECT coalesce(max(total_bytes),0) FROM core.backup_runs WHERE snapshot_reference=$1 OR repository_kind='local' AND state='complete'", job.Snapshot).Scan(&needed); err != nil {
 		return nil, err
@@ -376,7 +376,7 @@ func (s *Service) prepareStage(ctx context.Context, conn *pgx.Conn, serverURL st
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err = backupLocked(ctx, pool, s.Config, local, settings, job.ID, false); err != nil {
+	if _, _, err = backupLocked(ctx, pool, s.Config, local, settings, lock, job.ID, false); err != nil {
 		return nil, err
 	}
 	if err = s.setPhase(ctx, job.ID, "", "restoring"); err != nil {

@@ -25,15 +25,29 @@ func Purge(ctx context.Context, pool *pgxpool.Pool, requestID string) error {
 	// A backup binds its snapshot before pg_dump locks the module tables, and
 	// TRUNCATE is not MVCC-safe: it would empty tables that snapshot still
 	// reads. Every backup holds the repository lock from before its snapshot
-	// until it is published, so purge takes it first, before the household
-	// lock as a backup does.
-	unlock, err := lockRepository(ctx, pool)
-	if err != nil {
-		return fmt.Errorf("wait for running backup work: %w", err)
+	// until it is published, so each purge transaction takes it first, before
+	// the household lock as a backup does. Held by the transaction that
+	// truncates, the lock cannot end before the truncation commits. Running
+	// backup work is awaited between attempts, never inside a transaction.
+	wait, stopWaiting := context.WithTimeout(ctx, 5*time.Minute)
+	defer stopWaiting()
+	for {
+		err := retryPurgeDeadlock(wait, func() error { return purgeAttempt(wait, pool, requestID) })
+		if !errors.Is(err, errRepositoryBusy) {
+			return err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-wait.Done():
+			timer.Stop()
+			return fmt.Errorf("wait for running backup work: %w", wait.Err())
+		case <-timer.C:
+		}
 	}
-	defer unlock()
-	return retryPurgeDeadlock(ctx, func() error { return purgeAttempt(ctx, pool, requestID) })
 }
+
+// errRepositoryBusy reports a purge attempt that met running backup work.
+var errRepositoryBusy = errors.New("backup work is running")
 
 // Only PostgreSQL-confirmed deadlock victims are safe to replay: the entire
 // transaction was aborted. Never replay an ambiguous connection/commit failure.
@@ -69,6 +83,13 @@ func purgeAttempt(ctx context.Context, pool *pgxpool.Pool, requestID string) err
 	}
 	if role != "household_owner" {
 		return errors.New("purge requires the separate maintenance role")
+	}
+	var free bool
+	if err = tx.QueryRow(ctx, repositoryTryXactLock).Scan(&free); err != nil {
+		return err
+	}
+	if !free {
+		return errRepositoryBusy
 	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR UPDATE"); err != nil {
 		return err

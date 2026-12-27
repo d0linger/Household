@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -181,14 +182,14 @@ func TestBackupSnapshotBarrierEndsBeforeTheDump(t *testing.T) {
 	result := make(chan outcome, 1)
 	done := make(chan error, 1)
 	go func() {
-		unlock, lockErr := lockRepository(ctx, service)
+		lock, lockErr := holdRepository(ctx, service)
 		if lockErr != nil {
 			done <- lockErr
 			result <- outcome{err: lockErr}
 			return
 		}
-		snapshot, _, backupErr := backupLocked(ctx, service, cfg, local, backupplan.Settings{}, "", false)
-		unlock()
+		snapshot, _, backupErr := backupLocked(ctx, service, cfg, local, backupplan.Settings{}, lock, "", false)
+		lock.release()
 		done <- backupErr
 		result <- outcome{snapshot: snapshot, err: backupErr}
 	}()
@@ -264,5 +265,63 @@ func TestBackupSnapshotBarrierEndsBeforeTheDump(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(keys, want) {
 		t.Errorf("snapshot files %v, want %v (written during the dump: %q)", keys, want, after)
+	}
+}
+
+// A backup whose lock session ended while it ran may have lost module rows to
+// a purge or listed files to the worker, so it fails instead of completing.
+func TestBackupFailsWhenItsRepositoryLockEnds(t *testing.T) {
+	f := newBackupFixture(t)
+	t.Setenv("HOUSEHOLD_BACKUP_WORK", t.TempDir())
+	t.Setenv("HOUSEHOLD_BACKUP_FORMAT", "")
+	t.Setenv("RESTIC_REPOSITORY", t.TempDir())
+	t.Setenv("RESTIC_PASSWORD", "test backup file encryption key")
+	t.Setenv("RESTIC_PASSWORD_FILE", "")
+	t.Setenv("HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY", "")
+	started, release := pausedDump(t)
+	local, err := config.LocalBackupTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerURL := os.Getenv("HOUSEHOLD_TEST_OWNER_URL")
+	cfg := config.Config{DatabaseURL: ownerURL, UploadDir: f.uploads, EncryptionKey: randomSecret(t), CSRFSecret: randomSecret(t), RateSecret: randomSecret(t)}
+	service, err := database.Open(f.ctx, ownerURL, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	ctx := audit.WithRequest(audit.WithSystem(f.ctx, "operator"), value.UUID())
+	done := make(chan error, 1)
+	go func() {
+		lock, lockErr := holdRepository(ctx, service)
+		if lockErr != nil {
+			done <- lockErr
+			return
+		}
+		defer lock.release()
+		_, _, backupErr := backupLocked(ctx, service, cfg, local, backupplan.Settings{}, lock, "", false)
+		done <- backupErr
+	}()
+	waitFor(t, done, "pg_dump", func() bool {
+		_, statErr := os.Stat(started)
+		return statErr == nil
+	})
+	var ended int
+	if err = f.owner.QueryRow(f.ctx, `SELECT count(*) FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+ WHERE datname=current_database() AND pid<>pg_backend_pid() AND query=$1) ended`, repositoryTryLock).Scan(&ended); err != nil || ended != 1 {
+		t.Fatalf("ended lock sessions = %d, %v; want the backup's one", ended, err)
+	}
+	if err = os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; !errors.Is(err, errRepositoryLockLost) {
+		t.Fatalf("backup after its lock ended returned %v; want %v", err, errRepositoryLockLost)
+	}
+	var complete, failed int
+	if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FILTER (WHERE state='complete'),count(*) FILTER (WHERE state='failed') FROM core.backup_runs").Scan(&complete, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if complete != 0 || failed != 1 {
+		t.Fatalf("backup runs complete=%d failed=%d; want the run failed", complete, failed)
 	}
 }

@@ -709,7 +709,7 @@ func TestBackupNoticesIgnoreImportedVerification(t *testing.T) {
 			t.Fatal(err)
 		}
 		var notices int
-		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notifications WHERE user_id=$1 AND kind='backup_probe_stale'", f.identity.UserID).Scan(&notices); err != nil {
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notifications WHERE user_id=$1 AND kind='backup_probe_stale' AND dismissed_at IS NULL", f.identity.UserID).Scan(&notices); err != nil {
 			t.Fatal(err)
 		}
 		return notices > 0
@@ -738,11 +738,23 @@ func TestBackupNoticesIgnoreImportedVerification(t *testing.T) {
 	if _, err := f.owner.Exec(f.ctx, "UPDATE core.backup_runs SET verified_at=now() WHERE snapshot_reference=$1", backupFixtureSnapshot); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.owner.Exec(f.ctx, "DELETE FROM core.notifications WHERE kind='backup_probe_stale'"); err != nil {
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.notifications SET dismissed_at=now() WHERE kind='backup_probe_stale'"); err != nil {
 		t.Fatal(err)
 	}
 	if staleNotice() || stalePage() {
 		t.Error("a trial restore of the current repository did not refresh the probe")
+	}
+	// A replaced repository that was never tested raises its own notice,
+	// although the notice of the earlier untested repository was dismissed.
+	if _, err := f.owner.Exec(f.ctx, "UPDATE core.backup_settings SET local_label='/data/new-backups'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at)
+ VALUES('complete','0.1.0','/data/new-backups','local',$1,'{}',now()-interval '1 hour',now()-interval '1 hour')`, "cccccccc"+backupFixtureSnapshot[8:]); err != nil {
+		t.Fatal(err)
+	}
+	if !staleNotice() {
+		t.Error("the never-tested replacement repository raised no stale-probe notice")
 	}
 }
 
