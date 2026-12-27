@@ -43,3 +43,22 @@ test('portion impact names mode changes, new and removed components and invalid 
  const changed=portionImpact([old],[{...old,servings:'1',servings_mode:'meal'}]);assert.equal(changed.length,1);assert.ok(changed[0].includes('Gespeichert: 1 Portion (eigene Portionen)'));assert.ok(changed[0].includes('Entwurf: 1 Portion (mit Mahlzeit verknüpft)'));
  const replaced=portionImpact([old],[{title:'Neue Beilage',servings:''}]);assert.equal(replaced.length,2);assert.ok(replaced[0].includes('Neu im Entwurf. Entwurf: Menge prüfen'));assert.ok(replaced[1].includes('Im Entwurf entfernt.'));
 });
+
+test('a stalled older week request does not hold back the automatic refresh after a newer one finished',async()=>{
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n');
+ const declaration=source.find(line=>line.trimStart().startsWith('let weekTicket=')),loader=source.find(line=>line.trimStart().startsWith('async function loadWeek(date){'));
+ assert.ok(declaration&&loader,'Week request state and loader exist');
+ const answers=[],rendered=[];
+ const context={pid:'00000000-0000-4000-8000-000000000001',notificationLocked:false,notifications:null,extensions:null,draft:null,start:'2026-12-21',week:null,
+  api:()=>new Promise(resolve=>answers.push(resolve)),renderWeek:()=>rendered.push(context.week.days[0]),
+  location:{href:'http://localhost/m/planning'},URL,history:{replaceState(){}},encodeURIComponent};
+ const vm=require('node:vm');vm.createContext(context);
+ vm.runInContext(declaration+'\n'+loader+'\nthis.loadWeek=loadWeek;this.loading=()=>weekLoading;',context);
+ const older=context.loadWeek('2026-12-14'),newer=context.loadWeek('2026-12-28');
+ assert.equal(context.loading(),true,'The newest request holds back the refresh while it runs');
+ answers[1]({days:['2026-12-28']});await newer;
+ assert.equal(context.loading(),false,'The refresh is free once the newest request finished, although the older one still runs');
+ answers[0]({days:['2026-12-14']});await older;
+ assert.equal(context.loading(),false);
+ assert.equal(rendered.length,1,'Only the newest answer renders');
+});

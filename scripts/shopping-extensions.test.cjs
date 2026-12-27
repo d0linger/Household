@@ -188,6 +188,21 @@ test('a filter typed while another offline action is busy still renders the filt
  release();await busyAction;await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);
 });
+test('a pending filter does not bring back the list after the action returned to the library',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const elements=new Map(),renders=[];let release;
+ const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+  filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
+  $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
+ vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
+ // The back action shows the library and hides the list view, as library() does.
+ const back=context.action(()=>new Promise(resolve=>{release=()=>{context.$('so-view').hidden=true;context.$('so-library').hidden=false;resolve();};}));
+ context.$('so-filter').value='Milch';context.$('so-filter').events.input();
+ release();await back;await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(renders,[],'The pending filter does not render the list over the library');
+ assert.equal(context.$('so-view').hidden,true);assert.equal(context.filterPending,false);assert.equal(context.busy,false);
+});
 test('a pending filter renders after a failed offline action without hiding that action error',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));

@@ -66,7 +66,7 @@ test('A definite refusal ends a certain documents request, while an uncertain on
  assert.ok(line,'Document command retry exists');
  const answer=status=>({ok:status<300,status,json:async()=>status<300?{accepted:true}:{error:'Stand geändert'}});
  const attempt=async answers=>{
-  const keys=[],context={S:{pending:{key:'synthetic-key',body:{action:'save'}},requesting:false},csrf:'private-csrf-fixture',$:()=>({hidden:false}),say(){},_householdText_documents_workspace_js:text=>text,
+  const keys=[],context={S:{pending:{key:'synthetic-key',body:{action:'save'}},requesting:false},csrf:'private-csrf-fixture',$:()=>({hidden:false}),say(){},holdEditors(){},_householdText_documents_workspace_js:text=>text,
    fetch:async(url,options)=>{keys.push(options.headers['Idempotency-Key']);const next=answers.shift();if(next==='lost')throw TypeError('response lost');return answer(next);}};
   vm.createContext(context);vm.runInContext(line+'\nthis.retry=retry;',context);
   const pending=[];while(answers.length){await context.retry().catch(()=>{});pending.push(!!context.S.pending);}
@@ -211,17 +211,21 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
 }
 const reviewedDocument=(docId,version,more={})=>({id:docId,title:'Stromrechnung '+docId,version,...more});
 const reviewId=url=>new URL(url,'https://household.invalid').searchParams.get('id');
-test('An uncertain documents command refuses a new save until the same request is repeated, which then finishes like a first success',async()=>{
+test('An uncertain documents command freezes its editor until the same request is repeated, which then finishes like a first success',async()=>{
  const {ui,server}=documentsWorkspace({pane:'review'});await ui.settle();
- ui.type('title','Mietvertrag Wohnung');server.next.push({lost:'after'});
+ ui.type('title','Mietvertrag Wohnung');ui.type('notes','Erste Fassung');server.next.push({lost:'after'});
  await ui.click('Dokument anlegen');
  assert.equal(server.inserts.documents,1,'The lost answer belonged to a stored document');assert.ok(ui.retryShown,'The uncertain request can be repeated');assert.deepEqual(ui.assigned,[]);
+ // A change typed now could not be sent and would end with the confirmed retry, so the editor is frozen.
+ assert.equal(ui.field('notes').disabled,true,'The editor cannot be changed while the outcome is unknown');assert.equal(ui.buttons('Dokument anlegen')[0].disabled,true);
  await ui.click('Dokument anlegen');
- assert.equal(server.commands.length,1,'A second save under a new key is refused while the first outcome is unknown');assert.equal(server.inserts.documents,1);assert.ok(ui.retryShown);
- assert.equal(ui.error,'Der Ausgang des vorigen Vorgangs ist noch offen. Zuerst den unveränderten Vorgang wiederholen oder die Seite neu laden.');
+ assert.equal(server.commands.length,1,'A second save under a new key cannot start while the first outcome is unknown');assert.equal(server.inserts.documents,1);assert.ok(ui.retryShown);
+ server.next.push({lost:'after'});await ui.press('doc-retry');
+ assert.equal(ui.field('notes').disabled,true,'A retry that is still uncertain keeps the editor frozen');assert.deepEqual(ui.assigned,[]);
  await ui.press('doc-retry');
- assert.deepEqual(server.commands.map(command=>command.key),[server.commands[0].key,server.commands[0].key],'Only the same key is repeated');
+ assert.deepEqual(server.commands.map(command=>command.key),Array(3).fill(server.commands[0].key),'Only the same key is repeated');
  assert.equal(server.inserts.documents,1);assert.equal(ui.assigned.length,1,'The confirmed save opens its document like a first success');assert.equal(reviewId(ui.assigned[0]),[...server.docs.keys()][0]);
+ assert.equal(ui.field('notes').disabled,false,'The confirmed outcome releases the editor');assert.equal(ui.field('notes').value,'Erste Fassung');
 });
 test('A lost preview changes nothing, so it never locks the documents page',async()=>{
  const {ui,server}=documentsWorkspace({pane:'library',docs:[reviewedDocument('document-a',3)]});await ui.settle();

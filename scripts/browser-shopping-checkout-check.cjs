@@ -45,7 +45,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    for(let n=0;n<3;n++){
     const name=await page.locator('#checkout-name').innerText();
     must(await page.locator('#checkout-name').evaluate(el=>el===document.activeElement),'Position '+(n+1)+' receives keyboard focus');
-    must(!(await page.locator('#checkout-plan').innerText()).includes('.000000'),'Position '+(n+1)+' shows planned and pack quantities without six-decimal tails');
+    must(!/[.,]000000/.test(await page.locator('#checkout-plan').innerText()),'Position '+(n+1)+' shows planned and pack quantities without six-decimal tails');
     if(name===fixture.bulk.name){
      if(failureTested)must(await page.locator('[name=quantity]').inputValue()==='1.500007','Named conflict review retains the actual purchase quantity');
      await page.locator('[name=decision]').selectOption('store');await page.locator('[name=quantity]').fill('1.500007');await page.locator('[name=unit]').selectOption('kg');await page.locator('[name=price]').fill('6.00');
