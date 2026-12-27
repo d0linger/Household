@@ -59,35 +59,43 @@ func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superu
 	}
 	pool, err := database.Open(ctx, cfg.DatabaseURL, 4)
 	if err != nil {
-		// An interrupted swap can leave no database under the live name. The
-		// journal recovery needs only the superuser connection; it puts the
-		// live name back first, then the pool opens.
-		pending, journalErr := readJournal()
-		if journalErr != nil || pending == nil {
-			return nil, errors.Join(err, journalErr)
-		}
-		recoverErr := service.RecoverRestore(ctx)
-		switch {
-		case recoverErr == nil:
-			service.Recovered = true
-		case errors.Is(recoverErr, errRestoreBusy):
-			// Another process holds the restore lock and finishes its own
-			// switch; the live database may be back already. Nothing was
-			// recovered here, so Recovered stays false, and RecoveryBusy
-			// keeps this invocation from deciding anything new.
-			service.RecoveryBusy = true
-		default:
-			return nil, errors.Join(err, recoverErr)
-		}
-		if service.Pool() == nil {
-			if err = service.reopen(ctx); err != nil {
-				return nil, errors.Join(err, recoverErr)
-			}
+		if err = service.recoverOpen(ctx, err); err != nil {
+			return nil, err
 		}
 		return service, nil
 	}
 	service.pool = pool
 	return service, nil
+}
+
+// recoverOpen handles a failed first open of the live database. An
+// interrupted swap can leave no database under the live name. The journal
+// recovery needs only the superuser connection; it puts the live name back
+// first, then the pool opens.
+func (s *Service) recoverOpen(ctx context.Context, openErr error) error {
+	pending, err := readJournal()
+	if err != nil || pending == nil {
+		return errors.Join(openErr, err)
+	}
+	recoverErr := s.RecoverRestore(ctx)
+	switch {
+	case recoverErr == nil:
+		s.Recovered = true
+	case errors.Is(recoverErr, errRestoreBusy):
+		// Another process holds the restore lock and finishes its own
+		// switch; the live database may be back already. Nothing was
+		// recovered here, so Recovered stays false, and RecoveryBusy keeps
+		// this invocation from deciding anything new.
+		s.RecoveryBusy = true
+	default:
+		return errors.Join(openErr, recoverErr)
+	}
+	if s.Pool() == nil {
+		if err = s.reopen(ctx); err != nil {
+			return errors.Join(openErr, err, recoverErr)
+		}
+	}
+	return nil
 }
 
 // Pool returns the current owner pool; a live restore replaces it.

@@ -773,7 +773,9 @@ func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal
 	// failed restore's original; recovery completes such a switch instead.
 	if committed, checkErr := switchCommitted(cleanupCtx, conn, j); checkErr != nil || committed {
 		if committed {
-			checkErr = errSwitchCommitted
+			// Recovery completes the switch, so the job is not recorded as
+			// failed and the alert reports the restore as pending.
+			checkErr = errors.Join(errSwitchCommitted, errResultDeferred)
 		}
 		return errors.Join(cause, checkErr) // the journal stays
 	}

@@ -981,8 +981,8 @@ func TestUndoSwapLeavesACommittedSwitchToRecovery(t *testing.T) {
 	}
 	cause := errors.New("synthetic lost rename reply")
 	err := f.service.undoSwap(f.ctx, f.restoreConn(t, f.watch()), j, cause)
-	if !errors.Is(err, errSwitchCommitted) || !errors.Is(err, cause) {
-		t.Fatalf("undo of a committed switch returned %v; want the cause joined with errSwitchCommitted", err)
+	if !errors.Is(err, errSwitchCommitted) || !errors.Is(err, cause) || !errors.Is(err, errResultDeferred) {
+		t.Fatalf("undo of a committed switch returned %v; want the cause joined with errSwitchCommitted, deferred to recovery", err)
 	}
 	if got := f.marker(t, f.live); got != "restored" || !f.exists(t, f.previous) {
 		t.Fatalf("undo changed the committed switch: live=%q previous=%v", got, f.exists(t, f.previous))
