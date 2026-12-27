@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -642,24 +644,7 @@ func TestUndoSwapKeepsTheJournalWhenTheStageCannotBeDropped(t *testing.T) {
 	if err := writeJournal(j); err != nil {
 		t.Fatal(err)
 	}
-	// PostgreSQL refuses to drop a database that has a subscription, also
-	// WITH (FORCE). This one never connects anywhere.
-	f.exec(t, f.stage, "CREATE SUBSCRIPTION keep_stage CONNECTION 'dbname=none' PUBLICATION none WITH (connect=false, enabled=false, create_slot=false, slot_name=NONE)")
-	t.Cleanup(func() {
-		// Runs before the fixture drops its databases, also after a failure.
-		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
-		defer stop()
-		cfg := f.admin.Copy()
-		cfg.Database = f.stage
-		conn, connErr := pgx.ConnectConfig(cleanup, cfg)
-		if connErr != nil {
-			return // the stage is gone
-		}
-		defer func() { _ = conn.Close(context.Background()) }()
-		if _, dropErr := conn.Exec(cleanup, "DROP SUBSCRIPTION IF EXISTS keep_stage"); dropErr != nil {
-			t.Errorf("drop the test subscription: %v", dropErr)
-		}
-	})
+	release := f.keepStage(t, f.stage)
 	cause := fmt.Errorf("rename the stage database: %w", context.DeadlineExceeded)
 	err := f.service.undoSwap(f.ctx, f.restoreConn(t, f.watch()), j, cause)
 	if err == cause || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "drop the restore stage database") { //nolint:errorlint // identity marks a completed undo
@@ -677,7 +662,7 @@ func TestUndoSwapKeepsTheJournalWhenTheStageCannotBeDropped(t *testing.T) {
 	if _, statErr := os.Stat(j.Directory); statErr != nil {
 		t.Errorf("restored directory removed although the stage stays: %v", statErr)
 	}
-	f.exec(t, f.stage, "DROP SUBSCRIPTION keep_stage")
+	release()
 	if err = f.service.recoverRestoreLocked(f.ctx); err != nil {
 		t.Fatalf("recovery of the kept undo: %v", err)
 	}
@@ -689,6 +674,223 @@ func TestUndoSwapKeepsTheJournalWhenTheStageCannotBeDropped(t *testing.T) {
 	}
 	if state, code := f.jobResult(t, f.live); state != "failed" || code != "timeout" {
 		t.Errorf("restore job after recovery is %s/%s, want failed/timeout", state, code)
+	}
+}
+
+// keepStage blocks dropping name until the test ends: PostgreSQL refuses to
+// drop a database that has a subscription, also WITH (FORCE). The
+// subscription never connects anywhere; drop removes it earlier.
+func (f *swapFixture) keepStage(t *testing.T, name string) (drop func()) {
+	t.Helper()
+	f.exec(t, name, "CREATE SUBSCRIPTION keep_stage CONNECTION 'dbname=none' PUBLICATION none WITH (connect=false, enabled=false, create_slot=false, slot_name=NONE)")
+	drop = func() {
+		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		cfg := f.admin.Copy()
+		cfg.Database = name
+		conn, err := pgx.ConnectConfig(cleanup, cfg)
+		if err != nil {
+			return // the database is gone
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		if _, err = conn.Exec(cleanup, "DROP SUBSCRIPTION IF EXISTS keep_stage"); err != nil {
+			t.Errorf("drop the test subscription: %v", err)
+		}
+	}
+	// Runs before the fixture drops its databases, also after a failure.
+	t.Cleanup(drop)
+	return drop
+}
+
+func TestAbortBeforeSwapKeepsTheJournalWhenTheStageCannotBeDropped(t *testing.T) {
+	f := newSwapFixture(t)
+	j := restoreJournal{Job: f.job, Phase: "prepared", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Directory: filepath.Join(workDirectory(), "restore-abort-test"), Started: time.Now().UTC()}
+	if err := os.Mkdir(j.Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	release := f.keepStage(t, f.stage)
+	cause := fmt.Errorf("drain the app: %w", context.DeadlineExceeded)
+	err := f.service.abortBeforeSwap(f.ctx, f.restoreConn(t, f.watch()), j, &restoredSnapshot{Directory: j.Directory}, cause)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "drop the restore stage database") {
+		t.Fatalf("abort with a stage that cannot be dropped returned %v; want the cause joined with the drop failure", err)
+	}
+	read, err := readJournal()
+	if err != nil || read == nil || read.Cause != "timeout" || !f.exists(t, f.stage) {
+		t.Fatalf("after a failed stage drop: journal %+v, %v, stage %v; want the journal kept with cause timeout", read, err, f.exists(t, f.stage))
+	}
+	release()
+	if err = f.service.recoverRestoreLocked(f.ctx); err != nil {
+		t.Fatalf("recovery of the kept abort: %v", err)
+	}
+	if f.exists(t, f.stage) || f.marker(t, f.live) != "original" {
+		t.Errorf("recovery left stage=%v live=%q; want the stage dropped and the original live", f.exists(t, f.stage), f.marker(t, f.live))
+	}
+	if read, err = readJournal(); err != nil || read != nil {
+		t.Errorf("journal after recovery: %+v, %v; want none", read, err)
+	}
+	if state, code := f.jobResult(t, f.live); state != "failed" || code != "timeout" {
+		t.Errorf("restore job after recovery is %s/%s, want failed/timeout", state, code)
+	}
+}
+
+// After a restart, the server session of an interrupted switch can still be
+// running its second rename. Recovery ends every leftover restore session
+// before it reads the database names.
+func TestRecoveryEndsLeftoverRestoreSessions(t *testing.T) {
+	f := newSwapFixture(t)
+	f.exec(t, "", "ALTER DATABASE "+pgx.Identifier{f.live}.Sanitize()+" WITH ALLOW_CONNECTIONS false")
+	f.rename(t, f.live, f.previous)
+	j := restoreJournal{Job: f.job, Phase: "swapping", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Directory: filepath.Join(workDirectory(), "restore-switch-test"), Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := os.Mkdir(j.Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	holder := f.adminConn(t, "")
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	hold, err := holder.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = hold.Exec(f.ctx, "COMMENT ON DATABASE "+pgx.Identifier{f.stage}.Sanitize()+" IS 'held by the test'"); err != nil {
+		t.Fatal(err)
+	}
+	leftover := f.restoreConn(t, f.watch())
+	pid := leftover.PgConn().PID()
+	renamed := make(chan error, 1)
+	go func() {
+		_, renameErr := leftover.Exec(f.ctx, "ALTER DATABASE "+pgx.Identifier{f.stage}.Sanitize()+" RENAME TO "+pgx.Identifier{f.live}.Sanitize())
+		renamed <- renameErr
+	}()
+	watcher := f.adminConn(t, "")
+	t.Cleanup(func() { _ = watcher.Close(context.Background()) })
+	running := func() bool {
+		var found bool
+		if err := watcher.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')", int64(pid)).Scan(&found); err != nil {
+			t.Error(err)
+		}
+		return found
+	}
+	for deadline := time.Now().Add(30 * time.Second); !running(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the leftover rename never waited for the held stage database")
+		}
+	}
+	// The lock is released once the leftover session is gone, or after a while.
+	ended := make(chan bool, 1)
+	go func() {
+		defer func() { _ = hold.Commit(context.WithoutCancel(f.ctx)) }()
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			var alive bool
+			if err := watcher.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)", int64(pid)).Scan(&alive); err != nil || !alive {
+				ended <- err == nil
+				return
+			}
+		}
+		ended <- false
+	}()
+	err = f.service.recoverRestoreLocked(f.ctx)
+	if !<-ended {
+		t.Fatal("recovery read the database names while the leftover restore session still ran its rename")
+	}
+	if err != nil {
+		t.Fatalf("recovery: %v", err)
+	}
+	<-renamed
+	if got := f.marker(t, f.live); got != "original" || f.exists(t, f.previous) || f.exists(t, f.stage) || !f.allowsConnections(t, f.live) {
+		t.Fatalf("recovery left live=%q previous=%v stage=%v; want the original database back and open", got, f.exists(t, f.previous), f.exists(t, f.stage))
+	}
+	if state, code := f.jobResult(t, f.live); state != "failed" || code != "interrupted" {
+		t.Errorf("restore job after recovery is %s/%s, want failed/interrupted", state, code)
+	}
+	if read, readErr := readJournal(); readErr != nil || read != nil {
+		t.Errorf("journal after recovery: %+v, %v; want none", read, readErr)
+	}
+}
+
+// A lost maintenance connection can leave its server session running the
+// second rename. The fresh connection ends that session before it reads any
+// database name, so the rename has settled and cannot commit later.
+func TestUsableConnEndsTheLostSessionFirst(t *testing.T) {
+	f := newSwapFixture(t)
+	f.rename(t, f.live, f.previous)
+	// An open transaction holds a lock on the stage database, so a rename of
+	// it waits.
+	holder := f.adminConn(t, "")
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	hold, err := holder.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.WithoutCancel(f.ctx)) }()
+	if _, err = hold.Exec(f.ctx, "COMMENT ON DATABASE "+pgx.Identifier{f.stage}.Sanitize()+" IS 'held by the test'"); err != nil {
+		t.Fatal(err)
+	}
+	// While the network is down, nothing reaches the server: also not the
+	// cancel request pgx sends when it closes the broken connection.
+	var offline atomic.Bool
+	cfg := f.admin.Copy()
+	cfg.RuntimeParams["application_name"] = "household-restore"
+	dial := cfg.DialFunc
+	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if offline.Load() {
+			return nil, errors.New("synthetic network loss")
+		}
+		return dial(ctx, network, address)
+	}
+	lost, err := pgx.ConnectConfig(f.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lost.Close(context.Background()) })
+	pid := lost.PgConn().PID()
+	renamed := make(chan error, 1)
+	go func() {
+		_, renameErr := lost.Exec(f.ctx, "ALTER DATABASE "+pgx.Identifier{f.stage}.Sanitize()+" RENAME TO "+pgx.Identifier{f.live}.Sanitize())
+		renamed <- renameErr
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var waiting bool
+		if err = holder.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')", int64(pid)).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the rename never waited for the held stage database")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The client side of the connection is lost; its server session still waits.
+	offline.Store(true)
+	_ = lost.PgConn().Conn().Close()
+	if err = <-renamed; err == nil {
+		t.Fatal("the rename on the lost connection reported success")
+	}
+	<-lost.PgConn().CleanupDone()
+	offline.Store(false)
+	usable, release, err := usableConn(f.ctx, lost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	var lingering bool
+	if err = usable.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)", int64(pid)).Scan(&lingering); err != nil || lingering {
+		t.Fatalf("the lost session was still there when usableConn returned: %v %v", lingering, err)
+	}
+	if err = hold.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.exists(t, f.stage) || f.exists(t, f.live) {
+		t.Fatalf("after the lock was released: stage=%v live=%v; want the ended rename never to commit", f.exists(t, f.stage), f.exists(t, f.live))
 	}
 }
 
