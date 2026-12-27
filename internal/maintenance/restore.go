@@ -692,9 +692,14 @@ func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal
 		err = allowConnections(cleanupCtx, conn, j.Live, true)
 	}
 	if err == nil {
-		_ = dropDatabase(cleanupCtx, conn, j.Stage)
+		dropErr := dropDatabase(cleanupCtx, conn, j.Stage)
 		if err = s.reopen(cleanupCtx); err == nil {
 			err = s.recordResult(cleanupCtx, j.Job, cause, "")
+		}
+		if dropErr != nil {
+			// The live service is open again, but the restored data is still
+			// there: the journal stays, so the next recovery drops it.
+			return errors.Join(cause, fmt.Errorf("drop the restore stage database: %w", dropErr), err)
 		}
 	}
 	if err != nil {

@@ -630,6 +630,68 @@ func TestSwapCompletesASwitchWhoseRenameReplyWasLost(t *testing.T) {
 // An undo that finds the switch committed leaves it alone and keeps the
 // journal, so recovery completes the switch instead of recording the
 // restored data as the failed restore's original.
+func TestUndoSwapKeepsTheJournalWhenTheStageCannotBeDropped(t *testing.T) {
+	f := newSwapFixture(t)
+	f.exec(t, "", "ALTER DATABASE "+pgx.Identifier{f.live}.Sanitize()+" WITH ALLOW_CONNECTIONS false")
+	f.rename(t, f.live, f.previous)
+	j := restoreJournal{Job: f.job, Phase: "swapping", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Directory: filepath.Join(workDirectory(), "restore-switch-test"), Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := os.Mkdir(j.Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	// PostgreSQL refuses to drop a database that has a subscription, also
+	// WITH (FORCE). This one never connects anywhere.
+	f.exec(t, f.stage, "CREATE SUBSCRIPTION keep_stage CONNECTION 'dbname=none' PUBLICATION none WITH (connect=false, enabled=false, create_slot=false, slot_name=NONE)")
+	t.Cleanup(func() {
+		// Runs before the fixture drops its databases, also after a failure.
+		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		cfg := f.admin.Copy()
+		cfg.Database = f.stage
+		conn, connErr := pgx.ConnectConfig(cleanup, cfg)
+		if connErr != nil {
+			return // the stage is gone
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		if _, dropErr := conn.Exec(cleanup, "DROP SUBSCRIPTION IF EXISTS keep_stage"); dropErr != nil {
+			t.Errorf("drop the test subscription: %v", dropErr)
+		}
+	})
+	cause := fmt.Errorf("rename the stage database: %w", context.DeadlineExceeded)
+	err := f.service.undoSwap(f.ctx, f.restoreConn(t, f.watch()), j, cause)
+	if err == cause || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "drop the restore stage database") { //nolint:errorlint // identity marks a completed undo
+		t.Fatalf("undo with a stage that cannot be dropped returned %v; want the cause joined with the drop failure", err)
+	}
+	if got := f.marker(t, f.live); got != "original" || !f.allowsConnections(t, f.live) || !f.exists(t, f.stage) {
+		t.Fatalf("undo left live=%q open=%v stage=%v; want the original database open and the stage kept", got, f.allowsConnections(t, f.live), f.exists(t, f.stage))
+	}
+	if state, code := f.jobResult(t, f.live); state != "failed" || code != "timeout" {
+		t.Errorf("restore job is %s/%s; want the failure recorded although the stage stays", state, code)
+	}
+	if read, readErr := readJournal(); readErr != nil || read == nil {
+		t.Fatalf("journal after a failed stage drop: %+v, %v; want it kept for the next recovery", read, readErr)
+	}
+	if _, statErr := os.Stat(j.Directory); statErr != nil {
+		t.Errorf("restored directory removed although the stage stays: %v", statErr)
+	}
+	f.exec(t, f.stage, "DROP SUBSCRIPTION keep_stage")
+	if err = f.service.recoverRestoreLocked(f.ctx); err != nil {
+		t.Fatalf("recovery of the kept undo: %v", err)
+	}
+	if f.exists(t, f.stage) {
+		t.Error("recovery left the restore stage database")
+	}
+	if read, readErr := readJournal(); readErr != nil || read != nil {
+		t.Errorf("journal after recovery: %+v, %v; want none", read, readErr)
+	}
+	if state, code := f.jobResult(t, f.live); state != "failed" || code != "timeout" {
+		t.Errorf("restore job after recovery is %s/%s, want failed/timeout", state, code)
+	}
+}
+
 func TestUndoSwapLeavesACommittedSwitchToRecovery(t *testing.T) {
 	f := newSwapFixture(t)
 	admin := f.adminConn(t, "postgres")

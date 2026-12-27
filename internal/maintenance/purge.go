@@ -92,6 +92,14 @@ func purgeAttempt(ctx context.Context, pool *pgxpool.Pool, requestID string) err
 	if !free {
 		return errRepositoryBusy
 	}
+	// A backup whose repository lock session ended still holds the snapshot
+	// lock in its snapshot transaction until pg_dump has finished.
+	if err = tx.QueryRow(ctx, snapshotTryXactLock).Scan(&free); err != nil {
+		return err
+	}
+	if !free {
+		return errRepositoryBusy
+	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR UPDATE"); err != nil {
 		return err
 	}

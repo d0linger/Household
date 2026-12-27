@@ -228,6 +228,20 @@ func TestBackupSnapshotBarrierEndsBeforeTheDump(t *testing.T) {
 	if err != nil || free {
 		t.Errorf("file deletion could start during the backup: free=%t %v", free, err)
 	}
+	// Module changes and member security changes lock the household row FOR
+	// UPDATE with a short lock timeout; the dump must not hold them up.
+	rowLock, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rowLock.Exec(f.ctx, "SET LOCAL lock_timeout='2s'")
+	if err == nil {
+		_, err = rowLock.Exec(f.ctx, "SELECT id FROM core.households FOR UPDATE")
+	}
+	rollbackCrypto(rowLock)
+	if err != nil {
+		t.Errorf("a household row lock waited for the dump: %v", err)
+	}
 	if err = os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +326,7 @@ func TestBackupFailsWhenItsRepositoryLockEnds(t *testing.T) {
 		t.Fatalf("ended lock sessions = %d, %v; want the backup's one", ended, err)
 	}
 	// Purge now gets the repository lock, but the snapshot transaction still
-	// holds the household row, so purge cannot truncate under the dump.
+	// holds the snapshot lock, so purge cannot truncate under the dump.
 	waiting, stopWaiting := context.WithTimeout(f.ctx, 3*time.Second)
 	err = Purge(waiting, f.owner, value.UUID())
 	stopWaiting()

@@ -629,15 +629,18 @@ func beginSnapshot(ctx context.Context, pool *pgxpool.Pool) (pgx.Tx, error) {
 		_, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=0")
 	}
 	if err == nil {
-		// The snapshot transaction keeps the household row locked FOR KEY
-		// SHARE until pg_dump has finished. Mutations (FOR SHARE), the next
-		// barrier (FOR NO KEY UPDATE) and household updates do not wait for
-		// it, but purge's FOR UPDATE does: no TRUNCATE can reach this
-		// snapshot, also when the repository lock's session ends. If this
-		// transaction's own connection ends, its commit after pg_dump fails
-		// and nothing is written. Taken while the barrier holds the row, so
-		// the row cannot have changed since the snapshot.
-		_, err = tx.Exec(ctx, "SELECT id FROM core.households FOR KEY SHARE")
+		// The snapshot transaction holds the snapshot lock shared until
+		// pg_dump has finished. Purge takes it exclusively before it
+		// truncates, so no TRUNCATE can reach this snapshot, also when the
+		// repository lock's session ends. Nothing else takes the key, so
+		// module changes and every other household write go on during the
+		// dump. A purge can hold it only after the repository lock was lost;
+		// the backup then fails. If this transaction's own connection ends,
+		// its commit after pg_dump fails and nothing is written.
+		var held bool
+		if err = tx.QueryRow(ctx, snapshotTryShared).Scan(&held); err == nil && !held {
+			err = errRepositoryLockLost
+		}
 	}
 	if err == nil {
 		// Only a barrier still held at its commit protected the snapshot; a
@@ -704,6 +707,16 @@ const repositoryTryLock = "SELECT pg_try_advisory_lock(721607137)"
 
 // repositoryTryXactLock tries the same lock for the current transaction only.
 const repositoryTryXactLock = "SELECT pg_try_advisory_xact_lock(721607137)"
+
+// snapshotTryShared holds the snapshot lock shared for the current
+// transaction: a backup's snapshot transaction holds it until pg_dump has
+// finished. snapshotTryXactLock tries it exclusively, as purge does before it
+// truncates. The key differs from the repository lock, which the backup holds
+// exclusively on another session.
+const (
+	snapshotTryShared   = "SELECT pg_try_advisory_xact_lock_shared(721607139)"
+	snapshotTryXactLock = "SELECT pg_try_advisory_xact_lock(721607139)"
+)
 
 // repositoryLockHeld reports whether the current session holds the lock.
 const repositoryLockHeld = `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=721607137 AND objsubid=1
