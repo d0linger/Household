@@ -216,6 +216,26 @@ func reopenConnections(ctx context.Context, conn *pgx.Conn, name string) error {
 	return allowConnections(ctx, usable, name, true)
 }
 
+// errSwitchCommitted marks a switch whose second rename reported an error but
+// committed: it must be completed, not undone.
+var errSwitchCommitted = errors.New("the switch committed although its rename reported an error")
+
+// switchCommitted reports whether the stage already is the live database:
+// the original moved aside, the stage gone and a live database in place. A
+// rename whose reply was lost may have committed.
+func switchCommitted(ctx context.Context, conn *pgx.Conn, j restoreJournal) (bool, error) {
+	live, err := exists(ctx, conn, j.Live)
+	if err != nil || !live {
+		return false, err
+	}
+	previous, err := exists(ctx, conn, j.Previous)
+	if err != nil || !previous {
+		return false, err
+	}
+	stage, err := exists(ctx, conn, j.Stage)
+	return err == nil && !stage, err
+}
+
 // renameDatabase renames from → to after ending every session on from. A
 // session ended by pg_terminate_backend can linger briefly, so it retries.
 func renameDatabase(ctx context.Context, conn *pgx.Conn, from, to string) error {
@@ -611,7 +631,18 @@ func (s *Service) swap(ctx context.Context, conn *pgx.Conn, j *restoreJournal) e
 		return s.undoSwap(ctx, conn, *j, err)
 	}
 	if err := renameDatabase(ctx, conn, j.Stage, j.Live); err != nil {
-		return s.undoSwap(ctx, conn, *j, err)
+		// The connection may have dropped after the rename committed; such a
+		// switch is finished below instead of undone.
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		committed := false
+		if usable, release, connErr := usableConn(checkCtx, conn); connErr == nil {
+			committed, _ = switchCommitted(checkCtx, usable, *j)
+			release()
+		}
+		cancel()
+		if !committed {
+			return s.undoSwap(ctx, conn, *j, err)
+		}
 	}
 	// The restored database is in place; open it even if the maintenance
 	// connection dropped after the second rename.
@@ -640,6 +671,14 @@ func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal
 		return errors.Join(cause, err) // the journal stays; the next start completes the undo
 	}
 	defer release()
+	// Undoing a committed switch would record the restored data as the
+	// failed restore's original; recovery completes such a switch instead.
+	if committed, checkErr := switchCommitted(cleanupCtx, conn, j); checkErr != nil || committed {
+		if committed {
+			checkErr = errSwitchCommitted
+		}
+		return errors.Join(cause, checkErr) // the journal stays
+	}
 	liveExists, err := exists(cleanupCtx, conn, j.Live)
 	if err == nil && !liveExists {
 		if previousExists, _ := exists(cleanupCtx, conn, j.Previous); previousExists {

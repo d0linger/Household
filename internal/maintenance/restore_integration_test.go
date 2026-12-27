@@ -590,6 +590,73 @@ func TestSwapOpensTheRestoredDatabaseWhenItsConnectionDrops(t *testing.T) {
 	watch.renames(t)
 }
 
+// A switch whose second rename commits while its connection drops, so that
+// the rename reports an error, is completed instead of undone: the restored
+// data stays live, open and journaled as switched.
+func TestSwapCompletesASwitchWhoseRenameReplyWasLost(t *testing.T) {
+	f := newSwapFixture(t)
+	watch := f.watch()
+	var conn *pgx.Conn
+	watch.before[[2]string{f.stage, f.live}] = func(admin *pgx.Conn) error {
+		if _, err := admin.Exec(f.ctx, "ALTER DATABASE "+pgx.Identifier{f.stage}.Sanitize()+" RENAME TO "+pgx.Identifier{f.live}.Sanitize()); err != nil {
+			return err
+		}
+		_, err := admin.Exec(f.ctx, "SELECT pg_terminate_backend($1)", conn.PgConn().PID())
+		return err
+	}
+	conn = f.restoreConn(t, watch)
+	j := restoreJournal{Job: f.job, Phase: "prepared", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.reopen(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.swap(f.ctx, conn, &j); err != nil {
+		t.Fatalf("switch: %v; want the committed switch completed", err)
+	}
+	if !conn.IsClosed() {
+		t.Fatal("the maintenance connection survived; the test did not drop it")
+	}
+	if got := f.marker(t, f.live); got != "restored" || !f.allowsConnections(t, f.live) || !f.exists(t, f.previous) || f.exists(t, f.stage) {
+		t.Fatalf("switch left live=%q open=%v previous=%v stage=%v; want the restored data open and the original kept", got, f.allowsConnections(t, f.live), f.exists(t, f.previous), f.exists(t, f.stage))
+	}
+	if read, err := readJournal(); err != nil || read == nil || read.Phase != "swapped" {
+		t.Fatalf("journal after the switch: %+v, %v; want phase swapped", read, err)
+	}
+}
+
+// An undo that finds the switch committed leaves it alone and keeps the
+// journal, so recovery completes the switch instead of recording the
+// restored data as the failed restore's original.
+func TestUndoSwapLeavesACommittedSwitchToRecovery(t *testing.T) {
+	f := newSwapFixture(t)
+	admin := f.adminConn(t, "postgres")
+	defer func() { _ = admin.Close(context.Background()) }()
+	for _, rename := range [][2]string{{f.live, f.previous}, {f.stage, f.live}} {
+		if _, err := admin.Exec(f.ctx, "ALTER DATABASE "+pgx.Identifier{rename[0]}.Sanitize()+" RENAME TO "+pgx.Identifier{rename[1]}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := restoreJournal{Job: f.job, Phase: "swapping", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("synthetic lost rename reply")
+	err := f.service.undoSwap(f.ctx, f.restoreConn(t, f.watch()), j, cause)
+	if !errors.Is(err, errSwitchCommitted) || !errors.Is(err, cause) {
+		t.Fatalf("undo of a committed switch returned %v; want the cause joined with errSwitchCommitted", err)
+	}
+	if got := f.marker(t, f.live); got != "restored" || !f.exists(t, f.previous) {
+		t.Fatalf("undo changed the committed switch: live=%q previous=%v", got, f.exists(t, f.previous))
+	}
+	if read, err := readJournal(); err != nil || read == nil || read.Phase != "swapping" {
+		t.Fatalf("journal after the refused undo: %+v, %v; want it kept", read, err)
+	}
+}
+
 // A switch whose second rename fails puts the original database back under
 // the live name, opens it again, records the failure and removes the stage
 // and the journal.
