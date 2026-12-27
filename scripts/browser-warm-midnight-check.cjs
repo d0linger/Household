@@ -89,8 +89,9 @@ async function reflow(page, label) {
         if(item.name==='admin-modules' && [1440,390].includes(width)){
           // Since the compact settings screens the modules view is one list at
           // every width; count the columns the cards actually occupy.
-          const columns=await page.locator('#settings-modules .module-card').evaluateAll(cards=>new Set(cards.map(card=>Math.round(card.getBoundingClientRect().left))).size);
-          must(columns===1,'Admin modules occupy the expected columns at '+width);
+          // Hidden cards all report a left edge of zero, so only visible cards count.
+          const {visible,columns}=await page.locator('#settings-modules .module-card').evaluateAll(cards=>{const shown=cards.filter(card=>{const box=card.getBoundingClientRect();return box.width>0&&box.height>0&&getComputedStyle(card).visibility!=='hidden';});return {visible:shown.length,columns:new Set(shown.map(card=>Math.round(card.getBoundingClientRect().left))).size};});
+          must(visible>0&&columns===1,'Admin modules occupy the expected columns at '+width);
         }
         if(item.name==='today' && width===390){
           const aligned=await page.evaluate(()=>Math.abs(document.querySelector('.mobile-brand').getBoundingClientRect().top+document.querySelector('.mobile-brand').offsetHeight/2-document.querySelector('.navigation-trigger').getBoundingClientRect().top-document.querySelector('.navigation-trigger').offsetHeight/2)<6);

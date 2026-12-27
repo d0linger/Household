@@ -251,16 +251,17 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 		held := 0
 		done := make(chan struct{})
 		started := false
+		requestCtx, cancel := context.WithCancel(t.Context())
 		defer func() {
 			for ; held > 0; held-- {
 				<-importParses
 			}
-			// The hook goes only after the request stopped using it.
+			// The hook goes only after the request stopped using it: end the
+			// request and wait for it, so a request paused at the hook never
+			// races with clearing it.
+			cancel()
 			if started {
-				select {
-				case <-done:
-				case <-time.After(30 * time.Second):
-				}
+				<-done
 			}
 			parseSlotHook = nil
 		}()
@@ -283,6 +284,7 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 			return &firstRead{Reader: body, read: read}
 		})
 		request.Header.Set("X-CSRF-Token", f.app.Auth.CSRF(f.token, "session"))
+		request = request.WithContext(requestCtx)
 		response := httptest.NewRecorder()
 		started = true
 		go func() {
