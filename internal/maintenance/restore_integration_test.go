@@ -235,23 +235,29 @@ type observedRename struct {
 // renameWatch records, for every database rename the restore code sends,
 // whether the database being renamed still accepted new sessions. A step
 // registered for a rename runs once, just before that rename first reaches
-// the server.
+// the server; one registered in beforeOpen runs once, just before a database
+// of that name is opened for sessions again.
 type renameWatch struct {
-	ctx    context.Context
-	admin  *pgx.ConnConfig
-	mu     sync.Mutex
-	seen   []observedRename
-	before map[[2]string]func(*pgx.Conn) error
-	errs   []error
+	ctx        context.Context
+	admin      *pgx.ConnConfig
+	mu         sync.Mutex
+	seen       []observedRename
+	before     map[[2]string]func(*pgx.Conn) error
+	beforeOpen map[string]func(*pgx.Conn) error
+	errs       []error
 }
 
 func (f *swapFixture) watch() *renameWatch {
-	return &renameWatch{ctx: f.ctx, admin: f.admin, before: map[[2]string]func(*pgx.Conn) error{}}
+	return &renameWatch{ctx: f.ctx, admin: f.admin, before: map[[2]string]func(*pgx.Conn) error{}, beforeOpen: map[string]func(*pgx.Conn) error{}}
 }
 
 func (w *renameWatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	rest, ok := strings.CutPrefix(data.SQL, `ALTER DATABASE "`)
 	if !ok {
+		return ctx
+	}
+	if name, open := strings.CutSuffix(rest, `" WITH ALLOW_CONNECTIONS true`); open {
+		w.runBeforeOpen(name)
 		return ctx
 	}
 	from, to, ok := strings.Cut(rest, `" RENAME TO "`)
@@ -279,6 +285,25 @@ func (w *renameWatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 		}
 	}
 	return ctx
+}
+
+func (w *renameWatch) runBeforeOpen(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	step := w.beforeOpen[name]
+	if step == nil {
+		return
+	}
+	delete(w.beforeOpen, name)
+	conn, err := pgx.ConnectConfig(w.ctx, w.admin.Copy())
+	if err != nil {
+		w.errs = append(w.errs, err)
+		return
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if err = step(conn); err != nil {
+		w.errs = append(w.errs, err)
+	}
 }
 
 func (w *renameWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -529,6 +554,40 @@ func TestSwapUndoesTheSwitchWhenItsConnectionDrops(t *testing.T) {
 	if read, err := readJournal(); err != nil || read != nil {
 		t.Errorf("journal after a recorded undo: %+v, %v; want none", read, err)
 	}
+}
+
+// A switch whose maintenance connection drops after the second rename still
+// opens the restored database for sessions, through a fresh connection.
+func TestSwapOpensTheRestoredDatabaseWhenItsConnectionDrops(t *testing.T) {
+	f := newSwapFixture(t)
+	watch := f.watch()
+	var conn *pgx.Conn
+	watch.beforeOpen[f.live] = func(admin *pgx.Conn) error {
+		_, err := admin.Exec(f.ctx, "SELECT pg_terminate_backend($1)", conn.PgConn().PID())
+		return err
+	}
+	conn = f.restoreConn(t, watch)
+	j := restoreJournal{Job: f.job, Phase: "prepared", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Moved: filepath.Join(workDirectory(), "pre_restore_switch_test"), Started: time.Now().UTC()}
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.reopen(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.swap(f.ctx, conn, &j); err != nil {
+		t.Fatalf("switch: %v", err)
+	}
+	if !conn.IsClosed() {
+		t.Fatal("the maintenance connection survived; the test did not drop it")
+	}
+	if got := f.marker(t, f.live); got != "restored" || !f.allowsConnections(t, f.live) || !f.exists(t, f.previous) {
+		t.Fatalf("switch left live=%q open=%v previous=%v; want the restored data open and the original kept", got, f.allowsConnections(t, f.live), f.exists(t, f.previous))
+	}
+	if read, err := readJournal(); err != nil || read == nil || read.Phase != "swapped" {
+		t.Fatalf("journal after the switch: %+v, %v; want phase swapped", read, err)
+	}
+	watch.renames(t)
 }
 
 // A switch whose second rename fails puts the original database back under

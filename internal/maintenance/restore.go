@@ -197,14 +197,22 @@ func usableConn(ctx context.Context, conn *pgx.Conn) (usable *pgx.Conn, release 
 	return fresh, func() { _ = fresh.Close(context.WithoutCancel(ctx)) }, nil
 }
 
-// reopenConnections lets sessions into name again after a failed step, on a
-// fresh connection if the maintenance connection no longer answers.
+// reopenConnections lets sessions into name again. When the statement fails
+// because the maintenance connection dropped, before or while it ran, it is
+// repeated on a fresh connection.
 func reopenConnections(ctx context.Context, conn *pgx.Conn, name string) error {
-	usable, release, err := usableConn(ctx, conn)
-	if err != nil {
-		return err
+	err := allowConnections(ctx, conn, name, true)
+	if err == nil {
+		return nil
+	}
+	usable, release, connErr := usableConn(ctx, conn)
+	if connErr != nil {
+		return errors.Join(err, connErr)
 	}
 	defer release()
+	if usable == conn {
+		return err // the connection answers, so it was not the cause
+	}
 	return allowConnections(ctx, usable, name, true)
 }
 
@@ -290,7 +298,10 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	restored, err := s.prepareStage(ctx, conn, serverURL, job, target, &journal)
 	if err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		_ = dropDatabase(cleanupCtx, conn, journal.Stage)
+		if usable, release, connErr := usableConn(cleanupCtx, conn); connErr == nil {
+			_ = dropDatabase(cleanupCtx, usable, journal.Stage)
+			release()
+		}
 		cancel()
 		if restored != nil {
 			_ = restored.Remove() // before the switch; the work volume is reused
@@ -570,8 +581,11 @@ func (s *Service) drain(ctx context.Context, id, live string) error {
 func (s *Service) abortBeforeSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal, restored *restoredSnapshot, cause error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	_ = allowConnections(cleanupCtx, conn, j.Live, true)
-	_ = dropDatabase(cleanupCtx, conn, j.Stage)
+	if usable, release, err := usableConn(cleanupCtx, conn); err == nil {
+		_ = allowConnections(cleanupCtx, usable, j.Live, true)
+		_ = dropDatabase(cleanupCtx, usable, j.Stage)
+		release()
+	}
 	if restored != nil {
 		_ = restored.Remove() // before the switch; the work volume is reused
 	}
@@ -599,7 +613,9 @@ func (s *Service) swap(ctx context.Context, conn *pgx.Conn, j *restoreJournal) e
 	if err := renameDatabase(ctx, conn, j.Stage, j.Live); err != nil {
 		return s.undoSwap(ctx, conn, *j, err)
 	}
-	if err := allowConnections(ctx, conn, j.Live, true); err != nil {
+	// The restored database is in place; open it even if the maintenance
+	// connection dropped after the second rename.
+	if err := reopenConnections(ctx, conn, j.Live); err != nil {
 		return err
 	}
 	j.Phase = "swapped"
