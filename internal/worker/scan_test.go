@@ -146,7 +146,7 @@ func TestDirectoryScanReturnsKeptEntriesFirst(t *testing.T) {
 	if err != nil || len(again) != 1 || again[0].Name() != first[1].Name() {
 		t.Fatalf("cycle after keep: %v, %v; want the kept entry", again, err)
 	}
-	if rest, err := scan.next(nil); len(rest) != 0 {
+	if rest, err := scan.next(nil); err != nil || len(rest) != 0 {
 		t.Fatalf("cycle after the kept entry: %v, %v; want the end of the directory", rest, err)
 	}
 }
