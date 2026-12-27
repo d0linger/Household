@@ -162,14 +162,38 @@ func (s *Service) setPhase(ctx context.Context, id, state, phase string) error {
 	return err
 }
 
-func superuserConn(ctx context.Context, maintenanceURL string) (*pgx.Conn, error) {
+func (s *Service) superuserConn(ctx context.Context, maintenanceURL string) (*pgx.Conn, error) {
+	live, err := databaseName(s.Config.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
 	cfg, err := pgx.ParseConfig(maintenanceURL)
 	if err != nil {
 		return nil, errors.New("parse restore maintenance configuration")
 	}
 	cfg.ConnectTimeout = 5 * time.Second
-	cfg.RuntimeParams["application_name"] = "household-restore"
-	return pgx.ConnectConfig(ctx, cfg)
+	cfg.RuntimeParams["application_name"] = restoreApplication(live)
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Every caller holds the restore lock, so any other restore session of
+	// this installation is left from an interrupted step and may still be
+	// running its last statement, such as a rename. It is ended first, so
+	// the database names read afterwards are settled.
+	if err = endSessions(ctx, conn, 0); err != nil {
+		_ = conn.Close(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return conn, nil
+}
+
+// restoreApplication names the restore sessions of the installation whose
+// live database is live. Leftover restore sessions are ended by this name,
+// so another installation's restore on the same server is never touched.
+func restoreApplication(live string) string {
+	sum := sha256.Sum256([]byte(live))
+	return "household-restore-" + hex.EncodeToString(sum[:8])
 }
 
 func exists(ctx context.Context, conn *pgx.Conn, name string) (bool, error) {
@@ -343,7 +367,7 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	if err = writeJournal(journal); err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		removeJournal()
 		return err
@@ -369,7 +393,18 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	if err = s.swap(ctx, conn, &journal); err != nil {
 		return err // swap undid itself or left the journal for recovery
 	}
-	return s.completeSwap(ctx, conn, journal, &restored.Manifest)
+	return s.completeSwitched(ctx, conn, journal, &restored.Manifest)
+}
+
+// completeSwitched completes a committed switch. If that fails, recovery
+// repeats completeSwap from the journal; the job is not recorded as failed
+// meanwhile, so the app stays paused on it until the uploads match the
+// restored data and the outcome is recorded.
+func (s *Service) completeSwitched(ctx context.Context, conn *pgx.Conn, j restoreJournal, manifest *Manifest) error {
+	if err := s.completeSwap(ctx, conn, j, manifest); err != nil {
+		return errors.Join(errResultDeferred, err)
+	}
+	return nil
 }
 
 // prepareStage takes a safety backup, restores the snapshot into the stage
@@ -995,18 +1030,11 @@ func (s *Service) recoverRestoreLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	// Every restore step runs under the restore lock this caller holds, so
-	// any other restore session is left from an interrupted step and may
-	// still be running its last statement, such as a rename. It is ended
-	// first, so the database names read below are settled.
-	if err = endSessions(ctx, conn, 0); err != nil {
-		return err
-	}
 	if j.Phase == "rollback" {
 		s.Log.Warn("completing interrupted rollback", "job", j.Job)
 		return s.finishRollback(ctx, conn, *j)
@@ -1102,7 +1130,7 @@ func (s *Service) discardPreviousLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		return err
 	}
@@ -1218,7 +1246,7 @@ func (s *Service) Rollback(ctx context.Context) error {
 		if urlErr != nil {
 			return urlErr
 		}
-		conn, connErr := superuserConn(ctx, serverURL)
+		conn, connErr := s.superuserConn(ctx, serverURL)
 		if connErr != nil {
 			return connErr
 		}
@@ -1245,7 +1273,7 @@ func (s *Service) Rollback(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		return err
 	}

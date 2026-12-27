@@ -412,6 +412,12 @@ func (s *Service) keepAlive(ctx context.Context, id string) func() {
 }
 
 func (s *Service) finish(ctx context.Context, id string, err error, snapshot string) {
+	if errors.Is(err, errResultDeferred) {
+		// A committed restore switch did not complete; recovery completes it
+		// from the journal and records the outcome.
+		s.Log.Error("backup job result deferred to restore recovery", "job", id, "code", ResultCode(err))
+		return
+	}
 	switch recordErr := s.recordResult(ctx, id, err, snapshot); {
 	case errors.Is(recordErr, errResultDeferred):
 		// A live restore closed the pool and left its journal; recovery records it.

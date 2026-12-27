@@ -219,7 +219,7 @@ func (f *swapFixture) jobResult(t *testing.T, name string) (state, code string) 
 func (f *swapFixture) restoreConn(t *testing.T, watch *renameWatch) *pgx.Conn {
 	t.Helper()
 	cfg := f.admin.Copy()
-	cfg.RuntimeParams["application_name"] = "household-restore"
+	cfg.RuntimeParams["application_name"] = restoreApplication(f.live)
 	cfg.Tracer = watch
 	conn, err := pgx.ConnectConfig(f.ctx, cfg)
 	if err != nil {
@@ -813,6 +813,75 @@ func TestRecoveryEndsLeftoverRestoreSessions(t *testing.T) {
 	}
 	if read, readErr := readJournal(); readErr != nil || read != nil {
 		t.Errorf("journal after recovery: %+v, %v; want none", read, readErr)
+	}
+}
+
+// Every restore step starts on a connection that first ends the leftover
+// restore sessions of its own installation, and only those.
+func TestSuperuserConnEndsOnlyThisInstallationsLeftovers(t *testing.T) {
+	f := newSwapFixture(t)
+	session := func(application string) *pgx.Conn {
+		cfg := f.admin.Copy()
+		cfg.RuntimeParams["application_name"] = application
+		conn, err := pgx.ConnectConfig(f.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	leftover, other := session(restoreApplication(f.live)), session(restoreApplication(f.live+"_another_installation"))
+	serverURL, err := config.ServerMaintenanceURL(f.service.Config.DatabaseURL, f.service.Superuser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := f.service.superuserConn(f.ctx, serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	alive := func(c *pgx.Conn) bool {
+		var found bool
+		if err := conn.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)", int64(c.PgConn().PID())).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	if alive(leftover) {
+		t.Error("the leftover restore session of this installation was still there")
+	}
+	if !alive(other) {
+		t.Error("the restore session of another installation was ended")
+	}
+}
+
+// Once the switch committed, a failed completion is left to recovery: the
+// job is not recorded as failed, so the app stays paused on it.
+func TestFailedCompletionAfterTheSwitchIsLeftToRecovery(t *testing.T) {
+	f := newSwapFixture(t)
+	// The fixture's live database stands for the restored one; its restored
+	// directory has no manifest, so completing the uploads fails.
+	j := restoreJournal{Job: f.job, Phase: "swapped", Live: f.live, Stage: f.stage, Previous: f.previous,
+		Directory: filepath.Join(workDirectory(), "restore-complete-test"), Moved: filepath.Join(workDirectory(), "pre_restore_complete_test"), Started: time.Now().UTC()}
+	if err := os.Mkdir(j.Directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(j.Directory) })
+	if err := writeJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(removeJournal)
+	before, _ := f.jobResult(t, f.live)
+	err := f.service.completeSwitched(f.ctx, f.restoreConn(t, f.watch()), j, nil)
+	if err == nil {
+		t.Fatal("completing without a manifest succeeded")
+	}
+	f.service.finish(f.ctx, f.job, err, "")
+	if state, _ := f.jobResult(t, f.live); state != before {
+		t.Fatalf("restore job is %s after a failed completion, want it left %s for recovery", state, before)
+	}
+	if read, readErr := readJournal(); readErr != nil || read == nil {
+		t.Fatalf("journal after a failed completion: %+v, %v; want it kept", read, readErr)
 	}
 }
 
