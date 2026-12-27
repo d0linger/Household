@@ -3498,4 +3498,8 @@ Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f, 7d649e
   - Planning: an older week request that stalled held back the automatic refresh after a newer one had finished. Only the newest request holds it back now.
   - Share: the image preview's object URL was released when the image loaded, which broke opening the preview in a new tab. It is released when the image fails, with the preview, or when the page goes away.
   - The shopping checkout browser check rejects six-decimal tails with either decimal separator.
+- [x] A second local review found three more valid issues, all fixed:
+  - Documents: the retry button stayed usable while a retry ran, so a second retry could finish the same command twice and clear the pending state of a newer command. A retry now waits for the running request, and only the request's own success clears the pending state. A new test fails without the guard.
+  - Documents: closed editors stayed registered until a later uncertain outcome. They are now dropped at every freeze or release, also after a normal reload.
+  - The planning test now checks that the newest week is the one that renders, not only that one renders.
 - [x] `npm test`: 589, 590, 592, 594, 595 and 597 tests pass after the six fixes, and `check-localization` is clear.

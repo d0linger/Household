@@ -61,6 +61,15 @@ test('A confirmed retry replaces any earlier conflict panel, also when the retri
   assert.equal(conflict.children.length,want);assert.ok(!conflict.children.includes('stale conflict'));
  }
 });
+test('A retry does not start while another documents request runs, so it cannot finish that request twice',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function retry(){'));
+ const calls=[],context={S:{pending:{key:'synthetic-key',body:{action:'notification'},uncertain:true},requesting:true},csrf:'private-csrf-fixture',$:()=>({hidden:false}),say(){},holdEditors(){},_householdText_documents_workspace_js:text=>text,
+  fetch:async()=>{calls.push('fetch');return {ok:true,status:200,json:async()=>({accepted:true})};}};
+ vm.createContext(context);vm.runInContext(line+'\nthis.retry=retry;',context);
+ await context.retry();
+ assert.deepEqual(calls,[],'A second click on retry sends nothing while the first retry runs');
+ assert.equal(context.S.pending.key,'synthetic-key','The running request keeps its pending state');
+});
 test('A definite refusal ends a certain documents request, while an uncertain one stays pending through a refused retry',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function retry(){'));
  assert.ok(line,'Document command retry exists');

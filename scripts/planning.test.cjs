@@ -60,5 +60,5 @@ test('a stalled older week request does not hold back the automatic refresh afte
  assert.equal(context.loading(),false,'The refresh is free once the newest request finished, although the older one still runs');
  answers[0]({days:['2026-12-14']});await older;
  assert.equal(context.loading(),false);
- assert.equal(rendered.length,1,'Only the newest answer renders');
+ assert.deepEqual(rendered,['2026-12-28'],'Only the newest answer renders');
 });
