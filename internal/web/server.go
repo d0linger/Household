@@ -916,7 +916,7 @@ func rollbackRequest(r *http.Request, tx pgx.Tx) {
 // with parameters, at a quality above zero: "q=0" means not acceptable.
 func acceptsJSON(headers []string) bool {
 	for _, header := range headers {
-		for _, item := range strings.Split(header, ",") {
+		for _, item := range mediaRanges(header) {
 			media, params, err := mime.ParseMediaType(strings.TrimSpace(item))
 			if err != nil || media != "application/json" {
 				continue
@@ -932,6 +932,28 @@ func acceptsJSON(headers []string) bool {
 	}
 	return false
 }
+
+// mediaRanges splits an Accept header at the commas between its media ranges,
+// not at commas inside quoted parameter values such as profile="a,b".
+func mediaRanges(header string) []string {
+	var ranges []string
+	start, quoted, escaped := 0, false, false
+	for i, r := range header {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && r == '\\':
+			escaped = true
+		case r == '"':
+			quoted = !quoted
+		case r == ',' && !quoted:
+			ranges = append(ranges, header[start:i])
+			start = i + 1
+		}
+	}
+	return append(ranges, header[start:])
+}
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := 500, "Vorgang fehlgeschlagen; bitte erneut versuchen"
 	var invalid store.Invalid

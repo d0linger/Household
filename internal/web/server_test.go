@@ -72,6 +72,9 @@ func TestAcceptsJSON(t *testing.T) {
 		{name: "case-insensitive media type", headers: []string{"Application/JSON"}, want: true},
 		{name: "similar but different type", headers: []string{"application/json-patch+json"}},
 		{name: "unreadable range is skipped", headers: []string{"application/json;;q=bad, text/html"}},
+		{name: "comma inside a quoted parameter", headers: []string{`application/json; profile="a,b"`}, want: true},
+		{name: "escaped quote inside a quoted parameter", headers: []string{`text/html; x="a\",b", application/json`}, want: true},
+		{name: "quoted comma does not hide a refusal", headers: []string{`application/json; profile="a,b"; q=0`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
