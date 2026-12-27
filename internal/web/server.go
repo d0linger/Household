@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -911,6 +912,26 @@ func rollbackRequest(r *http.Request, tx pgx.Tx) {
 	_ = tx.Rollback(ctx)
 }
 
+// acceptsJSON reports whether Accept headers name application/json, also
+// with parameters, at a quality above zero: "q=0" means not acceptable.
+func acceptsJSON(headers []string) bool {
+	for _, header := range headers {
+		for _, item := range strings.Split(header, ",") {
+			media, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+			if err != nil || media != "application/json" {
+				continue
+			}
+			q, set := params["q"]
+			if !set {
+				return true
+			}
+			if quality, err := strconv.ParseFloat(q, 64); err == nil && quality > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := 500, "Vorgang fehlgeschlagen; bitte erneut versuchen"
 	var invalid store.Invalid
@@ -962,7 +983,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if status == 500 {
 		s.Log.Error("request failed", "request_id", trace(r), "error", err)
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		body := map[string]string{"error": s.localizedError(requestLocale(r), message), "request_id": trace(r)}
 		if errors.Is(err, auth.ErrRecent) {
 			body["code"] = "reauth_required"

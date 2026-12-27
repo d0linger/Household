@@ -481,10 +481,10 @@ func (s *Server) backupDone(w http.ResponseWriter, r *http.Request, body map[str
 	s.render(w, r, p)
 }
 
-// wantsJSON reads an Accept header naming JSON, also with parameters, as fail
-// does, or the CSRF header every app fetch sends.
+// wantsJSON reads an Accept header that accepts JSON, as fail does, or the
+// CSRF header every app fetch sends.
 func wantsJSON(r *http.Request) bool {
-	return strings.Contains(r.Header.Get("Accept"), "application/json") || len(r.Header.Values("X-CSRF-Token")) > 0
+	return acceptsJSON(r.Header.Values("Accept")) || len(r.Header.Values("X-CSRF-Token")) > 0
 }
 
 func (s *Server) cancelBackupJob(w http.ResponseWriter, r *http.Request) {
