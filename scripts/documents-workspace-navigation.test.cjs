@@ -315,6 +315,10 @@ test('A rule apply raises the versions of changed documents in the selection, al
  assert.equal(ui.status,'Regel auf die ausdrücklich geprüfte Auswahl angewendet. Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.');
  await ui.click('Für ausgewählte Dokumente prüfen');
  assert.equal(ui.error,null);assert.deepEqual(server.commands.at(-1).data.items,[{id:'document-a',version:4},{id:'document-b',version:8}]);assert.equal(ui.field('rule_name').value,'Entwurf');
+ // Selecting the changed document again in the kept list takes its raised version, not the one the list was built with.
+ ui.check('rule_select_document-a',false);ui.check('rule_select_document-a');
+ await ui.click('Für ausgewählte Dokumente prüfen');
+ assert.equal(ui.error,null);assert.deepEqual(server.commands.at(-1).data.items,[{id:'document-b',version:8},{id:'document-a',version:4}]);
 });
 const discardAndLoad='Ungespeicherte Angaben verwerfen und aktuellen Stand laden?';
 test('Drafts kept through the discard question save on the version of the user’s own change, and saved forms cannot repeat',async()=>{
@@ -456,6 +460,16 @@ test('Discarding a notification draft leaves the refusal of another command visi
  assert.equal(ui.error,'Synthetic refusal');
  await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Eingaben verwerfen');
  assert.equal(ui.error,'Synthetic refusal','The refused review save is not the discarded draft');
+});
+test('A draft kept on the stored state while a save is uncertain stays frozen, also in its rebuilt fields',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
+ ui.type('invoice_number','R-1');server.next.push({lost:'after'});await ui.click('Prüfung speichern');
+ assert.ok(ui.retryShown,'The uncertain save can be repeated');assert.equal(ui.field('invoice_number').disabled,true);
+ // Meanwhile member B corrects the invoice total, and the user keeps the draft on the stored state.
+ Object.assign(server.docs.get('document-a'),{version:7,fields:{total_minor:4999,currency:'EUR'}});
+ await ui.press('doc-current');await ui.click(keepOnShownState);
+ assert.equal(ui.field('total_minor').disabled,true,'A rebuilt field cannot change while the outcome is unknown');
+ assert.equal(ui.field('invoice_number').disabled,true);
 });
 test('A kept type change names the other member’s newer field values that the save would drop',async()=>{
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{document_type:'invoice',fields:{total_minor:1299,currency:'EUR'}})]});await ui.settle();
