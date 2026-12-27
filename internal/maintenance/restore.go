@@ -646,8 +646,10 @@ func (s *Service) swap(ctx context.Context, conn *pgx.Conn, j *restoreJournal) e
 		}
 	}
 	// The restored database is in place; open it even if the maintenance
-	// connection dropped after the second rename.
-	if err := reopenConnections(ctx, conn, j.Live); err != nil {
+	// connection dropped after the second rename or the caller stopped.
+	reopenCtx, cancelReopen := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancelReopen()
+	if err := reopenConnections(reopenCtx, conn, j.Live); err != nil {
 		return err
 	}
 	j.Phase = "swapped"

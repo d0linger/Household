@@ -311,6 +311,14 @@ func TestBackupFailsWhenItsRepositoryLockEnds(t *testing.T) {
  WHERE datname=current_database() AND pid<>pg_backend_pid() AND query=$1) ended`, repositoryTryLock).Scan(&ended); err != nil || ended != 1 {
 		t.Fatalf("ended lock sessions = %d, %v; want the backup's one", ended, err)
 	}
+	// Purge now gets the repository lock, but the snapshot transaction still
+	// holds the household row, so purge cannot truncate under the dump.
+	waiting, stopWaiting := context.WithTimeout(f.ctx, 3*time.Second)
+	err = Purge(waiting, f.owner, value.UUID())
+	stopWaiting()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("purge during the dump returned %v; want it to wait for the backup's snapshot", err)
+	}
 	if err = os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}

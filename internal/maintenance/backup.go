@@ -629,6 +629,17 @@ func beginSnapshot(ctx context.Context, pool *pgxpool.Pool) (pgx.Tx, error) {
 		_, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=0")
 	}
 	if err == nil {
+		// The snapshot transaction keeps the household row locked FOR KEY
+		// SHARE until pg_dump has finished. Mutations (FOR SHARE), the next
+		// barrier (FOR NO KEY UPDATE) and household updates do not wait for
+		// it, but purge's FOR UPDATE does: no TRUNCATE can reach this
+		// snapshot, also when the repository lock's session ends. If this
+		// transaction's own connection ends, its commit after pg_dump fails
+		// and nothing is written. Taken while the barrier holds the row, so
+		// the row cannot have changed since the snapshot.
+		_, err = tx.Exec(ctx, "SELECT id FROM core.households FOR KEY SHARE")
+	}
+	if err == nil {
 		// Only a barrier still held at its commit protected the snapshot; a
 		// lost connection fails the backup instead.
 		err = barrier.Commit(ctx)
