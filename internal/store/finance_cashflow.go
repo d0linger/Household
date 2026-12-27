@@ -9,6 +9,7 @@ import (
 
 	"household/internal/auth"
 	"household/internal/finance"
+	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -32,7 +33,7 @@ func financeCashflow(ctx context.Context, tx pgx.Tx, id auth.Identity, scope fin
 		from = today
 	}
 	start, err := time.Parse(time.DateOnly, from)
-	if err != nil || !finance.CivilDate(from) {
+	if err != nil || !value.Date(from) {
 		return nil, Invalid{"Gültigen Vorschauanfang wählen"}
 	}
 	to := q.To
@@ -40,7 +41,7 @@ func financeCashflow(ctx context.Context, tx pgx.Tx, id auth.Identity, scope fin
 		to = start.AddDate(0, 0, 89).Format(time.DateOnly)
 	}
 	end, err := time.Parse(time.DateOnly, to)
-	if err != nil || !finance.CivilDate(to) || end.Before(start) || end.After(start.AddDate(0, 0, 364)) {
+	if err != nil || !value.Date(to) || end.Before(start) || end.After(start.AddDate(0, 0, 364)) {
 		return nil, Invalid{"Liquiditätsvorschau auf höchstens365Tage begrenzen"}
 	}
 	accounts, err := financeLedgerRead(ctx, tx, id, scope, FinanceQuery{Pane: "accounts", ID: q.Account})

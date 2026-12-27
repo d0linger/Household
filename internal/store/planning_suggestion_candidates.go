@@ -39,6 +39,8 @@ func readSuggestionCandidates(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 			out.More = true
 			continue
 		}
+		var addBytes int64
+		addIngredients := 0
 		switch {
 		case candidate.SourceVersionID == "":
 			candidate.SourceIssue = "source_missing"
@@ -47,12 +49,20 @@ func readSuggestionCandidates(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		case candidate.count > planningIngredientLimit:
 			candidate.SourceIssue = "source_ingredient_limit"
 		default:
-			bytes += candidate.bytes
-			ingredients += candidate.count
+			addBytes, addIngredients = candidate.bytes, candidate.count
 		}
-		if bytes > suggestionByteLimit || ingredients > planningIngredientLimit {
-			return Invalid{"Bewertete Auswahl auf500 Zutaten und16MiB begrenzen; Suche eingrenzen"}
+		if bytes+addBytes > suggestionByteLimit || ingredients+addIngredients > planningIngredientLimit {
+			if len(out.Candidates) == 0 {
+				return Invalid{"Bewertete Auswahl auf500 Zutaten und16MiB begrenzen; Suche eingrenzen"}
+			}
+			// End the page before the first recipe that no longer fits the
+			// evaluation budget. The cursor still names the last included
+			// recipe, so the next page starts with this one.
+			out.More = true
+			break
 		}
+		bytes += addBytes
+		ingredients += addIngredients
 		out.Candidates = append(out.Candidates, candidate)
 		out.AfterCreated, out.AfterID = candidate.created, candidate.RecipeID
 	}

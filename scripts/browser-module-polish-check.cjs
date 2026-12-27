@@ -72,7 +72,8 @@ async function recipeAndSearch(page, recipe) {
   }
 }
 async function reports(page) {
-  for (const module of ['fuel', 'meters']) {
+  // The retired Meters report has no summary to retry; retiredMeterReport checks it.
+  for (const module of ['fuel']) {
     await page.setViewportSize({width: 390, height: 844});
     const endpoint = '/api/v1/m/' + module + '/reports/summary';
     let failNext = true;
@@ -99,12 +100,33 @@ async function reports(page) {
         const measured = await page.locator('#report .table-scroll').evaluateAll(nodes => nodes.map(node => ({overflow: node.scrollWidth > node.clientWidth + 1, hint: !document.getElementById(node.getAttribute('aria-describedby')).hidden})));
         must(measured.length > 0 && measured.every(x => x.hint === x.overflow), module + '/' + width + ' visible hints match actual table overflow');
         if (width === 390) must(measured.every(x => x.overflow), module + ' populated mobile report exercises real overflow');
-        if (module === 'meters' && width === 2560) must(measured.some(x => !x.overflow), 'Wide Meters report hides a no-longer-needed hint');
+        if (width === 2560) must(measured.some(x => !x.overflow), 'Wide ' + module + ' report hides a no-longer-needed hint');
       }
       await page.setViewportSize({width: 390, height: 844});
       await screenshot(page, module + '-report-390');
     } finally {await page.unroute(origin.origin + endpoint, intercept);}
   }
+  await retiredMeterReport(page);
+}
+// The legacy Meters report is retired: it names the retirement, links to the
+// Energy consumption view and never asks for the retired summary.
+async function retiredMeterReport(page) {
+  await page.setViewportSize({width: 390, height: 844});
+  const endpoint = origin.origin + '/api/v1/m/meters/reports/summary';
+  let requested = false;
+  const intercept = route => {requested = true; return route.abort();};
+  await page.route(endpoint, intercept);
+  try {
+    await visit(page, '/m/meters/reports', '.notice a[href="/m/meters/workspace/costs"]');
+    const notice = page.locator('.notice').filter({hasText: 'Die bisherige Zählerauswertung ist eingestellt.'});
+    must(await notice.count() === 1, 'Meters report names its retirement');
+    const link = notice.getByRole('link', {name: 'Verbrauch, Kosten & Vergleich öffnen', exact: true});
+    must(await link.getAttribute('href') === '/m/meters/workspace/costs', 'Meters report links to the Energy consumption view');
+    must(await page.locator('#report').count() === 0 && !requested, 'Meters report asks for no retired summary');
+    await noOverflow(page, 'Retired Meters report');
+    await axe(page, 'Retired Meters report');
+    await screenshot(page, 'meters-report-390');
+  } finally {await page.unroute(endpoint, intercept);}
 }
 async function meterWorkspace(page) {
   await page.setViewportSize({width: 390, height: 844});
