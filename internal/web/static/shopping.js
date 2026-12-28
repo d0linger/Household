@@ -206,15 +206,21 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     }catch(error){if(error.name!=='AbortError'){announce(error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten."));delay=Math.min(delay*2,120000);}}
     finally{if(current===revision){loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;}}
   }
+  // The conflict panel belongs to one item at a time: writes for other items neither close it nor add to it,
+  // and a newer conflict supersedes the comparison an older one is still loading.
+  let conflictOwner=null,conflictRequest=0;
+  function closeConflict(){conflict.hidden=true;conflictOwner=null;conflictRequest++;}
   // A refused write (409) compares "Dein Stand" with "Aktueller Stand" from the item's current version.
   async function showConflict(row, checked) {
+    const request=++conflictRequest;conflictOwner=row.id;
     conflict.replaceChildren();conflict.hidden=false;
     const title=node('h3',_householdText_shopping_js("%s wurde inzwischen geändert",row.name));conflict.append(title);
-    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{const retain=document.activeElement===keep;conflict.hidden=true;await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
+    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{const retain=document.activeElement===keep;closeConflict();await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
     try{
       const response=await fetch('/api/v1/shopping/items/'+row.id,{headers:{Accept:'application/json'}});
+      if(request!==conflictRequest)return;
       if(!response.ok)throw new Error(_householdText_shopping_js("Artikel ist nicht mehr verfügbar. Liste aktualisieren."));
-      const current=await response.json().catch(()=>null);if(!current)throw new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
+      const current=await response.json().catch(()=>null);if(request!==conflictRequest)return;if(!current)throw new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
       title.textContent=_householdText_shopping_js("%s wurde inzwischen geändert",current.name||row.name);
       conflict.append(node('p',checked?_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn abhaken wolltest. Nichts wurde abgehakt."):_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn wieder öffnen wolltest. Nichts wurde geändert.")));
       const state=value=>value?_householdText_shopping_js("erledigt"):_householdText_shopping_js("offen");
@@ -234,7 +240,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(['name','quantity','unit_code','note','group_name','availability','product_id','replacement_product_id','assignee_id'].some(field=>String(current[field]??'')!==String(row[field]??''))){conflict.append(node('p',_householdText_shopping_js("Auch Artikeldetails wurden geändert. Prüfe den aktuellen Eintrag vor der Bestätigung.")));const link=node('a',_householdText_shopping_js("Aktuelle Details öffnen"));link.href='/m/shopping/items/'+row.id;conflict.append(link);}
       const actions=node('div',undefined,'actions');
       const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';apply.disabled=checked&&current.availability==='unavailable';apply.addEventListener('click',()=>void toggle(current,checked));actions.append(keep,apply);conflict.append(actions);
-    }catch(error){conflict.append(node('p',error.message),keep);}
+    }catch(error){if(request!==conflictRequest)return;conflict.append(node('p',error.message),keep);}
     conflict.focus();
   }
   // Each item saves on its own (F-N04): other items stay usable while one write is pending.
@@ -259,7 +265,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(index>=0)records[index]=updated;
       if(page&&Boolean(before.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
       if(write.checked&&Boolean(updated.checked_at))pin(row.id);else unpin(row.id);
-      conflict.hidden=true;render();settledAt.set(row.id,performance.now());
+      if(conflictOwner===row.id)closeConflict();render();settledAt.set(row.id,performance.now());
       // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
       announce(write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));

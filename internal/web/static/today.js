@@ -107,7 +107,9 @@ const _householdText_today_js=(source,...args)=>{
       if(taskRow(write.id)){repaint(write);if(visible)announce(unclear?tr('%s: nicht bestätigt, vielleicht schon gespeichert.',write.title):tr('%s: nicht gespeichert.',write.title),false);}
       else announce(unclear?tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'):tr('Eine Erledigung wurde nicht gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'),true,'unsent');return;}
     // Refusals are final: the write is dropped and the visible message names no task, so nothing private stays if Today clears.
-    held.delete(write.id);if(status===401)$('today-login').hidden=false;
+    held.delete(write.id);
+    // An ended session reloads nothing: the row reads open again, and the sign-in link shows in its notice.
+    if(status===401){repaint(write);error.hidden=false;$('today-login').hidden=false;}
     announce(status===409?tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'):status===401?tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'):tr('Nicht gespeichert.')+(typeof data?.error==='string'&&data.error?' '+data.error.slice(0,300):''),true,'refused');
     if(visible&&status!==401)load({quiet:true});
   }

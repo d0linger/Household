@@ -76,6 +76,8 @@ func TestPagesRenderOneAppearanceControl(t *testing.T) {
 	}{
 		{name: "signed in", view: "today", dialog: `<dialog id="more-dialog"`, user: auth.Identity{UserID: "synthetic-user", DisplayName: "Synthetic Person", Role: "reader"}},
 		{name: "public", view: "login", dialog: `<dialog id="appearance-dialog"`},
+		// A required password change uses the public layout without the navigation tray, so it needs the public dialog.
+		{name: "password change", view: "password", dialog: `<dialog id="appearance-dialog"`, user: auth.Identity{UserID: "synthetic-user", DisplayName: "Synthetic Person", Role: "reader", MustChange: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output bytes.Buffer
@@ -86,8 +88,8 @@ func TestPagesRenderOneAppearanceControl(t *testing.T) {
 			if strings.Count(html, `id="appearance-form"`) != 1 || !within(html, tc.dialog) {
 				t.Fatalf("%s pages must render the appearance form once, inside %s", tc.name, tc.dialog)
 			}
-			if signedIn := tc.user.UserID != ""; signedIn == strings.Contains(html, `class="appearance-trigger"`) {
-				t.Fatalf("the appearance dialog trigger belongs only to public pages (signed in: %v)", signedIn)
+			if public := tc.user.UserID == "" || tc.user.MustChange; public != strings.Contains(html, `class="appearance-trigger"`) {
+				t.Fatalf("the appearance dialog trigger belongs only to public pages (public layout: %v)", public)
 			}
 			if tc.view == "login" && !strings.Contains(html, `<p class="fine login-help">Passwort vergessen? Wende dich an die Person, die Household für euren Haushalt betreibt.</p>`) {
 				t.Fatal("login must name who helps with a forgotten password")

@@ -236,7 +236,7 @@ test('signed in, the one appearance control lives in the account tray (F-N26)', 
   const page = read('internal/web/templates/page.html');
   const tools = page.match(/<nav class="header-tools"[^\n]*<\/nav>/)[0];
   assert.doesNotMatch(tools, /appearance-control/, 'the signed-in header has no second appearance control');
-  assert.match(page, /\{\{if not \.User\.UserID\}\}\{\{template "appearance-dialog" \.\}\}\{\{end\}\}/, 'the dialog renders only on public pages');
+  assert.match(page, /\{\{if or \(not \.User\.UserID\) \.User\.MustChange\}\}\{\{template "appearance-dialog" \.\}\}\{\{end\}\}/, 'the dialog renders only on public pages, including a required password change');
   const settings = read('internal/web/templates/settings.html');
   const preferences = settings.slice(settings.indexOf('<form id="preferences">'), settings.indexOf('</form>', settings.indexOf('<form id="preferences">')));
   assert.doesNotMatch(preferences, /name="theme"/);

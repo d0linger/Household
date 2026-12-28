@@ -326,6 +326,28 @@ async function checkShoppingConflict(page) {
   await page.setViewportSize(desktop);
 }
 
+// Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.
+async function checkShoppingConflictOwner(page) {
+  const suffix = Date.now().toString(36);
+  const apple = 'Äpfel ' + suffix, bread = 'Brot ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Konfliktbesitz ' + suffix, [{name: apple, note: 'alt'}, {name: bread}]);
+  const {check, pressed, open} = shoppingPage(page, fixture);
+  await open();
+  await page.evaluate(async id => {
+    const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json()), item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
+    const response = await fetch('/api/v1/m/shopping/items/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {note: 'Bitte Bio'}, version: item.version, generation: boot.states.shopping.generation})});
+    if (!response.ok) throw Error(await response.text());
+  }, fixture.items[apple]);
+  await check(apple).click();
+  const panel = page.locator('#shopping-conflict');
+  await panel.locator('table').waitFor();
+  await check(bread).click();
+  await pressed(bread, 'true');
+  must(await panel.isVisible() && (await panel.locator('h3').innerText()) === apple + ' wurde inzwischen geändert' && await panel.locator('table').count() === 1, 'Another item\'s confirmed write keeps the open conflict and its one comparison');
+  await page.getByRole('button', {name: 'Aktuellen Stand behalten', exact: true}).click();
+  await panel.waitFor({state: 'hidden'});
+}
+
 // Item 8 / F-N25: export sits below the list, only when there is something to export.
 async function checkShoppingExport(page) {
   await shoppingList(page, 'Werkbank Export ' + Date.now().toString(36), []);
@@ -1026,6 +1048,14 @@ async function checkTodayUnsentBeyond(page) {
     await undo(fourth).click();
     await row(fourth).getByRole('button', {name: title(fourth) + ' als erledigt markieren', exact: true}).waitFor();
     must(!sends.some(send => send.id === fourth), 'The chore undone in its window sent nothing');
+    // Found by review: a completion refused because the session ended reloads nothing, so it repaints its row itself.
+    const fifth = ids[4];
+    answers.push(401);
+    const refused = page.waitForResponse(response => response.url().endsWith('/' + fifth) && response.status() === 401);
+    await hold(fifth);
+    await refused;
+    await row(fifth).getByRole('button', {name: title(fifth) + ' als erledigt markieren', exact: true}).waitFor();
+    must(!(await row(fifth).evaluate(li => li.classList.contains('today-task-held'))) && await page.locator('#today-error').isVisible() && await page.locator('#today-login').isVisible(), 'A completion refused for an ended session reads as open again and shows the sign-in link');
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);
@@ -1038,6 +1068,7 @@ const sections = {
   'shopping-header': checkShoppingHeader,
   'shopping-layout': checkShoppingLayout,
   'shopping-conflict': checkShoppingConflict,
+  'shopping-conflict-owner': checkShoppingConflictOwner,
   'shopping-export': checkShoppingExport,
   'shopping-timeout': checkShoppingTimeout,
   'shopping-double-tap': checkShoppingDoubleTap,

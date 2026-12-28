@@ -3691,3 +3691,13 @@ The Werkbank branch (`feat/werkbank-redesign` at 8468077) merged with frontend b
 - **Fuel OCR suggestions:** W8's apply buttons already show odometer candidates with `V.exact`, as batch 2's display did. The now unused `fuelCaptureCandidateText` is removed, and its test checks `V.exact` directly, with the same values.
 - **Shopping test:** W8 gave the shopping list `load` a third parameter. Batch 2's abort test now finds the function by its first two parameters. Without batch 2's abort fix it still fails, and with the fix it passes.
 - **Other files:** `package.json` runs both new test files. `browser-check.cjs` switches the theme with W8's appearance control, then runs batch 2's brand-mark pass. The localization catalog is regenerated from the merged `internal/i18n` sources, and the implementation record keeps both histories.
+
+### Local review of the merged Werkbank branch (2026-12-28)
+
+Gemini did not run: its CLI needs a browser sign-in. The local CodeRabbit review of 1bb7070 against 60c5691 covered 121 files and found four issues. All four are fixed, each with a test that fails without the fix:
+
+- **Appearance during a required password change:** that page uses the public layout without the navigation tray, so it had no appearance dialog. It now renders the public dialog, and `TestPagesRenderOneAppearanceControl` has a case for it.
+- **Today after an ended session:** a completion refused with 401 reloads nothing. The row stayed struck through as pending, and the sign-in link stayed inside a hidden notice. The row now repaints as open, and the notice with its link shows.
+- **Shopping conflict panel:** writes for different items overlap since W8, but they shared one conflict panel. The panel now belongs to the item whose write was refused. Another item's confirmed write leaves it open, and a newer conflict supersedes a comparison that is still loading.
+
+The two browser checks (`shopping-conflict-owner` and the 401 step in `today-unsent-beyond`) ran locally with `shopping-conflict` against a task-owned review server on 8101 and its own PostgreSQL container: 27 checks and 3 axe scans passed. Against the unfixed scripts, both checks failed.
