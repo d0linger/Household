@@ -4000,3 +4000,20 @@ Convergence: the local review rounds on this branch found 4, 4, 5, 3, 5, 7, 4, 4
 ## Frontend integrity, batch 2: fifth PR review (2026-12-28)
 
 This note lives on the Werkbank branch, because a commit to `fix/frontend-integrity` would restart its CI. CodeRabbit on GitHub reviewed batch 2's head 62e7cef at 18:27Z. It left no inline comments and one trivial architecture note: if a meal link's startup load is superseded by the user's own week change, and that newer load fails, the linked meal stays unopened. That is deliberate, and a planning unit test covers it ("A newer week load supersedes the first one"). Once the user has moved to another week, opening a meal from the week they left would act against their choice. Reopening the link recovers it, and no data is lost. No code change.
+
+## Werkbank redesign: review round 12 (2026-12-28)
+
+The local CodeRabbit review of 9301bf0, against batch 2's head 62e7cef, found two defects:
+
+- **Fuel, capture suggestions after a reset:** a form reset (a new operation, the empty choice in the record list, an authorization change) cleared the inputs but left the closed job's original and suggestions. A suggestion applied before the reset still read "Übernommen" with its button hidden, and the others offered an earlier receipt's values for the next operation. Every reset in the fuel module also clears `_row`, so a reset always closes the open job. The form's reset handler now removes that job's suggestions and source column and returns the form to the plain grid (`clearCaptureSource`). Opening a job builds them again. The separate source removal on an authorization change is no longer needed, because that path resets the form too. CodeRabbit suggested re-running `syncSuggestions` instead; that would keep offering the closed job's values, so the suggestions are removed rather than re-marked.
+- **Shopping undo check:** the check clicked "Rückgängig" right after an accessibility scan and a screenshot. Neither takes a fixed minimum time, so the click could land inside the 400 ms double-tap guard after the confirmed check and send nothing. The check now waits until 450 ms after the confirmation, like the other undo checks. This changes only the test.
+
+Checks:
+
+- A new flows check selects the empty record choice after suggestions were used, expects no suggestions, source column or capture layout, then reopens the job and expects them once, with the suggestion offered again. It failed with only the fuel fix reverted ("A reset removes the closed job's original and suggestions") and passed with it.
+- With both fixes, `fuel-suggestions`, `shopping-undo`, `fuel-capture` and `fuel-counter-follows` passed (106 checks, 8 axe scans). `npm test` (717 tests) and the localization check passed.
+- On 9301bf0, before these fixes, all flows sections passed (319 checks, 32 axe scans), as did the Werkbank browser check (462 checks, 56 axe scans) and the planning browser check (44 checks, 4 axe scans).
+
+Batch 2 was merged into `dev` as 013c28f, whose tree equals 62e7cef. Its one open review thread was outdated and had been fixed in the second PR review, so it was resolved before the merge.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3 and 2 defects. The Werkbank is merged into `dev` only after a round finds none.

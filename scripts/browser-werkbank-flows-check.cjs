@@ -107,6 +107,7 @@ async function checkShoppingUndo(page) {
   await check(brot).focus();
   await page.keyboard.press('Enter');
   await pressed(brot, 'true');
+  const checkedAt = Date.now();
   const undo = name => row(name).getByRole('button', {name: name + ': Abhaken rückgängig machen', exact: true});
   await undo(brot).waitFor();
   must(await row(brot).evaluate(el => !el.closest('.shopping-completed') && el.classList.contains('is-recent')), 'A checked row stays in its group instead of jumping to the completed list');
@@ -117,6 +118,9 @@ async function checkShoppingUndo(page) {
   must(await page.locator('#shopping-message button').count() === 0 && (await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.'), 'The status only announces; undo is no longer a detached message button');
   await axe(page, 'shopping row held in place, desktop de');
   await shot(page, 'shopping-undo-held-desktop-de');
+  // A person's next tap on the same item comes later than the 400 ms double-tap guard after the confirmed check; the
+  // scan and screenshot above take no fixed minimum time.
+  await page.waitForTimeout(Math.max(0, 450 - (Date.now() - checkedAt)));
   await undo(brot).click();
   await pressed(brot, 'false');
   must(await undo(brot).count() === 0 && writes.filter(write => write.id === fixture.items[brot]).map(write => write.body.data.checked).join() === 'true,false', 'Undo sends the reverse check action once and the row is open again');
@@ -672,6 +676,15 @@ async function checkFuelSuggestions(page) {
       await form.locator('[data-fm-suggest="unit_price"] .fm-suggest-apply').nth(1).click();
       must(await form.locator('[name=unit_price]').inputValue() === (de ? '1,699' : '1.699') && await form.locator('[data-fm-suggest="unit_price"] .fm-suggest-apply').nth(1).getAttribute('aria-pressed') === 'true', 'An explicit choice fills the field and is marked (' + label + ')');
     }
+    // Found by review: every reset closes the job, so its original and its suggestions leave with it; reopening the job
+    // shows them once, in one source column, with nothing marked as used.
+    const capture = page.locator('form[data-action="capture.confirm"]');
+    await capture.locator('select[name=_record]').selectOption('');
+    must(await capture.locator('[data-fm-suggest]').count() === 0 && await capture.locator('[data-capture-source]').count() === 0 && await capture.locator('.fm-capture-layout').count() === 0 && await capture.locator('[name=quantity]').inputValue() === '', 'A reset removes the closed job\'s original and suggestions');
+    await page.locator('#fm-records [data-row-action="capture.confirm"]').first().click();
+    await capture.locator('[data-fm-suggest="quantity"]').waitFor();
+    must(await capture.locator('.fm-capture-layout').count() === 1 && await capture.locator('[data-capture-source]').count() === 1 && await capture.locator('[data-fm-suggest="quantity"]').count() === 1, 'Reopening the job shows its original and suggestions once');
+    must(await capture.locator('[data-fm-suggest="quantity"] .fm-suggest-apply').isVisible() && await capture.locator('[data-fm-suggest="quantity"] .fm-suggest-done').isHidden(), 'A reopened job offers its suggestions again');
     // Found by review: an ended session while the job's originals load says so instead of leaving a silent lock.
     const originals = '**/api/v1/m/fuel/vehicles/' + vehicle + '/attachments';
     let hits = 0;
