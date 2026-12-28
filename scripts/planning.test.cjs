@@ -153,3 +153,21 @@ test('A failed startup week load ends the loading message',async()=>{
  for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(errors,['Netzwerk weg']);assert.equal(statuses.at(-1),'','The loading message is gone');
 });
+test('A review completed by a week change keeps the lock of a write that started during the load',async()=>{
+ // Found by review: completing the review must not release an active write.
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n'),find=start=>lines.find(line=>line.trimStart().startsWith(start));
+ const parts=[find('async function loadWeek('),find('async function completeReview('),find("$('#planning-refresh').addEventListener('click',"),find("for(const[id,offset]of [['previous',-7],['next',7]])")];
+ assert.ok(parts.every(Boolean));
+ const answers=[],handlers={};let reviews=0;
+ const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,weekShown:true,week:null,start:'2026-12-21',pid:'plan-1',URL,
+  busy:false,uncertain:false,needsReview:false,reviewWanted:false,async reviewCurrent(){reviews++;},shifted:()=>'2026-12-28',
+  api:url=>new Promise((resolve,reject)=>answers.push({url,resolve,reject})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
+  $:id=>({addEventListener:(type,handler)=>{handlers[id]=handler;}}),status(){},error(){},_householdText_planning_js:text=>text});
+ vm.runInContext('function setBusy(value){busy=value;}\n'+parts.join('\n'),context);
+ const refresh=handlers['#planning-refresh'](),next=handlers['#planning-next']();
+ context.busy=true;
+ answers[0].resolve({days:['2026-12-21'],meals:[],plan:{version:1}});await refresh;
+ answers[1].resolve({days:['2026-12-28'],meals:[],plan:{version:1}});await next;
+ assert.equal(reviews,1);assert.equal(context.busy,true,'The write that started during the load still holds the lock');
+});
