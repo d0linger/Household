@@ -105,7 +105,11 @@ type backupOverview struct {
 	location *time.Location
 }
 
-func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error) {
+// loadBackupOverview reads the backup state. checkFiles also opens the
+// portable archives to offer downloads; only the backup page and its poller
+// show them, so metrics, the system page and requests leave the possibly
+// network-mounted archive directory alone.
+func (s *Server) loadBackupOverview(ctx context.Context, checkFiles bool) (backupOverview, error) {
 	o := backupOverview{Settings: backupplan.Defaults(), LocalSnapshots: []backupSnapshot{}, OffsiteSnapshots: []backupSnapshot{}, Jobs: []backupJob{}}
 	var localTime time.Time
 	var localLabel, offsiteLabel, serviceVersion *string
@@ -134,12 +138,11 @@ func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error)
 	}
 	now := time.Now()
 	o.ServiceOnline = o.ServiceSeen != nil && now.Sub(*o.ServiceSeen) < 3*time.Minute
-	current := make(map[string]int, len(database.Schemas))
-	for _, schema := range database.Schemas {
-		current[schema] = database.ExpectedVersion(schema)
-	}
-	rows, err := s.Pool.Query(ctx, `SELECT repository_kind,repository_reference,snapshot_reference,started_at,application_version,verified_at,total_bytes,schema_manifest FROM core.backup_runs
- WHERE state='complete' AND snapshot_reference IS NOT NULL ORDER BY started_at DESC LIMIT 120`)
+	current := currentSchemaVersions()
+	// Only restore points of the configured repositories can be checked or
+	// restored, so a replaced repository's points are not offered.
+	rows, err := s.Pool.Query(ctx, `SELECT r.repository_kind,r.repository_reference,r.snapshot_reference,r.started_at,r.application_version,r.verified_at,r.total_bytes,r.schema_manifest
+ FROM core.backup_runs r WHERE r.state='complete' AND r.snapshot_reference IS NOT NULL AND `+backupplan.CurrentRepository+` ORDER BY r.started_at DESC LIMIT 120`)
 	if err != nil {
 		return o, err
 	}
@@ -162,7 +165,7 @@ func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error)
 		if item.Kind == "offsite" {
 			current = o.OffsiteLabel
 		}
-		if item.Archive != "" && repository == current {
+		if checkFiles && item.Archive != "" && repository == current {
 			item.DownloadReady = archiveDownloadReady(item.Kind, item.Snapshot, repository)
 		}
 		if item.Kind == "offsite" {
@@ -189,13 +192,12 @@ func (s *Server) loadBackupOverview(ctx context.Context) (backupOverview, error)
 	if o.Offsite, err = health("offsite", o.Settings.OffsiteEnabled, o.Settings.OffsiteIntervalHours); err != nil {
 		return o, err
 	}
-	// Verification freshness is read independently of the listed snapshots,
-	// and only a check of the configured probe target keeps the probe fresh.
+	// Verification freshness is read independently of the listed snapshots.
+	// Only trial restores of current repositories count (backupplan.ProbeCheck),
+	// and only one of the configured probe target keeps the probe fresh.
 	var probeVerified *time.Time
-	// An upload records its own validation as verified_at=finished_at; that is
-	// no check of an existing restore point, but a later trial restore is.
-	if err = s.Pool.QueryRow(ctx, `SELECT max(r.verified_at),max(r.verified_at) FILTER (WHERE r.repository_kind=$1
- AND NOT (r.verified_at=r.finished_at AND `+backupplan.ImportedRun+`)) FROM core.backup_runs r WHERE r.verified_at IS NOT NULL`,
+	if err = s.Pool.QueryRow(ctx, `SELECT max(r.verified_at),max(r.verified_at) FILTER (WHERE r.repository_kind=$1)
+ FROM core.backup_runs r WHERE `+backupplan.ProbeCheck,
 		o.Settings.ProbeTarget).Scan(&o.LastVerified, &probeVerified); err != nil {
 		return o, err
 	}
@@ -235,7 +237,7 @@ func (s *Server) backupPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrForbidden)
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -296,7 +298,7 @@ func (s *Server) backupAPI(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrForbidden)
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -305,7 +307,11 @@ func (s *Server) backupAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backupJobAPI(w http.ResponseWriter, r *http.Request) {
-	if identity(r).Role != "admin" || !value.ValidUUID(r.PathValue("id")) {
+	if identity(r).Role != "admin" {
+		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	if !value.ValidUUID(r.PathValue("id")) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
@@ -351,7 +357,7 @@ func (s *Server) requestBackupJob(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.Invalid{Message: "Die Bestätigung stimmt nicht mit dem Wiederherstellungspunkt überein"})
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -369,18 +375,13 @@ func (s *Server) requestBackupJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if needsSnapshot {
-		var found *backupSnapshot
-		list := overview.LocalSnapshots
-		if target == "offsite" {
-			list = overview.OffsiteSnapshots
-		}
-		for index := range list {
-			if list[index].Snapshot == snapshot {
-				found = &list[index]
-			}
-		}
-		if found == nil {
+		found, err := s.requestedSnapshot(r.Context(), target, snapshot)
+		if errors.Is(err, pgx.ErrNoRows) {
 			s.fail(w, r, store.Invalid{Message: "Wiederherstellungspunkt nicht gefunden"})
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
 			return
 		}
 		// An offsite file of another version can still be checked and staged
@@ -437,6 +438,30 @@ func (s *Server) requestBackupJob(w http.ResponseWriter, r *http.Request) {
 	s.backupDone(w, r, map[string]string{"id": job}, "Auftrag gespeichert. Der Sicherungsdienst übernimmt ihn in Kürze.")
 }
 
+// requestedSnapshot looks a requested restore point up in the whole history,
+// not only in the newest points the page lists: it must be a complete point
+// of the configured repository of its target. pgx.ErrNoRows reports none.
+func (s *Server) requestedSnapshot(ctx context.Context, target, snapshot string) (backupSnapshot, error) {
+	var schemas map[string]int
+	err := s.Pool.QueryRow(ctx, `SELECT r.schema_manifest FROM core.backup_runs r
+ WHERE r.repository_kind=$1 AND r.snapshot_reference=$2 AND r.state='complete' AND `+backupplan.CurrentRepository+`
+ ORDER BY r.started_at DESC LIMIT 1`, target, snapshot).Scan(&schemas)
+	if err != nil {
+		return backupSnapshot{}, err
+	}
+	return backupSnapshot{Snapshot: snapshot, Kind: target, Compatible: backupplan.SchemaCompatible(schemas, currentSchemaVersions()),
+		Archive: backupplan.ArchiveName(snapshot)}, nil
+}
+
+// currentSchemaVersions is the schema manifest of this release.
+func currentSchemaVersions() map[string]int {
+	current := make(map[string]int, len(database.Schemas))
+	for _, schema := range database.Schemas {
+		current[schema] = database.ExpectedVersion(schema)
+	}
+	return current
+}
+
 func contains(list []string, item string) bool {
 	for _, value := range list {
 		if value == item {
@@ -456,13 +481,19 @@ func (s *Server) backupDone(w http.ResponseWriter, r *http.Request, body map[str
 	s.render(w, r, p)
 }
 
+// wantsJSON reads an Accept header that accepts JSON, as fail does, or the
+// CSRF header every app fetch sends.
 func wantsJSON(r *http.Request) bool {
-	return r.Header.Get("Accept") == "application/json" || len(r.Header.Values("X-CSRF-Token")) > 0
+	return acceptsJSON(r.Header.Values("Accept")) || len(r.Header.Values("X-CSRF-Token")) > 0
 }
 
 func (s *Server) cancelBackupJob(w http.ResponseWriter, r *http.Request) {
 	id := identity(r)
-	if id.Role != "admin" || !value.ValidUUID(r.PathValue("id")) {
+	if id.Role != "admin" {
+		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	if !value.ValidUUID(r.PathValue("id")) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}

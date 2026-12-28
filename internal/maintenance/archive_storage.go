@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 func archiveObject(target config.BackupTarget, name string) (*minio.Client, string, string, error) {
@@ -39,10 +38,7 @@ func archiveObject(target config.BackupTarget, name string) (*minio.Client, stri
 		return nil, "", "", err
 	}
 	_, prefix, _ := strings.Cut(strings.TrimPrefix(repository.Path, "/"), "/")
-	client, err := minio.New(s3.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(s3.AccessKey, s3.SecretKey, ""),
-		Secure: s3.Secure, Region: s3.Region, BucketLookup: minio.BucketLookupPath,
-	})
+	client, err := newS3Client(s3)
 	return client, s3.Bucket, path.Join(prefix, name), err
 }
 
@@ -192,6 +188,9 @@ func sendArchive(ctx context.Context, local, offsite config.BackupTarget, id str
 		return writeArchiveFile(backupplan.ArchiveDirectory(offsite.Repository), name, write)
 	}
 	// Stage ciphertext so S3 gets a bounded upload with a known length.
+	if err = requireStagingRoom(source); err != nil {
+		return 0, err
+	}
 	stage, err := os.MkdirTemp(workDirectory(), "archive-copy-")
 	if err != nil {
 		return 0, err
@@ -212,6 +211,37 @@ func sendArchive(ctx context.Context, local, offsite config.BackupTarget, id str
 	}
 	_, err = client.PutObject(ctx, bucket, key, staged, size, minio.PutObjectOptions{ContentType: "application/octet-stream", NumThreads: 1})
 	return size, archiveStorageError(err)
+}
+
+// archiveStagingMargin is the room a staged archive copy needs beyond the
+// size of its source, which the re-encrypted copy roughly keeps.
+const archiveStagingMargin = 64 << 20
+
+// requireStagingRoom refuses to stage a copy of source that the work volume
+// cannot hold, before a byte is written. Where free space is unknown the write
+// itself reports a full volume.
+func requireStagingRoom(source io.Reader) error {
+	var size int64
+	switch source := source.(type) {
+	case *os.File:
+		info, err := source.Stat()
+		if err != nil {
+			return err
+		}
+		size = info.Size()
+	case *minio.Object:
+		info, err := source.Stat()
+		if err != nil {
+			return archiveStorageError(err)
+		}
+		size = info.Size
+	default:
+		return nil
+	}
+	if free, known := freeBytes(workDirectory()); known && size >= 0 && free < uint64(size)+archiveStagingMargin { // #nosec G115 -- size is non-negative here
+		return ErrInsufficientSpace
+	}
+	return nil
 }
 
 func copyPortableLocked(ctx context.Context, pool *pgxpool.Pool, local, offsite config.BackupTarget, settings backupplan.Settings, snapshot string, schemas []byte, jobID string) (string, error) {
@@ -675,6 +705,12 @@ func retainArchives(ctx context.Context, pool *pgxpool.Pool, target config.Backu
 // pending archives that the quotas keep and, with prune, marks the expired
 // ones. It removes no file.
 func decideArchives(ctx context.Context, pool *pgxpool.Pool, target config.BackupTarget, keep string, prune bool) error {
+	// Probe the pending files first: storage can be slow, and the household
+	// barrier below stops every change in the app while it is held.
+	probed, err := probePendingArchives(ctx, pool, target)
+	if err != nil {
+		return err
+	}
 	tx, err := audit.Begin(ctx, pool)
 	if err != nil {
 		return err
@@ -725,7 +761,7 @@ func decideArchives(ctx context.Context, pool *pgxpool.Pool, target config.Backu
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	restored, err := keptPendingArchives(ctx, target, points, keep, zone, daily, weekly, monthly)
+	restored, err := keptPendingArchives(points, probed, keep, zone, daily, weekly, monthly)
 	if err != nil {
 		return err
 	}
@@ -757,21 +793,49 @@ func decideArchives(ctx context.Context, pool *pgxpool.Pool, target config.Backu
 	return nil
 }
 
+var errPendingArchivesChanged = errors.New("pending backup deletions changed during the retention decision")
+
+// probePendingArchives reports for every pending archive of target whether
+// its file is present. It runs before the retention transaction, so slow or
+// hanging storage never holds the household barrier.
+func probePendingArchives(ctx context.Context, pool *pgxpool.Pool, target config.BackupTarget) (map[string]bool, error) {
+	rows, err := pool.Query(ctx, `SELECT DISTINCT snapshot_reference FROM core.backup_runs
+ WHERE repository_reference=$1 AND snapshot_reference ~ $2 AND state='retention_pending'`,
+		target.Label(), backupplan.ArchiveReferencePattern)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	probed := make(map[string]bool, len(pending))
+	for _, id := range pending {
+		if backupplan.ArchiveName(id) == "" {
+			continue
+		}
+		if probed[id], err = archivePresent(ctx, target, id); err != nil {
+			return nil, err
+		}
+	}
+	return probed, nil
+}
+
 // keptPendingArchives returns the pending archives that the quotas keep when
-// pending rows are not taken as selected, and whose file is present.
-func keptPendingArchives(ctx context.Context, target config.BackupTarget, points []archiveRetentionPoint, keep string, zone *time.Location, daily, weekly, monthly int) ([]string, error) {
-	present := map[string]bool{}
+// pending rows are not taken as selected, and whose file the probe found.
+// Every writer of these rows holds the repository lock, so the pending set
+// cannot change after the probe; if it did, nothing is decided unseen.
+func keptPendingArchives(points []archiveRetentionPoint, probed map[string]bool, keep string, zone *time.Location, daily, weekly, monthly int) ([]string, error) {
 	decided := make([]archiveRetentionPoint, len(points))
 	for i, point := range points {
 		decided[i] = archiveRetentionPoint{id: point.id, at: point.at}
 		if !point.pending {
 			continue
 		}
-		found, err := archivePresent(ctx, target, point.id)
-		if err != nil {
-			return nil, err
+		found, ok := probed[point.id]
+		if !ok {
+			return nil, errPendingArchivesChanged
 		}
-		present[point.id] = found
 		// A pending row whose file is gone holds no restore point, so it
 		// stays selected and claims no calendar bucket.
 		decided[i].pending = !found
@@ -779,24 +843,55 @@ func keptPendingArchives(ctx context.Context, target config.BackupTarget, points
 	expired := expiredArchives(keepFirst(decided, keep), zone, daily, weekly, monthly)
 	var kept []string
 	for _, point := range points {
-		if point.pending && present[point.id] && !slices.Contains(expired, point.id) {
+		if point.pending && probed[point.id] && !slices.Contains(expired, point.id) {
 			kept = append(kept, point.id)
 		}
 	}
 	return kept, nil
 }
 
+// archiveProbeTimeout bounds one presence check of an archive file.
+const archiveProbeTimeout = 10 * time.Second
+
 // archivePresent reports whether the archive file of id exists at target. A
 // destination that cannot be read returns its error, so nothing is decided.
 func archivePresent(ctx context.Context, target config.BackupTarget, id string) (bool, error) {
-	file, err := openPortable(ctx, target, id)
+	probe, cancel := context.WithTimeout(ctx, archiveProbeTimeout)
+	defer cancel()
+	err := statPortable(probe, target, id)
 	if err == nil {
-		return true, file.Close()
+		return true, nil
 	}
 	if ResultCode(err) == "archive_missing" {
 		return false, nil
 	}
 	return false, err
+}
+
+// statPortable checks that the archive file of id exists at target as a
+// regular file within the archive limit, without reading it: a file is
+// opened and closed, an object is only asked for its metadata (HEAD).
+func statPortable(ctx context.Context, target config.BackupTarget, id string) error {
+	name := backupplan.ArchiveName(id)
+	if name == "" {
+		return errors.New("invalid encrypted backup reference")
+	}
+	if filepath.IsAbs(target.Repository) {
+		file, err := openArchiveFile(backupplan.ArchiveDirectory(target.Repository), name)
+		if err != nil {
+			return archiveStorageError(err)
+		}
+		return file.Close()
+	}
+	client, bucket, key, err := archiveObject(target, name)
+	if err != nil {
+		return archiveStorageError(err)
+	}
+	info, err := client.StatObject(ctx, bucket, key, minio.StatObjectOptions{})
+	if err == nil && info.Size > backupplan.ArchiveLimit {
+		err = errors.New("encrypted object exceeds archive limit")
+	}
+	return archiveStorageError(err)
 }
 
 // finishArchiveRetention removes the file of every archive marked for
@@ -990,12 +1085,14 @@ func reclaimArchives(ctx context.Context, pool *pgxpool.Pool, local config.Backu
 		rows, queryErr := pool.Query(ctx, `SELECT DISTINCT snapshot_reference FROM core.backup_runs
  WHERE (repository_kind='local' OR repository_reference=$2) AND snapshot_reference=ANY($1::text[])
  AND state IN('complete','retention_pending')`, ids, local.Label())
+		// A failed lookup keeps every candidate and reports the failures
+		// already met, such as a retention or partial-file removal error.
 		if queryErr != nil {
-			return queryErr
+			return errors.Join(append(failures, queryErr)...)
 		}
 		referenced, collectErr := pgx.CollectRows(rows, pgx.RowTo[string])
 		if collectErr != nil {
-			return collectErr
+			return errors.Join(append(failures, collectErr)...)
 		}
 		for _, id := range referenced {
 			delete(candidates, id)

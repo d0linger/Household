@@ -128,7 +128,7 @@ func (s *Server) maintenancePage(w http.ResponseWriter, r *http.Request) {
 	locale := requestLocale(r)
 	w.Header().Set("Retry-After", "15")
 	w.Header().Set("Cache-Control", "no-store")
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": i18n.Text(locale, "Household wird gerade aus einer Sicherung wiederhergestellt."), "code": "maintenance"})
 		return
 	}

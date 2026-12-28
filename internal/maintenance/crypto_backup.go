@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"household/internal/config"
@@ -96,13 +97,23 @@ func validateSecurityBundleSecrets(ring *secretbox.Keyring, csrf, rate string) e
 }
 
 func readSecurityBundle(path string) (*secretbox.Keyring, error) {
-	file, err := os.Open(path) // #nosec G304 G703 -- fixed security-keys.json inside the owned private restore directory; unique manifest/dump validation and symlink rejection precede this bounded read.
+	// The fixed security-keys.json inside the owned private restore directory;
+	// unique manifest/dump validation and symlink rejection precede this read.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, errors.New("restored security bundle missing")
+	}
+	defer func() { _ = root.Close() }()
+	// A named pipe or device is refused without blocking on its open.
+	file, info, err := openRegular(root, filepath.Base(path))
+	if errors.Is(err, errNotRegularFile) {
+		return nil, errors.New("invalid restored security bundle file")
+	}
 	if err != nil {
 		return nil, errors.New("restored security bundle missing")
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > maxSecurityBundle {
+	if info.Size() < 1 || info.Size() > maxSecurityBundle {
 		return nil, errors.New("invalid restored security bundle file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxSecurityBundle+1))

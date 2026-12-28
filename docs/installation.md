@@ -69,7 +69,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Migrationen laufen beim Start automatisch. Lies vorher die Versionshinweise. Behalte die letzte Backup-Kopie, bis die neue Version läuft. Wer Updates genau steuern will, ersetzt `:production` in `compose.yaml` durch einen festen Digest.
+Migrationen laufen beim Start automatisch. Lies vorher die Versionshinweise. Halte `app` und `backup` auf derselben Version; `docker compose up -d` erstellt beide neu. Der Hintergrunddienst einer älteren `app` achtet nicht auf eine laufende Sicherung und kann eine Datei entfernen, die sie gerade kopieren will; diese Sicherung schlägt dann fehl. Willst du `backup` allein neu erstellen, stoppe vorher `app` mit `docker compose stop app`. Behalte die letzte Backup-Kopie, bis die neue Version läuft. Wer Updates genau steuern will, ersetzt `:production` in `compose.yaml` durch einen festen Digest.
 
 Der Dienst `backup` übernimmt die Namen, die in `compose.yaml` unter `backup` → `environment` stehen, aus `.env`. Eine gleichnamige Variable, die in der Shell exportiert ist, hat aber Vorrang. Frühere Fassungen von `compose.yaml` gaben ihm die ganze `.env` und übergingen die Shell. Dieser Befehl zeigt die Namen solcher Variablen, keine Werte:
 

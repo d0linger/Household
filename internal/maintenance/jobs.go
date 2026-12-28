@@ -34,6 +34,9 @@ type Service struct {
 	// Recovered reports that NewService completed an interrupted restore or
 	// rollback before it could open the live database.
 	Recovered bool
+	// RecoveryBusy reports that NewService found an interrupted restore or
+	// rollback while another process held the restore lock to complete it.
+	RecoveryBusy bool
 
 	mu   sync.Mutex
 	pool *pgxpool.Pool
@@ -42,6 +45,14 @@ type Service struct {
 
 // NewService opens the owner pool of the backup service.
 func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superuser string) (*Service, error) {
+	// The work directory holds the restore lock and journal read below.
+	if err := backupplan.ValidateWorkDirectory(); err != nil {
+		return nil, err
+	}
+	if backupplan.ExchangeSettingIgnored() {
+		log.Warn("HOUSEHOLD_BACKUP_EXCHANGE is not an absolute path and is ignored; the web app and the backup service use the default exchange folder",
+			"folder", backupplan.ExchangeDirectory())
+	}
 	channels, err := alerts.Load(config.Secret)
 	if err != nil {
 		return nil, err
@@ -52,26 +63,44 @@ func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superu
 	}
 	pool, err := database.Open(ctx, cfg.DatabaseURL, 4)
 	if err != nil {
-		// An interrupted swap can leave no database under the live name. The
-		// journal recovery needs only the superuser connection; it puts the
-		// live name back first, then the pool opens.
-		pending, journalErr := readJournal()
-		if journalErr != nil || pending == nil {
-			return nil, errors.Join(err, journalErr)
-		}
-		if recoverErr := service.RecoverRestore(ctx); recoverErr != nil {
-			return nil, errors.Join(err, recoverErr)
-		}
-		service.Recovered = true
-		if service.Pool() == nil {
-			if err = service.reopen(ctx); err != nil {
-				return nil, err
-			}
+		if err = service.recoverOpen(ctx, err); err != nil {
+			service.Close() // a completed switch may have reopened the pool
+			return nil, err
 		}
 		return service, nil
 	}
 	service.pool = pool
 	return service, nil
+}
+
+// recoverOpen handles a failed first open of the live database. An
+// interrupted swap can leave no database under the live name. The journal
+// recovery needs only the superuser connection; it puts the live name back
+// first, then the pool opens.
+func (s *Service) recoverOpen(ctx context.Context, openErr error) error {
+	pending, err := readJournal()
+	if err != nil || pending == nil {
+		return errors.Join(openErr, err)
+	}
+	recoverErr := s.RecoverRestore(ctx)
+	switch {
+	case recoverErr == nil:
+		s.Recovered = true
+	case errors.Is(recoverErr, errRestoreBusy):
+		// Another process holds the restore lock and finishes its own
+		// switch; the live database may be back already. Nothing was
+		// recovered here, so Recovered stays false, and RecoveryBusy keeps
+		// this invocation from deciding anything new.
+		s.RecoveryBusy = true
+	default:
+		return errors.Join(openErr, recoverErr)
+	}
+	if s.Pool() == nil {
+		if err = s.reopen(ctx); err != nil {
+			return errors.Join(openErr, err, recoverErr)
+		}
+	}
+	return nil
 }
 
 // Pool returns the current owner pool; a live restore replaces it.
@@ -121,7 +150,9 @@ const tickBudget = 6 * time.Hour
 // Run completes an interrupted live restore, then ticks every 30 seconds
 // until ctx ends.
 func (s *Service) Run(ctx context.Context) error {
-	if err := s.RecoverRestore(ctx); err != nil {
+	// A busy restore lock belongs to a restore in another process; Tick
+	// waits for that lock and recovers a journal that remains.
+	if err := s.RecoverRestore(ctx); err != nil && !errors.Is(err, errRestoreBusy) {
 		s.Log.Error("interrupted restore recovery failed", "code", ResultCode(err))
 	}
 	go s.reportLiveness(ctx)
@@ -399,22 +430,41 @@ func (s *Service) keepAlive(ctx context.Context, id string) func() {
 }
 
 func (s *Service) finish(ctx context.Context, id string, err error, snapshot string) {
+	if errors.Is(err, errResultDeferred) {
+		// A committed restore switch did not complete; recovery completes it
+		// from the journal and records the outcome.
+		s.Log.Error("backup job result deferred to restore recovery", "job", id, "code", ResultCode(err))
+		return
+	}
+	switch recordErr := s.recordResult(ctx, id, err, snapshot); {
+	case errors.Is(recordErr, errResultDeferred):
+		// A live restore closed the pool and left its journal; recovery records it.
+		s.Log.Error("backup job result deferred to restore recovery", "job", id, "code", ResultCode(err))
+	case recordErr != nil:
+		s.Log.Error("backup job result could not be recorded", "job", id, "error", recordErr)
+	}
+}
+
+// errResultDeferred reports that the owner pool is closed, so a job result
+// cannot be recorded now.
+var errResultDeferred = errors.New("backup job result deferred to restore recovery")
+
+// recordResult stores the outcome of a backup job and returns why it could
+// not, so a caller that must not lose the outcome keeps its journal.
+func (s *Service) recordResult(ctx context.Context, id string, err error, snapshot string) error {
 	state, code := "complete", "ok"
 	if err != nil {
 		state, code = "failed", ResultCode(err)
 	}
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
 	pool := s.Pool()
 	if pool == nil {
-		// A live restore closed the pool and left its journal; recovery records it.
-		s.Log.Error("backup job result deferred to restore recovery", "job", id, "code", code)
-		return
+		return errResultDeferred
 	}
-	if _, updateErr := pool.Exec(finishCtx, "UPDATE core.backup_jobs SET state=$2,result_code=$3,result_snapshot=nullif($4,''),phase=NULL,finished_at=now(),heartbeat_at=now() WHERE id=$1",
-		id, state, code, snapshot); updateErr != nil {
-		s.Log.Error("backup job result could not be recorded", "job", id, "error", updateErr)
-	}
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err = pool.Exec(recordCtx, "UPDATE core.backup_jobs SET state=$2,result_code=$3,result_snapshot=nullif($4,''),phase=NULL,finished_at=now(),heartbeat_at=now() WHERE id=$1",
+		id, state, code, snapshot)
+	return err
 }
 
 // reportBackupPhase updates progress independently of the backup outcome.
@@ -547,16 +597,28 @@ func (s *Service) verifyRequested(ctx context.Context, job Job) error {
 // operator is trusted like the owner credentials they hold; the typed
 // confirmation was checked by the caller.
 func (s *Service) RestoreNow(ctx context.Context, id, target, snapshot, confirmation string) error {
+	job := Job{ID: id, Kind: "restore", Target: target, Snapshot: snapshot, Confirmation: &confirmation, CreatedAt: time.Now()}
 	_, err := s.Pool().Exec(ctx, `INSERT INTO core.backup_jobs(id,household_id,kind,target,snapshot_reference,confirmation,state,phase,started_at,heartbeat_at)
  SELECT $1,id,'restore',$2,$3,$4,'preparing','started',now(),now() FROM core.households WHERE singleton=1`, id, target, snapshot, confirmation)
 	if err != nil {
 		return err
 	}
-	err = s.restore(ctx, Job{ID: id, Kind: "restore", Target: target, Snapshot: snapshot, Confirmation: &confirmation, CreatedAt: time.Now()})
+	err = s.restore(ctx, job)
 	if err != nil {
-		s.finish(ctx, id, err, "")
+		s.finishOperatorRestore(ctx, job, err)
 	}
 	return err
+}
+
+// finishOperatorRestore records a failed operator restore. A restore whose
+// switch committed is left to recovery with the app paused, so it also gets
+// the pending alert the service sends for its own restores; the command
+// reports other failures itself, as before.
+func (s *Service) finishOperatorRestore(ctx context.Context, job Job, err error) {
+	if errors.Is(err, errResultDeferred) {
+		s.alert(ctx, job, err)
+	}
+	s.finish(ctx, job.ID, err, "")
 }
 
 // startScheduled records scheduled work as a job, so administrators see one
@@ -621,6 +683,17 @@ func (s *Service) scheduled(ctx context.Context) error {
 		s.perform(ctx, Job{ID: id, Kind: "backup", Target: target})
 		return nil
 	case offsiteDue:
+		// An offsite-only copy needs a local snapshot. Before the first one
+		// exists it is not attempted: it would record and alert an offsite
+		// failure while the local backup is what is missing, and the offsite
+		// target's own schedule shows it overdue meanwhile.
+		_, _, err := latestCopyableSnapshot(ctx, pool, local, *offsite)
+		if errors.Is(err, errNoLocalSnapshot) {
+			break
+		}
+		if err != nil {
+			return err
+		}
 		id, err := s.startScheduled(ctx, "backup", "both", "", true)
 		if err != nil {
 			return err
@@ -659,9 +732,13 @@ func (s *Service) scheduledProbe(ctx context.Context, settings backupplan.Settin
 	var lastProbe *time.Time
 	// Only checks that actually started count; a cancelled request never ran.
 	// An archive upload is also a verify job; it does not test an existing
-	// restore point, so it does not delay the scheduled test.
+	// restore point, so it does not delay the scheduled test. A check counts
+	// for the repository it used, like lastAttempt, so a replaced repository
+	// is tested without waiting out the old one's interval. A failed check
+	// counts too, so a failing probe waits for its interval.
 	if err = pool.QueryRow(ctx, `SELECT max(j.started_at) FROM core.backup_jobs j WHERE j.kind='verify' AND j.target=$1 AND j.started_at IS NOT NULL
- AND EXISTS(SELECT 1 FROM core.backup_runs r WHERE r.snapshot_reference=j.snapshot_reference AND r.job_id IS DISTINCT FROM j.id)`, settings.ProbeTarget).Scan(&lastProbe); err != nil {
+ AND CASE WHEN $1='local' THEN j.local_label ELSE j.offsite_label END=$2
+ AND EXISTS(SELECT 1 FROM core.backup_runs r WHERE r.snapshot_reference=j.snapshot_reference AND r.job_id IS DISTINCT FROM j.id)`, settings.ProbeTarget, target.Label()).Scan(&lastProbe); err != nil {
 		return err
 	}
 	if lastProbe != nil && now.Sub(*lastProbe) < time.Duration(settings.ProbeIntervalDays)*24*time.Hour {
@@ -766,10 +843,17 @@ func (s *Service) alert(ctx context.Context, job Job, err error) {
 		return
 	}
 	message := alerts.Message{Critical: job.Kind == "backup" || job.Kind == "restore"}
-	if err == nil {
+	switch {
+	case err == nil:
 		message.Title = "Wiederherstellung abgeschlossen"
 		message.Body = "Household wurde aus einer Sicherung wiederhergestellt. Alle Benutzer melden sich neu an; der frühere Stand bleibt aufbewahrt, bis ein Administrator ihn verwirft."
-	} else {
+	case job.Kind == "restore" && errors.Is(err, errResultDeferred):
+		// The switch committed; recovery completes the restore, and the app
+		// stays paused until then.
+		message.Title = "Wiederherstellung noch nicht abgeschlossen"
+		message.Body = "Ziel: " + job.Target + "\nGrund: " + ResultCode(err) +
+			"\nDie Datenbank ist bereits umgestellt. Der Dienst backup schließt die Wiederherstellung ab; bis dahin bleibt Household pausiert. Details stehen im Protokoll des Dienstes backup."
+	default:
 		message.Title = alertTitles[job.Kind]
 		if message.Title == "" {
 			message.Title = "Sicherungsauftrag fehlgeschlagen"
