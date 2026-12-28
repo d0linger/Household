@@ -53,7 +53,8 @@ const _householdText_planning_js = (source, ...args) => { const i18n = globalThi
   try{
    const result=await api('/api/v1/planning/'+pid,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':request.key},body:request.body});
    if(body.action==='copy'){dirty=false;sourceDraft=null;location.assign(result.url);return true;}
-   await loadWeek(start);pending=null;uncertain=false;needsReview=false;$('#planning-retry').hidden=true;
+   // A successful write retires a pending review request with the conflict it answered.
+   await loadWeek(start);pending=null;uncertain=false;needsReview=false;reviewWanted=false;$('#planning-retry').hidden=true;
    if(body.action==='save'){focusAfter=result.meal_id;clearEditor();}else if(body.action==='delete'&&draft?.id===body.meal_id)clearEditor();
    status(body.action==='save'?_householdText_planning_js("Mahlzeit gespeichert. Rezeptkomponenten behalten ihre bestätigten Stände."):_householdText_planning_js("Planänderung gespeichert."));
    return true;

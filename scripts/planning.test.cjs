@@ -171,3 +171,15 @@ test('A review completed by a week change keeps the lock of a write that started
  answers[1].resolve({days:['2026-12-28'],meals:[],plan:{version:1}});await next;
  assert.equal(reviews,1);assert.equal(context.busy,true,'The write that started during the load still holds the lock');
 });
+test('A successful save retires a review request that its own week load superseded',async()=>{
+ // Found by review: the request must not survive to compare a later, unrelated draft.
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8'),first=source.indexOf(' async function perform('),last=source.indexOf('\n }\n',first);
+ assert.ok(first>=0&&last>first,'planning.js has perform');
+ const context=vm.createContext({busy:false,extensionLocked:false,notificationLocked:false,writable:true,needsReview:false,reviewWanted:true,notifications:null,generation:1,pending:null,uncertain:false,start:'2026-12-21',pid:'plan-1',
+  crypto:{randomUUID:()=>'00000000-0000-4000-8000-000000000001'},setBusy(){},$:()=>({hidden:true}),csrf:()=>'token',api:async()=>({meal_id:'meal-1'}),loadWeek:async()=>undefined,
+  clearEditor(){},status(){},error(){},root:{querySelector:()=>null},draft:null,_householdText_planning_js:text=>text});
+ vm.runInContext(source.slice(first,last+3),context);
+ assert.equal(await context.perform({action:'save'}),true);
+ assert.equal(context.reviewWanted,false,'The saved draft takes its review request with it');
+});
