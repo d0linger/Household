@@ -81,6 +81,9 @@ const _householdText_today_js=(source,...args)=>{
     if(focused)(box.querySelector('button')||li.querySelector('a')).focus();
     return box;
   }
+  // A final refusal releases the row at once: not struck through, no direct completion on stale facts, a note and the
+  // task link until fresh facts arrive.
+  function release(write){const li=taskRow(write.id);if(!li)return;li.classList.remove('today-task-held');const box=li.querySelector('.today-task-control');if(!box)return;const focused=box.contains(document.activeElement);box.replaceChildren(note(write.unclear?tr('Nicht bestätigt. Vielleicht schon gespeichert.'):tr('Nicht gespeichert.'),true));if(focused)li.querySelector('a')?.focus();}
   function repaint(write){const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation);}
   function hold(item,generation){
     if(held.has(item.id)||!canWrite)return;
@@ -121,7 +124,8 @@ const _householdText_today_js=(source,...args)=>{
     // Refusals are final: the write is dropped and the visible message names no task, so nothing private stays if Today clears.
     held.delete(write.id);
     // An ended session reloads nothing: the row reads open again, and the sign-in link shows in its notice.
-    if(status===401){repaint(write);error.hidden=false;$('today-login').hidden=false;}
+    if(status===401&&!write.unclear)repaint(write);else release(write);
+    if(status===401){error.hidden=false;$('today-login').hidden=false;}
     // A refused resend of a completion that was once unclear proves nothing about the first send: it may be saved.
     if(write.unclear)announce(status===401?tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Melde dich erneut an und prüfe dann die Aufgabe.'):tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Öffne die Aufgabe, um den aktuellen Stand zu sehen.'),true,'refused');
     else announce(status===409?tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'):status===401?tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'):tr('Nicht gespeichert.')+(typeof data?.error==='string'&&data.error?' '+data.error.slice(0,300):''),true,'refused');

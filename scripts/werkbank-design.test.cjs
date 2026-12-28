@@ -340,7 +340,7 @@ test('a refused shopping write compares "Dein Stand" with "Aktueller Stand"', ()
 test('list export sits below the list and only with records (F-N25)', () => {
   const module = read('internal/web/templates/module.html');
   assert.doesNotMatch(module, /<div class="list-toolbar">(?:(?!<\/div>).)*export\.csv/);
-  assert.match(module, /<\/div>\{\{if or \.Records \.Query\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
+  assert.match(module, /<\/div>\{\{if or \.Records \.Query \.Page\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
 });
 
 test('a time zone is named only when it differs from the device zone (F-N12)', () => {

@@ -374,6 +374,9 @@ async function checkShoppingExport(page) {
   // Found by review: the export ignores the search, so a search without matches keeps it.
   await page.goto(base + '/m/shopping/lists?q=' + encodeURIComponent('kein treffer ' + Date.now()));
   must(await page.locator('.list-export a[href="/api/v1/m/shopping/lists/export.csv"]').count() === 1, 'A search without matches keeps the export of all lists');
+  // Found by review: an empty later page (after exactly 50 records) keeps the export as well.
+  await page.goto(base + '/m/shopping/lists?page=40');
+  must(await page.locator('.record-list li').count() === 0 && await page.locator('.list-export a[href="/api/v1/m/shopping/lists/export.csv"]').count() === 1, 'An empty later page keeps the export of all lists');
 }
 
 // Fuel: commands through the module's own preview/execute API (the same path the UI uses).
@@ -1232,6 +1235,24 @@ async function checkFuelCounterFollows(page) {
   await counter.evaluate((el, id) => [...el.options].find(option => option.value === id)?.remove(), old);
   await form.locator('[name=occurred_on]').fill('2026-11-15');
   must(await holds(old) && await counter.evaluate((el, id) => [...el.options].some(option => option.value === id && option.selected), old), 'A counter missing from narrowed choices comes back when the date needs it: ' + await counter.inputValue());
+  // Found by review: a truncated counter list cannot show that a match is the only one, so the sole-match rule stays
+  // off; an explicitly current counter is still chosen.
+  const truncate = async route => {
+    const response = await route.fetch(), json = await response.json();
+    if (json?.options) json.options.series_limited = true;
+    await route.fulfill({response, json});
+  };
+  await page.route('**/api/v1/fuel/module?*', truncate);
+  try {
+    await page.reload();
+    await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+    await form.locator('[name=occurred_on]').fill('2026-11-15');
+    await choose(third);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    must(await counter.inputValue() === '', 'A truncated list takes no sole match as the counter: ' + await counter.inputValue());
+  } finally {
+    await page.unroute('**/api/v1/fuel/module?*', truncate);
+  }
   // Found by review: defaults that switch the vehicle re-derive the automatic counter, as a user's vehicle change does.
   const settings = data => page.evaluate(async data => {
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
@@ -1559,6 +1580,28 @@ async function checkTodayUnsentBeyond(page) {
     await page.waitForFunction(() => document.querySelector('#today-task-status')?.dataset.kind === 'refused', null, {timeout: 10000});
     const refusedText = await notice();
     must(refusedText.startsWith('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Melde dich erneut an'), 'A refused resend of an unclear completion says it may be saved: ' + refusedText);
+    // Found by review: a final refusal releases the row at once (here 401 after an unclear send): not struck through,
+    // no direct completion, a note until fresh facts arrive.
+    const releasedUnclear = await row(unclearRow).evaluate(li => ({held: li.classList.contains('today-task-held'), text: li.textContent, direct: Boolean(li.querySelector('.today-task-control button'))})).catch(() => null);
+    must(releasedUnclear && !releasedUnclear.held && !releasedUnclear.direct && releasedUnclear.text.includes('Nicht bestätigt. Vielleicht schon gespeichert.'), 'A refused unclear completion releases its row with a note: ' + JSON.stringify(releasedUnclear));
+    await page.locator('#today-refresh').click();
+    await ready();
+    // Found by review: a refused completion (409) while another is held releases its row, also when the refresh fails.
+    const refusedRow = crypto.randomUUID(), stillHeld = crypto.randomUUID();
+    ids.push(refusedRow, stillHeld);
+    open = [refusedRow, stillHeld, ...open];
+    await page.locator('#today-refresh').click();
+    await ready();
+    answers.length = 0;
+    answers.push(409, 503);
+    await hold(refusedRow);
+    await hold(stillHeld);
+    breakLoad = 'http';
+    await page.waitForFunction(() => document.querySelector('#today-error') && !document.querySelector('#today-error').hidden, null, {timeout: 20000});
+    await ready();
+    const released = await row(refusedRow).evaluate(li => ({held: li.classList.contains('today-task-held'), text: li.textContent, direct: Boolean(li.querySelector('.today-task-control button'))})).catch(() => null);
+    must(released && !released.held && !released.direct && released.text.includes('Nicht gespeichert.') && !released.text.includes('Wird gespeichert'), 'A refused completion releases its row although the refresh after it failed: ' + JSON.stringify(released));
+    await page.waitForFunction(id => (document.querySelector('#today-tasks li[data-task="' + id + '"]')?.textContent || '').includes('Nicht gespeichert'), stillHeld, {timeout: 15000});
     await page.locator('#today-refresh').click();
     await ready();
   } finally {

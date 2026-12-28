@@ -3914,11 +3914,13 @@ The audit also noted that the documents `keepDrafts` question can repeat while a
 Checks:
 
 - Every fix except the receipt-draft guard has a check: unit tests for finance (three), pantry scans and the documents rule editor, and browser checks for Today (two) and fuel. Each failed with only its fix reverted and passed with it. The receipt-draft guard has no test; it is the same check as `openAction` and was reviewed by reading only.
-- Two intermittent check failures were traced and fixed in the checks:
-  - Today's double-click guard ignores an undo within 400 ms of the hold, and the stalled-refresh step could click about 350 ms after it. The step now waits past the guard, and its failure message now includes the row state.
-  - axe could read a button midway through its 0.15 s colour transition as a contrast failure. Both Werkbank checks now let finite animations finish before each scan.
-- After the fixes, these passed: `npm test` (709 tests), the localization check, quick validation (0 lint issues), the finance workspace browser check (302 checks, 16 axe scans), and the Werkbank browser check (462 checks, 56 axe scans; one earlier run timed out once and passed on rerun). The flows sections that changed passed (`today-unsent-beyond` 26 checks, repeated six times; `fuel-counter-follows` 25 checks; `chores-series` twice).
-- Not passed here: the documents workspace browser check stops with "Actual local PDF processing failed" on this branch and on batch 2's head alike, because the review server lacks the local PDF tooling. The pantry extensions check needs disposable credentials that the review server does not provide. CI runs both.
+- Two intermittent check failures were fixed in the checks:
+  - Today's double-click guard ignores an undo within 400 ms of the hold, and the stalled-refresh step could click about 350 ms after it. The row state that the new failure message recorded confirmed this. The step now waits past the guard.
+  - axe reported one contrast failure on a button that had just turned primary; the section passed twice without a change. The likely cause is the button's 0.15 s colour transition, but that was not proven. Both Werkbank checks now let finite animations finish before each scan.
+- After the fixes, these passed: `npm test` (709 tests), the localization check, quick validation (0 lint issues), the finance workspace browser check (302 checks, 16 axe scans), and the Werkbank browser check (462 checks, 56 axe scans). One earlier run of the Werkbank check timed out after 30 seconds and passed on rerun. Its log was not kept, so that timeout is unexplained. The flows sections that changed passed (`today-unsent-beyond` 26 checks, repeated six times; `fuel-counter-follows` 25 checks; `chores-series` twice).
+- Not passed here:
+  - The documents workspace browser check stops with "Actual local PDF processing failed" on this branch and on batch 2's head alike, because the review server lacks the local PDF tooling. CI runs it in the browser suite (`scripts/browser-suite.cjs`). The two documents changes are covered here only by the vm unit tests.
+  - The pantry extensions browser check does not run here: with the test account it stops at a step that needs a real product code from an outside service. No workflow runs it either, so the pantry scans fix is covered only by its unit test.
 
 ## Frontend integrity, batch 2: third PR review (2026-12-28)
 
@@ -3933,3 +3935,43 @@ Checks: the five new planning tests each failed with only their fix reverted, an
 ## Werkbank redesign merged with batch 2's third review round (2026-12-28)
 
 This branch merges `fix/frontend-integrity` at 995f095. Only this record conflicted; both sides' sections are kept. planning.js and the documents test merged without conflicts. No native `confirm()` was added. After the merge, the rebuilt i18n catalog was unchanged, and `npm test` (715 tests), the localization check and `go test ./internal/web ./internal/i18n` passed.
+
+## Werkbank redesign: review round 11 (2026-12-28)
+
+The local CodeRabbit review of c608367, against batch 2's head 995f095, found three defects. All three are in code written for earlier rounds:
+
+- **Today, a final refusal:** a refused completion (for example 409) left the write but never repainted its row. If the refresh after it failed, or another completion was still held, the row stayed struck through at "Wird gespeichert …".
+- **Fuel, the automatic counter:** the sole-match rule ran on a truncated counter list (`series_limited`), so it could treat the only listed counter as unique.
+- **Export:** an empty later page (after exactly 50 records) hid the CSV export.
+
+Instead of patching the one case that was reported, each fix settles every outcome of its state machine.
+
+**Today, each outcome of a send:**
+
+| Outcome | Row |
+| --- | --- |
+| 2xx | Reads "Erledigt" at once (round 10). |
+| Unclear or failed (0, 5xx) | Keeps the write, with "Erneut senden" or "Erneut versuchen". |
+| 401 on a write that was never unclear | Reads open again, and the sign-in link shows. |
+| Every other final refusal (409, 403, 404, other 4xx), and 401 on a once unclear write | Released at once by the new `release()`: not struck through, no direct completion on stale facts, a note ("Nicht gespeichert." or "Nicht bestätigt. Vielleicht schon gespeichert.") and the task link until fresh facts arrive. |
+
+A hidden Today has no rows, and its next load repaints them.
+
+**Fuel, the automatic counter for each list state:**
+
+| List state | Counter chosen automatically |
+| --- | --- |
+| Complete | The explicitly current counter, or the sole match. |
+| Limited (`series_limited`) | Only the explicitly current counter. |
+| Narrowed by a reference search | The chosen counter's option is restored (round 10). |
+
+Ownership (`user`, `default`, `auto`) is unchanged, and the form's first selection uses the same rule.
+
+**Export:** it shows when there are records, a query or a page offset (`.Page`).
+
+Checks:
+
+- New flows checks cover a 401 after an unclear send, a 409 while another completion is held and the refresh fails, a truncated counter list (served with `series_limited` set), and an empty later page. Each failed with only its fix reverted; for Today, the 401 and 409 cells were reverted separately. The design test now expects `.Page` in the export condition.
+- After the fixes, these passed: `today-unsent-beyond` (28 checks), `fuel-counter-follows` (26 checks), `shopping-export` (10 checks) and `werkbank-design.test.cjs`.
+
+Convergence: the local review rounds on this branch found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4 and 3 defects. Since the ownership sweep, Today and fuel have produced findings in every round, each in code from the previous round. The Werkbank therefore does not yet meet the "no more findings" bar.
