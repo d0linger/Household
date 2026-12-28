@@ -42,7 +42,7 @@ const _householdText_shopping_offline_js = (source, ...args) => { const i18n = g
   root.addEventListener('focus',()=>{if(client?.current&&!busy)void client.refresh().catch(lock);});root.addEventListener('household-shopping-lock',lock);
  }
  function workspace(panel){
-  const $=id=>panel.querySelector('#'+id),status=$('so-status'),error=$('so-error'),selected=new Map();let client=null,lease=null,snapshot=null,items=[],index=0,busy=false,filterPending=false,focusPending=false,optionCursor='',optionQuery='',sequence=0,blockedAuthority=false;
+  const $=id=>panel.querySelector('#'+id),status=$('so-status'),error=$('so-error'),selected=new Map();let client=null,lease=null,snapshot=null,items=[],index=0,busy=false,filterPending=false,focusPending=false,optionCursor='',optionQuery='',sequence=0,blockedAuthority=false,restoreView=null;
   function message(text){status.textContent=text;}
   function lock(){++sequence;lease=null;snapshot=null;items=[];selected.clear();for(const section of panel.querySelectorAll('[data-shopping-private]')){section.hidden=true;}for(const id of ['so-options','so-stored','so-items'])$(id).replaceChildren();$('so-title').textContent='';$('so-search').value='';$('so-filter').value='';$('so-consent').checked=$('so-reauth-consent').checked=false;message(_householdText_shopping_offline_js("Gerätefreigabe geändert. Eigene Listen ausdrücklich erneut öffnen."));}
   function fresh(){client?.dispose();client=U.client(panel,{onLock:()=>{blockedAuthority=true;lock();},status:message});}
@@ -82,8 +82,9 @@ const _householdText_shopping_offline_js = (source, ...args) => { const i18n = g
   // the user left the page from, is replayed once that action ends, whether it was confirmed or cancelled. The replay
   // keeps that action's error: a successful check does not make a failed action look done.
   // It keeps the view the user is on: the copy view renders again only if it was showing, otherwise the sections that
-  // were visible come back.
-  function revalidate({keepError=false}={}){if(!lease&&!client?.current)return;const visible=[...panel.querySelectorAll('[data-shopping-private]')].filter(element=>!element.hidden),viewing=visible.includes($('so-view')),turn=sequence;for(const element of visible)element.hidden=true;void action(async()=>{if(navigator.onLine){if(!client)fresh();await readCopies({device:D,client,online:true});}else if(blockedAuthority)throw U.error('AUTH',_householdText_shopping_offline_js("Berechtigungswechsel online erneut prüfen."));if(turn!==sequence)return;if(viewing&&lease&&snapshot)await render();else if(!blockedAuthority)for(const element of visible)element.hidden=false;},{keepError});}
+  // were visible come back. A check that fails keeps that view (restoreView) for the next one, so a later success still
+  // brings it back; a newer action that changed the view drops it.
+  function revalidate({keepError=false}={}){if(!lease&&!client?.current)return;const shown=[...panel.querySelectorAll('[data-shopping-private]')].filter(element=>!element.hidden),visible=shown.length?shown:restoreView||[],viewing=visible.includes($('so-view')),turn=sequence;restoreView=visible;for(const element of visible)element.hidden=true;void action(async()=>{if(navigator.onLine){if(!client)fresh();await readCopies({device:D,client,online:true});}else if(blockedAuthority)throw U.error('AUTH',_householdText_shopping_offline_js("Berechtigungswechsel online erneut prüfen."));if(turn!==sequence){restoreView=null;return;}if(viewing&&lease&&snapshot){restoreView=null;await render();}else if(!blockedAuthority){restoreView=null;for(const element of visible)element.hidden=false;}},{keepError});}
   root.addEventListener('focus',()=>{if(busy){focusPending=true;return;}revalidate();});
  }
  for(const panel of document.querySelectorAll('[data-shopping-save-list]'))inline(panel);for(const panel of document.querySelectorAll('[data-shopping-offline-manager]'))manager(panel);for(const panel of document.querySelectorAll('[data-shopping-offline]'))workspace(panel);

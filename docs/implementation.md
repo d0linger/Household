@@ -4115,3 +4115,16 @@ Checks:
 - Passed with all fixes: `today-unsent-beyond`, `fuel-capture`, `fuel-counter-follows` and `expense-single` (111 checks, 7 axe scans), `npm test` (724 tests) and the localization check. One revert run first stopped before any check because the fixture's bootstrap timed out; it was run again.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3 and 4 defects.
+
+## Werkbank redesign: review round 18 (2026-12-28)
+
+The local CodeRabbit review of d6300ea, against `dev` at 013c28f, found one defect:
+
+- **Shopping offline, a failed focus check:** the check hides the private sections while it runs. When it failed, for example on a transient network error, they stayed hidden, so the next check found nothing visible and a success restored nothing: the user had to reopen the copy. The hidden view is now kept (`restoreView`) until a check succeeds and restores it, or a newer action changes the view. Sections kept hidden for an authorization that must be checked online stay kept for the next check.
+
+Checks:
+
+- A new unit test fails a first focus check and lets the second succeed; the copy is open again afterwards. It failed with only the fix removed. The browser check for this page needs explicit credentials and runs in CI as `ShoppingExtensionsBrowser`, so this fix has unit coverage only locally.
+- `npm test` passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4 and 1 defects.
