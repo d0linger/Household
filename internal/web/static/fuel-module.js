@@ -80,7 +80,7 @@ function fuelWorkspaceUnsaved(pending,receipt,uploadUncertain,dirtyForms){
  function reconcileAuth(context){
   if(!context.auth_scope)fail(_householdText_fuel_module_js("Aktueller Autorisierungskontext fehlt. Oberfläche neu laden."));
   if(authScope&&authScope!==context.auth_scope){authChanged=true;uploads=[];hideSensitive();for(const state of formState.values()){state.form.reset();state.form._row=null;delete state.form.dataset.dirty;state.details.open=false;}$('#fm-receipt-content').replaceChildren();$('#fm-review-content').replaceChildren();$('#fm-totals').replaceChildren();$('#fm-chart').replaceChildren();$('#fm-records').replaceChildren();if(pending&&['executing','uncertain','accepted'].includes(phase)){phase='uncertain';receipt=null;$('#fm-uncertain').hidden=false;}else{pending=null;receipt=null;phase='auth-change';}$('#fm-auth-change').hidden=false;}
-  if(authScope&&authScope!==context.auth_scope){$('#fm-filter').reset();for(const option of[...$('#fm-vehicle').options])if(option.value)option.remove();$('#fm-deep-record-content').replaceChildren();if($('#fm-upload'))$('#fm-upload').reset();linkedRecord=null;}
+  if(authScope&&authScope!==context.auth_scope){$('#fm-filter').reset();for(const option of[...$('#fm-vehicle').options])if(option.value)option.remove();vehicleChosen=false;$('#fm-deep-record-content').replaceChildren();if($('#fm-upload'))$('#fm-upload').reset();linkedRecord=null;}
   authScope=context.auth_scope;scopeConfirmed=!authChanged;if(scopeConfirmed)$('#fm-filter-fields .form-grid').hidden=false;
  }
  function setError(error){$('#fm-error').textContent=error.message||String(error);$('#fm-error').hidden=false;$('#fm-error').focus();}
@@ -191,8 +191,9 @@ function fuelWorkspaceUnsaved(pending,receipt,uploadUncertain,dirtyForms){
    section.append(heading,svg,node('p',_householdText_fuel_module_js("Nur die aktuell sichtbare Tabellenseite. Punkte folgen ihrer Reihenfolge. Grafische Höhen sind je Gruppe relativ skaliert und gerundet; Tabellenwerte bleiben exakt. ")+(money?_householdText_fuel_module_js("Unterschiedliche Fahrzeuge und Währungen"):energy?_householdText_fuel_module_js("Unterschiedliche Fahrzeuge und Messstellen"):_householdText_fuel_module_js("Unterschiedliche Fahrzeuge, Zählerreihen und Mengenarten"))+_householdText_fuel_module_js(" werden getrennt dargestellt."),'fine'));if(energy)section.append(node('p',_householdText_fuel_module_js("Geladene Energie wird als eigene Bilanz gezeigt. Daraus wird kein Fahrverbrauch abgeleitet."),'fine'));if(pane==='costs')section.append(node('p',_householdText_fuel_module_js("Dieses Diagramm zeigt weitere effektive Fahrzeugkosten. Tank- und Ladekosten sind in ihren eigenen Verläufen sichtbar; der Gesamtumfang der Kennzahl steht gesondert oben."),'fine'));target.append(section);
   }
  }
- let vehicleReload=false,reloadAfterAccept=false;
- function preselectVehicle(data){if(pane!=='capture'||$('#fm-vehicle').value||data.options?.vehicles_limited)return;const rows=(data.options?.vehicles||[]).filter(r=>!r.archived);if(rows.length!==1)return;$('#fm-vehicle').value=rows[0].id;navigationSelection();vehicleReload=true;}
+ // The only active vehicle is chosen automatically until the user chooses in the vehicle list, also "all vehicles".
+ let vehicleReload=false,reloadAfterAccept=false,vehicleChosen=false;
+ function preselectVehicle(data){if(pane!=='capture'||vehicleChosen||$('#fm-vehicle').value||data.options?.vehicles_limited)return;const rows=(data.options?.vehicles||[]).filter(r=>!r.archived);if(rows.length!==1)return;$('#fm-vehicle').value=rows[0].id;navigationSelection();vehicleReload=true;}
  function renderView(data){
   alive();if(data.pane!==pane||!data.context||!Array.isArray(data.records))fail(_householdText_fuel_module_js("Fahrzeugantwort passt nicht zum geöffneten Bereich."));reconcileAuth(data.context);view=data;
   if(phase==='review'&&pending?.command.source_stamp!==data.context.stamp){pending=null;phase='editing';$('#fm-review').hidden=true;$('#fm-status').textContent=_householdText_fuel_module_js("Quellenstand geändert. Eingaben bleiben erhalten und müssen erneut geprüft werden.");}
@@ -499,7 +500,7 @@ function fieldEdited(form,target){if(target?.name==='odometer_series_id')form._c
  navigationSelection();$('#fm-vehicle').addEventListener('change',navigationSelection);
  // A vehicle change empties the counter of every new entry, so that entry takes the new vehicle's counter even when
  // other fields are already filled in; once someone chooses a counter, it stays theirs.
- if(pane==='capture')$('#fm-vehicle').addEventListener('change',()=>{releaseCounters();if(busy){vehicleReload=true;return;}void refresh(true);});
+ if(pane==='capture')$('#fm-vehicle').addEventListener('change',()=>{vehicleChosen=true;releaseCounters();if(busy){vehicleReload=true;return;}void refresh(true);});
  $('#fm-filter').addEventListener('submit',e=>{e.preventDefault();void refresh(true);});$('#fm-filter').addEventListener('input',()=>{dirty=true;locks();});$('#fm-refresh').addEventListener('click',()=>refresh(true));
  $('#fm-next').addEventListener('click',()=>{if(!next||dirty||busy)return;const cursor=next;void run(async()=>{await load(activeQuery,cursor);pages[++page]=cursor;$('#fm-previous').hidden=false;});});
  $('#fm-previous').addEventListener('click',()=>{if(!page||dirty||busy)return;void run(async()=>{const target=page-1;await load(activeQuery,pages[target]);page=target;$('#fm-previous').hidden=page===0;});});

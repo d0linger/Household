@@ -299,3 +299,21 @@ test('a replayed device reload keeps the failure of the action it waited for',as
  assert.equal(loads,1,'the failed action still replays the missed reload once');
  assert.equal(shown,'Browserverbindung wurde nicht bestätigt entfernt.');
 });
+// Found by review: a return to the page keeps the view the user is on. After going back to the library from an opened
+// copy, the check shows the library again instead of reopening that copy.
+test('a focus check keeps the offline library open after leaving a copy',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
+ const sections={'so-library':{hidden:false},'so-view':{hidden:true}};
+ for(const viewing of [false,true]){
+  sections['so-library'].hidden=viewing;sections['so-view'].hidden=!viewing;let renders=0;
+  const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,navigator:{onLine:false},D:{},U:{error:Error},
+   panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],readCopies:async()=>{},fresh(){},_householdText_shopping_offline_js:text=>text,
+   render:async()=>{renders++;sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
+   action:async fn=>{await fn();}};
+  vm.createContext(context);vm.runInContext(revalidate+'\nthis.revalidate=revalidate;',context);
+  context.revalidate();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(renders,viewing?1:0,viewing?'an open copy renders again':'the library does not reopen the copy');
+  assert.equal(sections['so-library'].hidden,viewing);assert.equal(sections['so-view'].hidden,!viewing);
+ }
+});

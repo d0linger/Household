@@ -70,6 +70,7 @@ test('Finance ends an action whose discard question outlived the access it was a
  const S={view:{generation:1},denied:false,epoch:4,dirty:true,pending:null};
  const environment={S,fail:message=>{throw Error(message);},_householdText_finance_workspace_js:text=>text,
   HouseholdConfirm:()=>{S.epoch++;S.denied=true;S.view=null;return Promise.resolve(true);}};
+ environment.ask=asyncQuestionPart(asyncQuestionSource(),'async function ask(question){','}',environment);
  const openAction=asyncQuestionPart(asyncQuestionSource(),'async function openAction(resource,action,row={}){','\n }\n',environment);
  assert.equal(await openAction('goals','archive',{id:'00000000-0000-4000-8000-000000000002',name:'Privates Sparziel',access_version:3}),undefined);
  assert.equal(S.dirty,true,'Nothing after the question ran');
@@ -83,4 +84,20 @@ test('Finance keeps an operation that became unclear while the discard question 
  S.pending={stage:'conflict'};
  const discard=asyncQuestionPart(source,'async()=>{if(S.pending?.unknown)fail(_householdText_finance_workspace_js("Ungeklärter Vorgang bleibt gesperrt."))','await refresh({force:true});}',environment);
  await assert.rejects(discard(),/Ungeklärter Vorgang bleibt gesperrt/);assert.equal(S.pending?.unknown,true);assert.equal(environment.refreshed,0);
+});
+// Found by review: every binding question goes through ask(), whose yes counts only under the access it was asked
+// under. Recognised receipt suggestions are not applied to a receipt that a denial cleared while the question was open.
+test('Finance drops recognised receipt suggestions when access ends during the replace question',async()=>{
+ const source=asyncQuestionSource();
+ const S={epoch:2,denied:false,receiptDraftChanged:true,receiptView:{source:{id:'receipt'}}},forms=[];let changes=0;
+ const environment={S,source:{id:'receipt'},result:{lines:[{name:'Brot'}]},_householdText_finance_workspace_js:text=>text,
+  HouseholdConfirm:()=>{S.epoch++;S.denied=true;S.receiptView=null;return Promise.resolve(true);},
+  receiptReviewForm:value=>forms.push(value),changed:()=>{changes++;}};
+ environment.ask=asyncQuestionPart(source,'async function ask(question){','}',environment);
+ const apply=asyncQuestionPart(source,'async()=>{const receipt=S.receiptView;if(S.receiptDraftChanged&&!await ask({title:_householdText_finance_workspace_js("Eigene ungespeicherte Belegpositionen durch diese tatsächlichen Erkennungsvorschläge ersetzen?")','changed();}',environment);
+ await apply();
+ assert.deepEqual({forms:forms.length,changes,receipt:S.receiptView},{forms:0,changes:0,receipt:null},'Nothing is applied after access ended');
+ S.epoch=3;S.denied=false;S.receiptView={source:{id:'receipt'}};environment.HouseholdConfirm=()=>Promise.resolve(true);
+ await apply();
+ assert.deepEqual({forms:forms.length,changes,lines:S.receiptView.source.lines?.length},{forms:1,changes:1,lines:1},'A yes under unchanged access applies the suggestions');
 });

@@ -447,6 +447,14 @@ async function checkFuelCapture(page) {
     await fuelCaptureReady(page, vehicle);
     await page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, counter, {timeout: 20000});
     must(true, 'The only vehicle and its counter are preselected without "Aktuellen Stand anzeigen"');
+    // Found by review: choosing "all vehicles" stays the user's choice; the preselection does not take it back after
+    // the refresh it starts.
+    const unfiltered = page.waitForResponse(response => { const url = new URL(response.url()); return captureAnswer(url) && !url.searchParams.get('vehicle'); });
+    await page.locator('#fm-vehicle').selectOption('');
+    await unfiltered;
+    await page.waitForFunction(() => document.querySelector('#fm-summary')?.getAttribute('aria-busy') !== 'true');
+    await page.waitForTimeout(1500);
+    must(await page.locator('#fm-vehicle').inputValue() === '', 'An explicit choice of all vehicles is kept after its refresh: ' + await page.locator('#fm-vehicle').inputValue());
   } finally {
     await page.unroute(captureAnswer, onlyVehicle);
   }
@@ -1586,8 +1594,13 @@ async function checkTodayUnsentBeyond(page) {
     await page.locator('#today-tasks .today-partial').waitFor();
     await ready();
     must(await resendNinth.count() === 1, 'A refresh whose tasks part fails keeps an unsent completion and its "Erneut versuchen"');
+    // The retry kept through both failures sends the same request again: one more send with the first key and body.
+    const ninthSends = () => sends.filter(send => send.id === ninth);
+    const firstNinth = ninthSends()[0], sentNinth = ninthSends().length;
     await resendNinth.click();
-    must(await resendNinth.waitFor({state: 'detached', timeout: 15000}).then(() => true, () => false), 'The kept retry sends the completion: ' + JSON.stringify(sends.filter(send => send.id === ninth).length) + ' ' + await row(ninth).innerText().catch(() => 'row gone'));
+    const detached = await resendNinth.waitFor({state: 'detached', timeout: 15000}).then(() => true, () => false);
+    const retried = ninthSends().slice(sentNinth);
+    must(detached && Boolean(firstNinth) && retried.length === 1 && retried[0].key === firstNinth.key && retried[0].body === firstNinth.body, 'The kept retry sends the completion once more with the same key and body: ' + JSON.stringify({sent: sentNinth, retried: retried.length, sameKey: retried[0]?.key === firstNinth?.key, sameBody: retried[0]?.body === firstNinth?.body}) + ' ' + await row(ninth).innerText().catch(() => 'row gone'));
     // Found by review: a saved completion reads as done at once, even when the refresh after it fails while another
     // completion is still held.
     const savedRow = crypto.randomUUID(), heldRow = crypto.randomUUID();

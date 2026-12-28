@@ -4099,3 +4099,19 @@ Checks:
 - Passed with all fixes: `today-unsent-beyond`, `today-layout`, `fuel-suggestions` and `fuel-capture` (137 checks, 10 axe scans), `npm test` (722 tests) and the localization check.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3 and 3 defects.
+
+## Werkbank redesign: review round 17 (2026-12-28)
+
+The local CodeRabbit review of 7ad2467, against `dev` at 013c28f, found four defects:
+
+- **Today, a retry kept through failed refreshes:** the check only required the "Erneut versuchen" control to leave, so a regression that dropped the kept completion without sending it would also pass. The check now records the sends first and requires exactly one more request with the first key and body.
+- **Shopping offline, view on focus:** a focus check rendered the saved copy again whenever one was retained, so after going back to the library a return to the window reopened the copy. The check now renders the copy only if its view was showing; otherwise the sections that were visible come back.
+- **Fuel, "Alle berechtigten Fahrzeuge":** with one active vehicle and archived ones, choosing all vehicles started a refresh after which the preselection chose the active vehicle again. A choice in the vehicle list now stays the user's; the preselection only sets the initial default, and an authorization change that rebuilds the vehicle list resets it.
+- **Finance, binding questions under ended access:** a replace question about recognised receipt suggestions applied them after the answer without rechecking, so a denial while it was open cleared the receipt and the callback failed on it. All finance questions that discard input or replace a draft now go through `ask()`, whose yes counts only while `S.epoch` and access are unchanged; both receipt actions also require the same receipt. The questions that recheck their own state after the answer (closing the editor, discarding a conflict, leaving the area, sealing a key) keep their direct checks.
+
+Checks:
+
+- New checks: a unit test that the library stays open on focus after leaving a copy, a unit test that recognised suggestions are not applied after access ended during the question, and flows checks for the kept retry and the explicit all-vehicles choice. Each failed with only its fix removed. For the retry, the removal sent nothing after the failed refreshes; a variant that changed the key was caught by the existing earlier check instead.
+- Passed with all fixes: `today-unsent-beyond`, `fuel-capture`, `fuel-counter-follows` and `expense-single` (111 checks, 7 axe scans), `npm test` (724 tests) and the localization check. One revert run first stopped before any check because the fixture's bootstrap timed out; it was run again.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3 and 4 defects.
