@@ -599,6 +599,12 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		if id, ok := row["module"].(string); ok {
 			if descriptor, found := s.Store.Module(id); found {
 				row["module"] = i18n.Text(locale, descriptor.Short)
+				// Name the collection as well, so a list, an item and a product with similar titles differ (F-N24).
+				if kind, ok := row["entity"].(string); ok {
+					if entity, found := descriptor.Entity(kind); found {
+						row["type"] = i18n.Text(locale, entity.Title)
+					}
+				}
 			}
 		}
 	}

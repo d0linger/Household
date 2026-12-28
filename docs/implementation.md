@@ -3635,6 +3635,206 @@ Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f, 7d649e
 - [x] The ninth local CodeRabbit review on b20b309 found nothing in 101 files. On b20b309, `npm test` passed (653 tests) and the documents browser check passed on a rebuilt OCR image against an isolated test database (124 checks, no console errors, no external requests). Gemini did not run.
 - [x] `npm test`: 589, 590, 592, 594, 595 and 597 tests pass after the six fixes, and `check-localization` is clear.
 
+## Werkbank redesign, Phase B (2026-12-24)
+
+Module flows of the approved direction B ("Werkbank"), as UI changes on the existing APIs. Each item has a check that failed on the previous build and passes on the new one; the commands ran against an isolated PostgreSQL test instance and a local server on a non-default port with the synthetic browser fixture.
+
+- [x] Shopping list: a checked row stays in place for 10 seconds with its own undo (the check is saved at once; undo sends the audited reverse check), a typed amount shows a recognition preview with "Erkannt hinzufügen" / "Als Text" that Enter never decides, the entry is a sticky panel from 1050px and a dock above the module rail up to 760px, the header holds one "Ich kaufe jetzt ein" and a "Listenaktionen" menu, a refused write compares "Dein Stand" with "Aktueller Stand", and collection exports sit below the list. The new `browser-werkbank-flows-check` (six shopping sections, German and English, 390 and 1440 px, axe) fails in every section on the previous build and passes after; `werkbank-design.test.cjs` adds five static tests (fail before, pass after). browser-expansion, shopping-reuse, shopping-catalog, shopping-checkout, shopping-merge, werkbank, a11y and the main browser check pass; `npm test` (632, which already included the fuel derivation test committed with the next line) and `go test ./internal/web` pass; the localization check is clear.
+- [x] Fuel capture: with one vehicle the capture page selects it and its counter, another vehicle reloads the counter at once, the field is called "Kilometerzähler", the currency is a named choice with EUR as default, two of quantity, unit price and amount show the third as the server derives it (exact product and rounded value), missing or refused inputs open a focused error summary linked to the fields, a missing review acknowledgement is answered at the first unticked hint, a saved fill-up says "Tankung gespeichert" with a link to the history, and receipt suggestions sit beside their fields, where "Alle Vorschläge übernehmen" fills only unambiguous values and never submits. UI only, on the existing fuel module API; no fuel Go file changed. `fuel-module-values.test.cjs` adds a derivation test (fails before, passes after). The new flows sections fuel-capture and fuel-suggestions (German and English, 390 and 1440 px, axe) fail on the previous build and pass after; fuel-overview passes; browser-fuel-module passes FU01 to FU11 and stops at FU12 because this host has no local OCR worker. The suggestions section answers the capture job requests with a synthetic proposal inside the browser; the real OCR path is covered only by FU12 and FU13 in CI.
+- [ ] On the capture page the fuel navigation still marks "Verlauf" as current (`internal/web/workspace_navigation_operational.go`); that navigation belongs to the open fuel pull request and was not changed here.
+- [x] Series editor and expense split (F-N09, F-N13): time zone, catch-up date, the older-occurrences acknowledgement and the DST note sit behind one disclosure that opens when it matters, preview and save share one action group with a single primary action, preview dates use one format, and an input change after a preview says so above the buttons; the first category line of a new expense takes the whole amount and follows the total until it is edited or a second line exists. The category button's accessible name now starts with its visible text. The new flows sections chores-series and expense-single (German and English, 390 and 1440 px, axe) fail on the previous build and pass after; browser-chores-workspace and browser-expense-editor pass; the chores editor polish helper (normally run inside browser-module-polish, which needs the suite's container stack) passes when called directly against the local server: 62 checks as the suite calls it, 102 with its persist path, which now opens the disclosure before it sets the time zone.
+- [x] Review slips (fuel save, finishing a purchase, finishing cooking, booking consumption): the existing review panels and the cooking finish confirmation read as review slips (dashed receipt rows, the binding action last, stacked first on phones), and an unclear answer (no answer, 502 or 504) shows "Ergebnis unklar" with "Gleiche Übermittlung wiederholen", which sends the stored request again with the same idempotency key and a byte-identical body while editing stays locked; a server error that saved nothing says "Nicht gespeichert." with "Erneut versuchen". The checkout request helper now keeps the HTTP status of a refused answer. The fuel-capture flows section and the browser-shopping-checkout, browser-cooking and browser-cooking-stock checks gained lost-answer cases (the request reaches the server and the browser receives 504); they fail on the previous build and pass after. In browser-cooking-stock the lost answer was simulated as 503; since the shared pending pattern 503 means "not saved", the check now first answers 503 without reaching the server and then 504 after the booking was saved, and still requires the same key and body for every attempt. A phone guard in browser-shopping-checkout (stacked slip actions keep their natural height) failed on the first build of this change and passes after its fix; the werkbank browser check passes; `npm test` passes after the localization test's pin on the finish confirmation was updated to the slip rows (servings and civil date still formatted naturally).
+- [x] Cooking: the current step sits on the navy data surface with every surface token remapped (including `--paper-material` and `--display-ink`, which still carried the light paper values inside the step), its instruction is set at up to 30px, the ingredient checklist sits beside it from 1050px, a new timer shows "Wird gestartet …" at once beside the confirmed timers, and the consumption batch choice marks batches past their date ("Abgelaufen", or "Verbrauchsdatum überschritten" for a use-by date, against the household day the batch list already returns). Finishing already booked nothing in the pantry, and consume or skip per ingredient with a reason on deviation already existed; both are unchanged. browser-cooking gained the timer pending case and, in its German/English × 1440/320 × four-theme matrix with its axe scans, assertions for the data surface, the layout and the step size: on the previous build the timer case times out (no pending row), and with that case left out the matrix fails at the data surface; on the new build it passes (188 checks, 20 axe scans). A unit test for the batch marker in `localization.test.cjs` fails before and passes after; browser-cooking-stock passes.
+- [x] Design detector pass over the files this batch changed (`impeccable detect`): four findings came from this batch and are fixed: side stripes on the unclear-outcome notice and the fuel suggestion (now a full 2px warning frame and a 1px line frame) and two type sizes off the DESIGN.md ramp (13px slip labels to 14px, an 18px pending timer text to 16px). After the fix the detector no longer reports those lines; the remaining findings in these files predate the batch, and the template colour findings come from the detector reading `{{index .Asset …}}` stylesheet links it cannot resolve. flows fuel-suggestions and fuel-capture, browser-shopping-checkout (with its phone height guard) and browser-cooking pass on the fixed build.
+- [x] Today per direction B: from 1050px the main column holds "In Arbeit" (one card; its cooking and shopping parts keep their own states and are headed h3 under the group's h2) and the tasks, and notifications, meals and finances form the side column; below 1050px the side column follows in the same DOM order. Completed tasks of the day sit in a closed "Heute erledigt (n)" disclosure ("6+" for a cut list) whose element stays in the page, so an opened disclosure stays open while Today reloads. Overdue tasks now carry an `overdue` flag from `todayTasks` (due before the household day; the order still follows the due time of the query), and their meta is set in the warning colour. Section titles are unchanged ("Deine Aufgaben", "Für dich", "Heute auf dem Tisch"), and the shopping part still shows one list's items, not B's list rows. Tests that failed before and pass after: `TestTodayTasksUsesHouseholdCivilDayAndBoundedOwnedContract` (overdue flag; did not compile before), two `today.test.cjs` cases (disclosure count, overdue model; 8/10 before, 10/10 after), the new flows section `today-layout` (German and English at 1440 and 390 with axe: grouping, column placement, no overflow, overdue meta colour and weight, and the disclosure staying open and recounting after "Aktualisieren" reloads Today; before it fails at the grouping, and copies without the earlier assertions fail at the overdue mark and at the disclosure), and the first-run probe in browser-werkbank, now at seven widths including 1050 with sized link and art, grouping, side column placement and no overflow (fails at 1440 before; the full check passes after, 453 checks, 56 axe scans). `npm test` passes (635), and the Today integration tests (`go test -tags integration ./internal/web -run TestToday`) pass against the isolated worker database.
+- [x] Raw machine values (F-N10 rest): the checkout review slip names planned quantities in the page format ("Plan: 2 Stück", as the change review above it already did), the consumption review names one serving in the singular ("1.000000 tatsächliche Portion"; the fixed-scale exact amounts stay on purpose) and its cooking date as a civil date, and fuel records show `*_on` dates and `*_at` instants in the page language, so capture jobs read "24.12.2026, 23:11 · Zur Prüfung bereit" instead of the ISO time and state code. The vehicle record page (`/m/fuel/vehicles/{id}`, the generic detail page) showed no ISO dates in a probe on the previous build either, so the remaining F-N10 report pointed at the fuel workspace labels fixed here. Assertions that failed on the previous build and pass now: browser-shopping-checkout (plan lines; 45 checks), browser-cooking-stock (singular and civil date; 37 checks) and the flows section fuel-suggestions (capture job labels in German and English; 32 checks, 2 axe scans). These runs used a build that also contained the household-zone change of the next entry; `npm test` passes.
+- [x] Record dates in the household zone (G116.17): `localDate` in `app.js` no longer pins Europe/Vienna. A civil date (`YYYY-MM-DD`) is formatted as its own day (UTC), and an instant uses the zone the page root names in `data-timezone`; `page.html` sets that attribute only when the page knows the household zone (today the module list and record pages), and an unknown or missing zone falls back to the former default. A `localization.test.cjs` case (New York and Tokyo instants, a civil date, missing and invalid zones) fails on the pinned implementation and passes now; `TestPageRootNamesTheHouseholdZoneOnlyWhenKnown` fails without the attribute and passes with it. `go test ./internal/web`, `npm test` and the main browser check (128 checks) pass.
+- [x] The axe scans of the ten browser scripts this batch touched without the `wcag21a` tag now include it (cooking, cooking-stock, expansion, navigation-tray, settings-security-language, shopping-catalog, shopping-checkout, shopping-extensions, shopping-reuse, theme). Eight pass locally with the tag (cooking 188 checks, cooking-stock 37, shopping-checkout 45, shopping-catalog 31, shopping-reuse 18, navigation-tray 449, shopping-extensions and expansion exit 0); theme and settings-security-language need the browser suite's private session handoff and stop before any check outside it, so they run only in the suite. Thirty scripts keep their own tag lists without `wcag21a`: audit, backup, chores-workspace, documents-notifications, expense-editor, finance-notifications, fuel-notifications, fuel-overview, ingredient-pantry, mealplan-extensions, mealplan-notifications, meters-notifications, meters-workspace, module-polish, notification-settings, pantry-batches, pantry, pantry-daily, pantry-replenishment, pantry-suggestions, pantry-waste, planning, planning-demand, planning-participants, planning-purchases, planning-suggestions, recipe-expansion, reservations, shopping-merge and warm-midnight.
+- [x] Load confirmations are for screen readers only (item 6, F-N12 status chatter): in `app.js` (report status), chores, documents and meters workspaces, the expense editor, finance reference search and source moves, ingredient catalog, consumption booking, own leftovers, push device, recipe find, recipe insights and the recipe editor, a message that only says something was loaded stays in its live region but is visually hidden (`sr-only`); the same writer shows the region again for loading notes, failures, empty results, save results and informative hints (for example the first page of finance source moves, the pantry history completeness notes and the leftovers context note stay visible). The new flows section `quiet-loads` (chores, documents deadlines, meters, recipe find and the new expense entry, in German at 1440 and English at 390, with axe) fails on the previous build at the chores workspace and passes now (18 checks); `recipe-expansion.test.cjs` now models `classList` in its element fake and asserts the quiet page confirmation (fails on the previous `recipe-find.js`, passes now). Module checks pass on the new build: chores-workspace (78), meters-workspace, expense-editor (44), finance-workspace, cooking-stock, ingredient-pantry, recipe-expansion and recipe-workspace. documents-workspace ("Actual local PDF processing failed") and pantry-extensions ("Required PA13 positive needs an explicit real off-staging product code") stop at local prerequisites on the previous build as well. `npm test` passes (636).
+- [x] Time zones in copy and zero-minute noise (F-N12 rest): a new `HouseholdZone` helper in `app.js` names a zone only when it differs from the device's own zone; chores workspace (due-task heading, schedule and series labels), finance context line, fuel list status, fuel overview status (now also a formatted date), pantry priority status, pantry waste (posting date and period, now formatted dates), pantry history ("Bis zum Tagesende."), planning demand and planning notifications use it. Labelled zone fields and facts (series editor, its change preview, backup schedule) keep the IANA name. `planning.js` leaves zero totals out of the day effort line, so an empty day shows none. Tests: two new `werkbank-design.test.cjs` cases (zone helper for a device in and outside the household zone; effort line) fail on the previous files and pass now; the new flows section `zone-copy` (chores today, pantry priority and fuel overview, device in the household zone in German at 1440 and a device in America/New_York in English at 390, with axe) fails on the previous build ("Fällige Aufgaben · Europe/Vienna") and passes now (22 checks, 2 axe). `browser-pantry-check.cjs` now expects the zone on the historic pantry date only for a device in another zone. Module checks on the new build: chores-workspace, pantry (27), pantry-daily (36), pantry-waste (31), fuel-overview, planning-demand and planning (44, after the locator fix below) pass; fuel-module stops at local OCR ("Actual local OCR is configured for receipt/png") and mealplan-notifications needs the suite's private session handoff. `npm test` passes (638). Not changed: the offline manager's locked-state note on the settings page ("Aktuelle Anmeldung prüfen, bevor gespeicherte Namen angezeigt werden."), which the audit saw beside the device-save message; it is guidance, not a load confirmation, and needs a wording or placement decision.
+- [x] `browser-planning-check.cjs` followed the plan detail's parent link by its old name "← Zur Wochenplanung"; the Werkbank token commit removed the arrow from workspace parent links, so the check timed out (it fails the same way on the build before the F-N12 change). It now follows "Zur Wochenplanung" and passes (44 checks, 4 axe).
+- [x] F-N12 follow-up after a crawl: a probe over the audit's 54 non-record pages with the browser in the household zone (scratch script, not committed) found zones the first pass missed. The reservation expiry, the planning suggestions' observed line, the repurchase summary ("Kaufdaten in …", with a new zone-free variant), chores slot times (compared with the household zone before, now with the device zone) and pantry correction times now go through `HouseholdZone`. A new static guard in `werkbank-design.test.cjs` (a literal joined to a zone value must sit in a `HouseholdZone` fallback; `today.js` and `planning-calendar.js`, which names the device zone of a calendar expiry on purpose, are exempt) fails on the previous files and passes now. After the change the crawl finds zone IDs only as labelled values (backup schedule note, the series editor's IANA help example, meter register facts and the meter capture's "Gerätezeitzone" help) and no visible "… geladen." confirmation (one fuel capture hint ends in "neu geladen."). `browser-reservations-check.cjs` now expects the zone on the proposed expiry and on receipts only for a browser in another zone. Runs on the new build: zone-copy (22 checks), chores-workspace, pantry, planning, pantry-suggestions and reservations pass; shopping-reuse failed once at its draft-conflict timing step and passed on rerun, as on the previous build.
+- [x] Final combined runs for this batch on a build of 74b90db: `browser-check.cjs` 128 checks; `browser-werkbank-check.cjs` 453 checks and 56 axe scans (a first run stopped when the fuel page hit a database statement timeout under host load; the rerun passed); `browser-werkbank-flows-check.cjs` with all thirteen sections in one session 237 checks and 28 axe scans. `shopping-extensions` run directly after `expansion` on one fixture fails with "Actual watched-list digest did not appear within the existing90s budget" on this build and also on the build and scripts before the shopping redesign (1f97b84), so the order dependence predates this batch; CI runs that check in its own workflow, not after `expansion`. The quick local validation (localization, 639 Node tests, workflow and CI-mirror checks, gofmt, Go unit tests, golangci-lint and the Linux vet and unit run) passes on 74b90db.
+- [ ] Search results do not name their parent (for example the shopping list of an item): `core.search_documents` stores only title and body, and no core contract supplies a parent context. A clean solution needs a stored context (a migration, not allowed in this batch) or a module search-context contract used by the search page; reading another module's tables from core would break the module boundary. Deferred.
+- [ ] Not done in this batch: the wcag21a axe tag in the thirty browser scripts listed above (the brief asks for it only in touched scripts when tag lists are per script) and the offline manager note on the settings page (F-N12).
+- [ ] shopping-extensions failed twice when it ran after browser-expansion against the same server (the watched-list digest did not arrive within its 90-second wait). It passes alone and after shopping-merge and a11y, on the previous and the new build. The cause is not established.
+
+### Review of 12954f4 (2026-12-25)
+
+Ten review findings on this batch, each confirmed in the code first. Each fix has a test that fails on a build of 12954f4 and passes after; the browser runs used an isolated worker PostgreSQL instance and a local server on a non-default port with the synthetic fixture.
+
+- [x] Cooking finish: an answered finish (first send or repeat) is settled even when the reload after it fails; the page says "Zubereitung bestätigt." and offers the saved-state review. Before, the unclear slip stayed with a repeat button that no longer worked, or appeared after a confirmed finish. "Gespeicherten Stand laden und prüfen" now stays beside the unclear slip, a reload that still finds the session active keeps the slip and the editing lock, and a refused repeat keeps editing locked until the saved state is loaded. browser-cooking gained four cases; each fails on the previous build (the later ones were reached with temporary copies that leave the earlier failing case out), and the check passes after (198 checks, 20 axe scans).
+- [x] Record deletion: the delete button is marked busy instead of disabled, so focus stays on it while the deletion runs and after a failure. browser-werkbank holds a deletion and fails it with 503; it fails on the previous build and passes after (461 checks, 56 axe scans).
+- [x] Finance workspace: the discard question no longer intercepts downloads, links that open a new tab, or middle and modified clicks. New case in `finance-workspace-navigation.test.cjs` (5/6 before, 6/6 after).
+- [x] Navigation tray and appearance dialog: a backdrop press no longer closes them while the appearance choice is unsaved (`data-unsaved` on the form) or being saved (`aria-busy` inside the dialog). `theme.test.cjs` and `werkbank-design.test.cjs` (57/59 before, 59/59 after) and browser-werkbank (tray and public dialog; on the previous build reached with a temporary copy, because the deletion case fails first) fail before and pass after; navigation-tray passes (449 checks).
+- [x] Shopping, unanswered writes: a write without an answer (20-second timeout, lost connection, 502/504) says "Nicht bestätigt. Vielleicht schon gespeichert." instead of the browser's abort text, in add, merge and the shopping claim (one request helper serves all three; the new test drives the add). The quick add keeps its key for an unchanged resend, asks "Weiteren Artikel hinzufügen?" before a changed input becomes another item, and reloads the list quietly. Add errors now appear in the form's own message box; before, they went into the favourites select's reference error box inside a closed panel, so none was visible. New flows section `shopping-timeout` (fake clock past the 20 seconds); fails before, passes after.
+- [x] Shopping, double tap: another tap on the same item within 400 ms after a confirmed write is ignored, so the second tap of a double tap no longer reverses the check. New flows section `shopping-double-tap`; fails before, passes after. shopping-conflict, browser-expansion and shopping-reuse undid at machine speed right after a confirmed check; they now wait 450 ms, as a person would.
+- [x] Shopping, stale rows: a reload that settles an unconfirmed write repaints its row and status even when the list itself is unchanged. New flows section `shopping-stale-row`; fails before, passes after.
+- [x] Fuel capture: after a vehicle change a new entry takes the new vehicle's counter even when other fields are already filled in; a counter someone chose stays theirs. New flows section `fuel-counter-follows`; fails before, passes after.
+- [x] Today: an unsent completion whose chore lies beyond the six rows Today shows keeps a row with "Erneut versuchen" or "Erneut senden" and is dropped only when the chore is no longer open (missing from a complete list, or among today's completed chores); a held completion keeps its "Rückgängig" row when a refresh moves its chore beyond the six rows. New flows section `today-unsent-beyond` (Today stubbed with synthetic chores); fails before, passes after.
+- [x] `TestTodayOpenTasksCarryCompletionFacts` now requires the completed task in Today's completed section and checks every completed item. With the completed items removed in a temporary variant, the previous assertion passes and the new one fails; the test passes against the isolated worker database (two earlier runs passed every assertion and then hit the fixture's 20-second cleanup timeout under host load).
+- [x] Final runs on a build of c2005d5 (the later commits change no embedded asset), against the isolated worker database: `browser-werkbank-flows-check.cjs` with all eighteen sections in one session 266 checks and 32 axe scans; cooking 198 checks and 20 axe scans; werkbank 461 and 56; navigation-tray 449 and 16; `browser-check.cjs` 128 checks; theme 204 checks and 60 axe scans (a local helper prepares what the suite provides: the session handoff and three synthetic items on the first shopping list, as docs/testing.md requires; of two earlier runs, one lacked those items and one lost a fuel page load to a 15-second server response under host load); expansion 36 and 2; shopping-reuse 18 and 4; shopping-merge 13 and 2; shopping-catalog 31 and 3; shopping-checkout 45 and 5; shopping-repurchase 7 checks; cooking-stock 37 and 5; fuel-overview 15 and 2; shopping-extensions 37 and 3 on its own fixture (as in CI, not after expansion). The first attempt at the first group of checks stopped in the fixture setup (audit trigger installation timed out under host load); the rerun was clean. The quick local validation (localization, 642 Node tests, workflow and CI-mirror checks, gofmt, Go unit tests, golangci-lint with 0 issues and the Linux vet and unit run) passes on the final tree.
+- [x] `browser-finance-workspace-check.cjs` does not pass on this machine, on 12954f4 or after: its first pane waits for "Haushaltszeitzone" in the finance context, which since the time-zone change (31c8f9c) appears only when the device zone differs from the household zone, and here both are Europe/Vienna. With every browser context set to America/New_York by a local wrapper (the check itself unchanged), it passes on the final build with 302 checks and 16 axe scans. The check's wait is outside the reviewed code paths and was not changed. Resolved later by 8468077, which runs every context of the check in America/New_York so that the device zone differs from the household zone. On this branch the check passed on 1b9fc0c's successors (302 checks, 16 axe scans, on 6cea649's working tree and on c608367).
+- [ ] Not run: `browser-settings-security-language-check.cjs` accepts only the suite's own review stack (manifest with the shared test database on 55434 and port 8101), which this worker must not use.
+- [ ] Not changed: `HouseholdConfirm` returns focus to its opener only when the opener is enabled (it retries once after the answer settles). The delete handler no longer disables its opener (finding 2); push-device and pantry-batches still disable theirs while the question is open. Outside the findings' code paths; not audited further.
+
+## Werkbank redesign merged with `dev` (2026-12-28)
+
+The Werkbank branch (`feat/werkbank-redesign` at 8468077) merged with frontend batch 2 at 60c5691, which contains `dev` a6b35e1, on the new branch `feat/werkbank-dev`. Twelve files conflicted. Where the two sides disagreed, the merge keeps batch 2's behavior and W8's design:
+
+- **Mark:** `icons.svg` keeps `dev`'s four marks and their `house-mark` drawing, and adds W8's seven symbols (`arrow-left`, `check`, `chevron-right`, `external-link`, `plus`, `refresh`, `undo`). `page.html` keeps `dev`'s logo template, favicon set and `brand-mark.js`. DESIGN.md names the Household mark and keeps W8's sentence about the sidebar sprig. The old H/H mark does not return.
+- **Shared confirmation dialog:** W8 requires `HouseholdConfirm` for every binding question. In the documents workspace, batch 2 had added three native questions. Clearing the selection, replacing the rule editor and keeping drafts before a reload now ask in the shared dialog too. They wait for its answer, so:
+  - clearing the selection reads the open batch form again once the dialog closes;
+  - the rule editor opens nothing in a view that a reload has replaced.
+- **Documents tests:** the tests give the shipped script an awaited `HouseholdConfirm` that records each dialog title, and a native `confirm` that fails the test if called. Their fake DOM element gained `classList`, which W8's screen-reader-only status uses.
+- **No eyebrows (F-N16):** `dev` added an eyebrow to the meters report page and to the new password-change template. Both are removed, and `dev`'s retired-meters notice stays.
+- **Fuel OCR suggestions:** W8's apply buttons already show odometer candidates with `V.exact`, as batch 2's display did. The now unused `fuelCaptureCandidateText` is removed, and its test checks `V.exact` directly, with the same values.
+- **Shopping test:** W8 gave the shopping list `load` a third parameter. Batch 2's abort test now finds the function by its first two parameters. Without batch 2's abort fix it still fails, and with the fix it passes.
+- **Other files:** `package.json` runs both new test files. `browser-check.cjs` switches the theme with W8's appearance control, then runs batch 2's brand-mark pass. The localization catalog is regenerated from the merged `internal/i18n` sources, and the implementation record keeps both histories.
+
+### Local review of the merged Werkbank branch (2026-12-28)
+
+Gemini did not run: its CLI needs a browser sign-in. The local CodeRabbit review of 1bb7070 against 60c5691 covered 121 files and found four issues. All four are fixed, each with a test that fails without the fix; the two Today findings share one fix:
+
+- **Appearance during a required password change:** that page uses the public layout without the navigation tray, so it had no appearance dialog. It now renders the public dialog, and `TestPagesRenderOneAppearanceControl` has a case for it.
+- **Today after an ended session:** a completion refused with 401 reloads nothing. The row stayed struck through as pending, and the sign-in link stayed inside a hidden notice. The row now repaints as open, and the notice with its link shows.
+- **Shopping conflict panel:** writes for different items overlap since W8, but they shared one conflict panel. The panel now belongs to the item whose write was refused. Another item's confirmed write leaves it open, and a newer conflict supersedes a comparison that is still loading.
+
+The two browser checks (`shopping-conflict-owner` and the 401 step in `today-unsent-beyond`) ran locally with `shopping-conflict` against a task-owned review server on 8101 and its own PostgreSQL container: 27 checks and 3 axe scans passed. Against the unfixed scripts, both checks failed.
+
+The second local CodeRabbit round on 701cdaf found four more issues. All four are fixed:
+
+- **44px link targets:** the Werkbank browser check took a link 24px wide as meeting the 44px target. It now requires 44px in both directions. That stricter check found one link short of it: "Stock" at 42px in the English pantry workspace navigation. Back links, text actions and workspace navigation and action links now have a 44px minimum width, which the design test pins.
+- **Fuel amount derivation:** a new operation, another record or a lock resets the form, but the derived amount kept its old calculation. The note now recalculates on every reset of the form, and when the defaults set the fuel unit.
+- **Cooking finish repeat:** a repeat of an unclear finish that failed with a 5xx error used to clear the unclear state, though the first request could still have committed. Such a repeat now keeps the review slip and the lock, and says that the first submission is still unclear. A definite refusal still releases the lock as before.
+- **Expense undo:** undoing the removal of a line that followed the total brought back its old amount. Restored as the only line, it now takes the current total and keeps following it. Next to other lines, it keeps its own amount.
+
+Browser checks ran locally against the task-owned review server:
+
+- `browser-werkbank-check`: 461 checks and 56 axe scans.
+- Flows sections `fuel-capture` and `expense-single`: 54 checks and 5 axe scans.
+- `browser-cooking-check`: 199 checks and 20 accessibility scans.
+
+All passed. Run against the unfixed scripts, each of the three new behavior checks failed.
+
+The third local round on 4fd755a found five issues. Before fixing them, every code path with the same pattern was checked, and four more places had the same defect. All are fixed:
+
+- **Shopping write order:** a check or reopen answer that arrived after a reload had shown a newer version replaced that version. The answer now changes only a loaded row that is not newer than itself. For a row outside the loaded records, the reconciliation brings the completion count, so the count can no longer go negative.
+- **A failed retry after a lost answer:** an earlier request may already be saved, so a later 5xx answer settles nothing. The cooking stock booking, the shopping checkout, shopping item writes, shopping adds and Today completions now stay unclear through such a retry. The cooking finish was fixed in round 2. The chores workspace already behaved this way, and fuel keeps any failed execution unclear.
+- **Recovered fuel confirmation:** after a reload, a confirmed capture has no capture row, so its kind is unknown. Its receipt stays generic and links no fill-up history, because it may have been a photo reading.
+- **Expense first line:** a category chosen before the total now follows the total once it is entered.
+
+New browser checks cover:
+
+- the write order, a failed Today resend and the recovered fuel confirmation (new flows sections);
+- a category chosen before the total (in `expense-single`);
+- a failed retry in the cooking stock and checkout checks.
+
+They ran against the task-owned review server:
+
+- the flows sections: 38 checks and 3 axe scans;
+- `browser-cooking-stock-check`: 38 checks;
+- `browser-shopping-checkout-check`: 46 checks.
+
+All passed. Later, each round 3 fix was reverted on its own, with every other change in place, and its check failed. The Today check first timed out there; it now reports through its own message. The shopping add fix had no check of its own. `shopping-timeout` now covers it: a resend of an unclear add that fails with 503 stays unconfirmed. That check fails without the fix.
+
+The fourth local round on 1aefc55 found three issues. Two were real and are fixed:
+
+- **Today, refresh during a hold:** a refresh cleared the rows while a completion waited in its 10-second window, so a slow load could send it while "Rückgängig" was gone. While a completion waits, a refresh now loads quietly and keeps the rows.
+- **Today, undo after changed facts:** an undo always offered "Erledigt", even when a refresh meanwhile gave the task an open required step. The row now follows the current facts and leads to "Abarbeiten" or "Ansehen".
+
+The third finding, that the fuel amount labels name EUR beside a currency choice, does not hold. Every currency-bearing fuel action replaces those labels at load time with "Betrag in der angegebenen Währung" and "Preis je Einheit in der angegebenen Währung · optional". `fuel-capture` now checks that.
+
+The flows sections `today-unsent-beyond` and `fuel-capture` passed against the review server: 50 checks and 4 axe scans. Against the unfixed Today script, the refresh check failed. That run stopped at the refresh check, so the undo check was verified later: with only the undo fix reverted, it fails.
+
+The fifth local round on 4cf204b found five issues, and all are fixed:
+
+- **Today, failed refresh during a hold:** a failed load, or one whose tasks part failed, removed the row while its completion still waited. Unless the server refused the session, the tasks section now keeps its rows, including "Rückgängig", while a completion waits.
+- **Shopping, reconciled check:** a check whose answer was lost and that a later load confirmed moved straight to the completed list without its 10-second undo. It now keeps the undo, as a confirmed answer does.
+- **Cooking, settled repeat:** a repeat that settled the finish left the earlier "still unclear" error visible. It is now hidden before the session reloads. A failed reload still shows its own error.
+- **Fuel, automatic counter:** after a vehicle change, the counter picked for a fill-up must cover its date. A past date now takes the counter that was open then. If no single counter fits, none is picked.
+- **Flows script:** a `HOUSEHOLD_WERKBANK_FLOWS` value that names no section fails, instead of passing without a check.
+
+Each fix has a browser check:
+
+- `today-unsent-beyond`: a failed refresh, then a failed tasks part;
+- `shopping-undo`: a lost check that a reload confirms;
+- `fuel-counter-follows`: a vehicle with a closed and a current counter;
+- `browser-cooking-check`: the error state at the reload after a settled repeat.
+
+All passed against the review server. The flows sections ran 41 checks and 4 axe scans. Against the unfixed scripts, the first new check of each section failed. The second Today check, a failed tasks part, was verified later with only its own change reverted, and it fails too.
+
+The sixth local round on 8b696d4 found seven issues. The six that W8 introduced are fixed. Fixing the defaults one also exposed an older fault, the second item:
+
+- **Fuel, automatic counter:** one rule now picks a new entry's counter: the vehicle's counter that covers the entry date. It runs when the options load, when the user or the defaults change the vehicle, and when the date changes. A counter the user chose stays.
+- **Fuel, defaults vehicle:** the defaults path also had an older fault. A running request disables the filter fieldset, and `FormData` skips disabled fields, so the view loaded for the default vehicle named no vehicle. `filterQuery` now reads the filter as if enabled.
+- **Fuel, currencies:** the currency choice offers every ISO currency the browser knows after the common ones, as the earlier text field allowed.
+- **Lists, export:** the CSV export ignores the search, so it stays on a search without matches. It is hidden only when the entity has no records and no search.
+- **Shopping, entry panel:** the sticky panel is bounded to the viewport and scrolls inside, so its lower fields stay reachable.
+- **Write-order check:** it now waits until the page has applied the newer reload before it releases the older answer.
+
+The seventh finding does not belong to W8: the upload in the documents workspace resets drafts typed while it runs. That reset is older than W8, so it stays for a separate change.
+
+New checks:
+
+- `fuel-counter-follows`: a date change, a counter the user chose, and defaults that switch the vehicle;
+- `fuel-capture`: AUD and CAD are offered;
+- `shopping-export`: a search without matches keeps the export;
+- `werkbank-design.test.cjs`: the panel's bound.
+
+`shopping-export`, `shopping-write-order`, `fuel-counter-follows`, `fuel-capture` and `shopping-layout` passed: 71 checks and 8 axe scans. Each fix was then reverted on its own, and its check failed.
+
+The seventh local round on de6a04a found four issues, all W8's, and all are fixed:
+
+- **Today:** a refresh can show a waiting completion's task as done elsewhere, which removes its row and its "Rückgängig". Such a refresh now cancels the waiting completion and says that the task changed meanwhile.
+- **Fuel, abandon:** abandoning an unclear fill-up that the server had accepted now reloads the selection, as the execute and status paths do.
+- **Fuel, originals:** an ended session or lost scope while a capture job's originals load now shows its error. Before, the workspace locked silently. Other failures of that optional request still keep the link to the original.
+- **Fuel, first load:** the automatic counter now follows after every field default is set, so it sees the entry date.
+
+New checks:
+
+- `today-unsent-beyond`: a refresh showing the task done elsewhere sends nothing;
+- `fuel-recovered-capture`: the abandon receipt and reload;
+- `fuel-suggestions`: a 401 while the originals load;
+- `fuel-counter-follows`: on the first load, two counters that both cover today leave the counter open.
+
+All four sections passed, and each check failed with only its own fix reverted.
+
+The eighth local round on b2094cf found four more issues. Three sat on code that earlier rounds had added. So instead of a ninth round, each state machine got one written rule, applied in one place:
+
+- **Today:** a held completion owns its row until it settles: saved, refused, undone, signed out, or its task gone. A failed or partial refresh now keeps the row and its retry for unsent completions too, not only for waiting ones.
+- **Shopping:** a write keeps the row as it sent it. A conflict compares that row with the current one, not a row a reload brought since. An answer for an older version that a newer household state supersedes announces that state instead of its own result.
+- **Fuel:** one owner decides a new entry's counter: the user, the defaults, the automatic rule, or none. Only an automatic choice, or an empty one nobody owns, is re-derived. A form reset clears the owner. A counter the defaults put in therefore stays through a later refresh.
+
+New checks:
+
+- `today-unsent-beyond`: a failed and a partial refresh keep "Erneut versuchen";
+- `shopping-write-order`: the announcement for the superseded answer, and a conflict after a reload that compares the name as sent;
+- `fuel-counter-follows`: a default counter stays after a window focus reloads the options.
+
+The four sections passed: 78 checks and 5 axe scans. Each check failed with only its own change reverted; the Today partial-refresh check got a run of its own.
+
+One more local round measured the sweep on cfe77f5. It found five issues, all W8's, and all are fixed:
+
+- **Delete question:** two presses before the asynchronous question opens now ask once. Cancelling leaves no second question.
+- **Flows runner:** it now accepts only its own section names, so a name such as `toString` no longer passes without running any section.
+- **Shopping:** the undo window follows the row that stays on screen. A late answer whose newer version is still checked keeps "Rückgängig".
+- **Fuel counter:** a counter that the automatic rule picks after its predecessor left the refreshed options is marked ready, so the form accepts it.
+- **Fuel timestamps:** instants read in the household zone, which the page names. An unknown zone keeps the ISO text.
+
+New checks:
+
+- `browser-werkbank-check.cjs`: two quick presses on delete;
+- `shopping-write-order`: the undo window kept;
+- `fuel-counter-follows`: a replacement counter that is ready;
+- a new `fuel-instant-zone` section, which reads a capture job's time on a device in another zone.
+
+The runner check was run directly: before the fix, `HOUSEHOLD_WERKBANK_FLOWS=toString` went on to sign in, and now it stops with "Unknown Werkbank flow section".
+
+All sections passed, and the full Werkbank browser check passed: 462 checks and 56 axe scans. Each browser check failed with only its own fix reverted.
+
+This round still found defects in the shopping and fuel state, so the sweep has not yet converged there. The round that counts as clean runs after `dev`, with batch 2, is merged into this branch.
+
 ## Dependency audit and pgx 5.14.1 (2026-12-28)
 
 Branch `build/pgx-5.14.1`, from `dev` a6b35e1. `docs/dependencies.md` ("Dependency audit and pgx security update on 28 December 2026" and "Alpine 3.25 and restic 0.20") records the audit, the advisories and the restic check.
@@ -3683,6 +3883,45 @@ CodeRabbit's review of 5d9e578 found three issues in the first review's fixes. A
 
 Each fix has a unit test in `documents-workspace-navigation.test.cjs` or `planning.test.cjs`, and each test failed with only its fix reverted. `npm test` passed (661 tests), as did the localization check and `go test ./internal/web`. The planning browser check passed against a task-owned server: 44 checks and 4 axe scans.
 
+## Werkbank redesign merged with frontend integrity batch 2 (2026-12-28)
+
+This branch merges `fix/frontend-integrity` at 4f49480, the head of PR #66 to `dev`, so that the Werkbank review continues on the combined code. Two conflicts were resolved by hand:
+
+- **Documents archive:** the Werkbank keeps its own archive question and adds batch 2's question for unsaved drafts. Both are shared dialogs (`HouseholdConfirm`), not native `confirm()`. A confirmed archive clears both draft flags, as in batch 2. Batch 2's unit test now expects the Werkbank's title "Dokument archivieren?".
+- **This record:** both sides' sections are kept.
+
+After the merge, no native `confirm()` is left in the scripts. The only `confirm(` calls are cooking.js's own dialog helper. The rebuilt i18n catalog matched the merged one. `npm test` passed (705 tests), as did the localization check and `go test ./internal/web ./internal/i18n`.
+
+## Werkbank redesign: review round 10 and the asynchronous questions (2026-12-28)
+
+The review base moved off 60c5691 to 4f49480, the head of batch 2, which this branch merged in 1b9fc0c. The local CodeRabbit review of 1b9fc0c against that base found four defects, all introduced by the Werkbank:
+
+- **Today, a saved completion while another is held:** a success removed the write but left the row at "Wird gespeichert …" when the refresh after it failed. The row now reads "Erledigt" at once.
+- **Today, a refused resend of an unclear completion:** it said "Nicht gespeichert", although the first send may have been saved. It now says the completion is unconfirmed and may already be saved, with a sign-in hint for 401.
+- **Fuel, the automatic counter:** a reference search can narrow the counter list, and the automatic rule could then select a counter without an option, leaving the field empty but marked ready. The counter gets its option back before it is selected.
+- **Finance, a denial while the discard question is open:** see below.
+
+The finance finding shows a class of defect. Native `confirm()` blocked all scripts; the shared dialog (`HouseholdConfirm`) is asynchronous, so timers, running requests and focus or lock events can change state while it is open. A read-only audit covered all 42 question sites in 11 files: 35 re-check what they need, or act only on state that cannot change meanwhile. Seven needed a guard, and all seven now re-check after the answer:
+
+- **Finance `openAction`:** it ends if the access epoch changed, access was denied or the view is gone, and it re-checks for an unclear operation.
+- **Finance, "Diesen Prüfentwurf weiterbearbeiten":** it ends if the epoch changed, access was denied or the receipt view is gone.
+- **Finance `closeEditor` and "discard conflict":** they re-check for an operation that became unclear while the question was open.
+- **Documents, rule editor:** it ends if the open editor was removed meanwhile, because a save finished and reloaded the rules. Before, it reopened the editor with the values from before the save.
+- **Pantry scans, discarding old drafts:** it ends if the device locked meanwhile (`hide()` raises `localRevision`). Before, it reactivated the device for the stale scope.
+
+The audit also noted that the documents `keepDrafts` question can repeat while an upload reloads the view. That carries no data risk and is unchanged.
+
+Checks:
+
+- Every fix except the receipt-draft guard has a check: unit tests for finance (three), pantry scans and the documents rule editor, and browser checks for Today (two) and fuel. Each failed with only its fix reverted and passed with it. The receipt-draft guard has no test; it is the same check as `openAction` and was reviewed by reading only.
+- Two intermittent check failures were fixed in the checks:
+  - Today's double-click guard ignores an undo within 400 ms of the hold, and the stalled-refresh step could click about 350 ms after it. The row state that the new failure message recorded confirmed this. The step now waits past the guard.
+  - axe reported one contrast failure on a button that had just turned primary; the section passed twice without a change. The likely cause is the button's 0.15 s colour transition, but that was not proven. Both Werkbank checks now let finite animations finish before each scan.
+- After the fixes, these passed: `npm test` (709 tests), the localization check, quick validation (0 lint issues), the finance workspace browser check (302 checks, 16 axe scans), and the Werkbank browser check (462 checks, 56 axe scans). One earlier run of the Werkbank check timed out after 30 seconds and passed on rerun. Its log was not kept, so that timeout is unexplained. The flows sections that changed passed (`today-unsent-beyond` 26 checks, repeated six times; `fuel-counter-follows` 25 checks; `chores-series` twice).
+- Not passed here:
+  - The documents workspace browser check stops with "Actual local PDF processing failed" on this branch and on batch 2's head alike, because the review server lacks the local PDF tooling. CI runs it in the browser suite (`scripts/browser-suite.cjs`). The two documents changes are covered here only by the vm unit tests.
+  - The pantry extensions browser check does not run here: with the test account it stops at a step that needs a real product code from an outside service. No workflow runs it either, so the pantry scans fix is covered only by its unit test.
+
 ## Frontend integrity, batch 2: third PR review (2026-12-28)
 
 CodeRabbit on GitHub reviewed 4f49480 at 16:11Z. It reported the review as failed, because GitHub did not confirm that its comments were published, but its summary lists three findings. All three were checked against the code and are fixed:
@@ -3708,3 +3947,197 @@ Every consumer of the week load's three outcomes (applied, not applied, failed) 
 - **Planning, the conflict comparison:** `completeReview()` unlocks editing before the comparison request returns, so a reply could arrive after the draft was saved, closed or replaced. Closing made it throw on `draft.participants`; switching meals showed the comparison for the wrong meal. A comparison now belongs to the draft it was requested for, and a reply or failure for any other draft is dropped.
 
 Checks: each new test (one in `mealplan-extensions.test.cjs`, one in `planning.test.cjs` covering both the reply and the failure) failed with only its fix reverted. On 24c691e, quick validation passed with 0 lint issues and the planning browser check passed (44 checks, 4 axe scans). The meal-plan extensions browser check needs isolated credentials that the local review server does not provide. CI runs it in the browser suite (`scripts/browser-suite.cjs`), together with the documents workspace check. After the error text change, `npm test` (669 tests) and the localization check passed.
+
+## Werkbank redesign merged with batch 2's third review round (2026-12-28)
+
+This branch merges `fix/frontend-integrity` at 995f095. Only this record conflicted; both sides' sections are kept. planning.js and the documents test merged without conflicts. No native `confirm()` was added. After the merge, the rebuilt i18n catalog was unchanged, and `npm test` (715 tests), the localization check and `go test ./internal/web ./internal/i18n` passed.
+
+## Werkbank redesign merged with batch 2's head 62e7cef (2026-12-28)
+
+This branch merges `fix/frontend-integrity` at 62e7cef, with the fourth PR review's fixes to planning and the extension refresh. Only this record conflicted; both sides' sections are kept. After the merge, the rebuilt i18n catalog was unchanged, the localization check passed and `npm test` passed (717 tests).
+
+## Werkbank redesign: review round 11 (2026-12-28)
+
+The local CodeRabbit review of c608367, against batch 2's head 995f095, found three defects. All three are in code written for earlier rounds:
+
+- **Today, a final refusal:** a refused completion (for example 409) left the write but never repainted its row. If the refresh after it failed, or another completion was still held, the row stayed struck through at "Wird gespeichert …".
+- **Fuel, the automatic counter:** the sole-match rule ran on a truncated counter list (`series_limited`), so it could treat the only listed counter as unique.
+- **Export:** an empty later page (after exactly 50 records) hid the CSV export.
+
+Instead of patching the one case that was reported, each fix settles every outcome of its state machine.
+
+**Today, each outcome of a send:**
+
+| Outcome | Row |
+| --- | --- |
+| 2xx | Reads "Erledigt" at once (round 10). |
+| Unclear or failed (0, 5xx) | Keeps the write, with "Erneut senden" or "Erneut versuchen". |
+| 401 on a write that was never unclear | Reads open again, and the sign-in link shows. |
+| Every other final refusal (409, 403, 404, other 4xx), and 401 on a once unclear write | Released at once by the new `release()`: not struck through, no direct completion on stale facts, a note ("Nicht gespeichert." or "Nicht bestätigt. Vielleicht schon gespeichert.") and the task link until fresh facts arrive. |
+
+A hidden Today has no rows, and its next load repaints them.
+
+**Fuel, the automatic counter for each list state:**
+
+| List state | Counter chosen automatically |
+| --- | --- |
+| Complete | The explicitly current counter, or the sole match. |
+| Limited (`series_limited`) | Only the explicitly current counter. |
+| Narrowed by a reference search | The chosen counter's option is restored (round 10). |
+
+Ownership (`user`, `default`, `auto`) is unchanged, and the form's first selection uses the same rule.
+
+**Export:** it shows when there are records, a query or a page offset (`.Page`).
+
+Checks:
+
+- New flows checks cover a 401 after an unclear send, a 409 while another completion is held and the refresh fails, a truncated counter list (served with `series_limited` set), and an empty later page. Each failed with only its fix reverted; for Today, the 401 and 409 cells were reverted separately. The design test now expects `.Page` in the export condition.
+- After the fixes, these passed: `today-unsent-beyond` (28 checks), `fuel-counter-follows` (26 checks), `shopping-export` (10 checks) and `werkbank-design.test.cjs`.
+- The full suite on 32f0032 passed: quick validation (0 lint issues) and the Werkbank browser check (462 checks, 56 axe scans). All flows sections passed except one step. `shopping-undo` failed once: the undo button's bounding box was empty between two separate reads. The section then passed three times in a row. The likely cause is a list refresh replacing the row between the reads. The check now reads the text and size in one step that waits for the element.
+
+Convergence: the local review rounds on this branch found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4 and 3 defects. Since the ownership sweep, Today and fuel have produced findings in every round, each in code from the previous round. The Werkbank therefore does not yet meet the "no more findings" bar.
+
+## Frontend integrity, batch 2: fifth PR review (2026-12-28)
+
+This note lives on the Werkbank branch, because a commit to `fix/frontend-integrity` would restart its CI. CodeRabbit on GitHub reviewed batch 2's head 62e7cef at 18:27Z. It left no inline comments and one trivial architecture note: if a meal link's startup load is superseded by the user's own week change, and that newer load fails, the linked meal stays unopened. That is deliberate, and a planning unit test covers it ("A newer week load supersedes the first one"). Once the user has moved to another week, opening a meal from the week they left would act against their choice. Reopening the link recovers it, and no data is lost. No code change.
+
+## Werkbank redesign: review round 12 (2026-12-28)
+
+The local CodeRabbit review of 9301bf0, against batch 2's head 62e7cef, found two defects:
+
+- **Fuel, capture suggestions after a reset:** a form reset (a new operation, the empty choice in the record list, an authorization change) cleared the inputs but left the closed job's original and suggestions. A suggestion applied before the reset still read "Übernommen" with its button hidden, and the others offered an earlier receipt's values for the next operation. Every reset in the fuel module also clears `_row`, so a reset always closes the open job. The form's reset handler now removes that job's suggestions and source column and returns the form to the plain grid (`clearCaptureSource`). Opening a job builds them again. The separate source removal on an authorization change is no longer needed, because that path resets the form too. CodeRabbit suggested re-running `syncSuggestions` instead; that would keep offering the closed job's values, so the suggestions are removed rather than re-marked.
+- **Shopping undo check:** the check clicked "Rückgängig" right after an accessibility scan and a screenshot. Neither takes a fixed minimum time, so the click could land inside the 400 ms double-tap guard after the confirmed check and send nothing. The check now waits until 450 ms after the confirmation, like the other undo checks. This changes only the test.
+
+Checks:
+
+- A new flows check selects the empty record choice after suggestions were used, expects no suggestions, source column or capture layout, then reopens the job and expects them once, with the suggestion offered again. It failed with only the fuel fix reverted ("A reset removes the closed job's original and suggestions") and passed with it.
+- With both fixes, `fuel-suggestions`, `shopping-undo`, `fuel-capture` and `fuel-counter-follows` passed (106 checks, 8 axe scans). `npm test` (717 tests) and the localization check passed.
+- On 9301bf0, before these fixes, all flows sections passed (319 checks, 32 axe scans), as did the Werkbank browser check (462 checks, 56 axe scans) and the planning browser check (44 checks, 4 axe scans).
+
+Batch 2 was merged into `dev` as 013c28f, whose tree equals 62e7cef. Its one open review thread was outdated and had been fixed in the second PR review, so it was resolved before the merge.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3 and 2 defects. The Werkbank is merged into `dev` only after a round finds none.
+
+## Werkbank redesign: review round 13 (2026-12-28)
+
+The local CodeRabbit review of cc6a646, against `dev` at 013c28f, found four defects. Three follow from the asynchronous confirmation dialog, which lets the page change while a question is open:
+
+- **Offline shopping copies, a missed return to the page:** the workspace revalidates the private view when the page gets focus again, but skipped that while an action held the view. A confirmation is such an action, so leaving the page from an open confirmation and cancelling it after the device lease expired kept the expired copy visible. A focus that arrives while an action runs is now recorded and replayed once the action ends, confirmed or cancelled (`focusPending`, `revalidate()`).
+- **Pantry scans, a lock while a question is open:** a lock (`hide()`) clears the draft and the lease. Deleting a draft then threw on `draft.id` after the yes and showed a technical error. Adding a repeated code had the same gap. All binding questions in the scan workspace now go through one helper, `ask()`. Its yes counts only while the private view revision and the open draft are the ones it asked about. It replaces the separate checks of the saved-copy delete and the old-drafts discard. The reset of all local scan data keeps the plain question, because deleting everything stays the user's request after a lock.
+- **Fuel, validation problems of another job:** opening another capture job replaced its fields but kept the previous job's error summary, which then named problems against the new fields. Validation problems now belong to the attempt on the open row: opening a row and every form reset clear them (`showProblems(state,[])`).
+- **Checkout browser check:** the review slip check looked only for `.000000`, so a German "1,000000" would have passed. It now rejects both separators, like the position check.
+
+Checks:
+
+- New unit tests: the offline workspace in a vm with a held confirmation (`shopping-extensions.test.cjs`), and the draft delete and saved-copy delete with a lock while asked (`pantry-extensions.test.cjs`). The old-drafts test now runs with the shared helper. Each failed with only its fix reverted: for pantry, with the helper's guard removed. The three existing tests that run the offline action helper in their own context gained the new `focusPending` state; their assertions are unchanged.
+- A new flows check submits an incomplete job, reopens it and expects no problems, then submits again and resets. It failed with only the fuel fix reverted ("Opening a job again starts without the earlier attempt's problems").
+- Passed with the fixes: `npm test` (719 tests), the localization check, the flows sections `fuel-suggestions`, `fuel-capture`, `fuel-counter-follows` and `shopping-undo` (110 checks, 8 axe scans), and the shopping checkout browser check (46 checks, 5 axe scans).
+- Not run here: the shopping extensions browser check needs explicit isolated credentials that the local review server does not provide. CI runs it as ShoppingExtensionsBrowser. The pantry extensions browser check needs a real off-staging product code and runs nowhere. So the offline and pantry fixes have unit coverage only here.
+
+Own follow-up sweep: every handler for a return to the page (`focus`, `visibilitychange`, `online`, `pageshow`, `storage`) in a file with a binding question was checked for the same gap. A native `confirm()` blocked the page, so the browser delivered such an event after the answer; an asynchronous dialog lets it arrive while the action still runs.
+
+| File | Handler while a question is open |
+| --- | --- |
+| `push-device.js` | Skipped the device reload (`work` returns while busy), with nothing to replay it. Fixed the same way: a missed focus reloads once the action ends (`focusMissed`). |
+| `shopping-offline.js`, workspace | Fixed above (`focusPending`). |
+| `shopping-offline.js`, manager | Its questions do not hold `busy`, so the focus refresh still runs. |
+| `fuel-module.js` | Already replays a missed focus or visibility change (`focusRefresh`). |
+| `shopping.js` | Its question does not hold `busy`, so the visibility and online reloads still run. |
+| `pantry-scans.js` | Visibility only stops the camera; a lock goes through `ask()` above. |
+| `finance-workspace.js`, `app.js` | `pageshow` reloads or rewatches; `online` only shows a status. Neither depends on an open question. |
+
+A new unit test runs the shipped push `work` helper and focus handler: a focus during an open question reloads nothing until the question ends, then reloads once. It failed with the fix reverted. `npm test` (720 tests) and the localization check passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2 and 4 defects.
+
+## Werkbank redesign: review round 14 (2026-12-28)
+
+The local CodeRabbit review of c46c093, against `dev` at 013c28f, found two defects. One is in round 13's own fix:
+
+- **Offline shopping copies, the replayed check:** the replay of a missed focus ran through `action()`, which first clears the error region. When the action it waited for had failed (for example a copy refresh or a reset), a successful check afterwards hid that failure, so the failed action looked done. The replay now keeps the action's error (`revalidate({keepError:true})`); an ordinary focus clears it as before. The same flaw was in round 13's push fix: the replayed device reload overwrote the action's failure in the status line. That reload now shows the failure again after loading.
+- **Today, an access refusal during the undo window:** a refresh answered with 401, 403 or a sign-in redirect clears the tasks section, but a waiting completion kept its timer and was sent ten seconds later with no row to undo it. On such a refusal every waiting completion is now cancelled and announced as not saved ("Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal."). One already sending keeps its write, because its outcome may still be unclear. Undo, the task-gone path and this refusal now share one `cancel()`.
+
+The Today outcome table gains one row:
+
+| Refresh outcome while a completion waits | Waiting completion |
+| --- | --- |
+| Applied | Keeps its row and "Rückgängig" (round 9). |
+| Failed, or its tasks part failed | Keeps its row and "Rückgängig" (round 9). |
+| Refused for access (401, 403, redirect) | Cancelled and announced as not saved; nothing is sent. |
+
+Checks:
+
+- A new flows check holds a completion, answers the refresh with 401, waits past the ten seconds and expects no send and the "not saved" notice, then expects the task open again after a successful refresh. It failed with only the Today fix reverted: the completion was sent.
+- Two new unit tests (`shopping-extensions.test.cjs`): a failed offline reset with a missed focus keeps its error after the replayed check, and a failed push action keeps its failure after the replayed reload. Each failed with only its fix reverted. Three existing tests locate the offline action helper by its first line; the locator now allows the new parameter, and their assertions are unchanged.
+- Passed: `today-unsent-beyond` and `today-layout` (62 checks, 5 axe scans), `npm test` (722 tests) and the localization check.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4 and 2 defects.
+
+## Werkbank redesign: review round 15 (2026-12-28)
+
+The local CodeRabbit review of 3b6ac69, against `dev` at 013c28f, found three gaps, all in checks. None changes the application:
+
+- **Fuel capture, the sole-vehicle preselection:** the check ran only when the household had exactly one vehicle. In the full flows run, `fuel-counter-follows` creates vehicles first, so the check was always skipped and the skip was counted as a check. The section now creates its own vehicle and counter first and narrows the capture answers to that vehicle with a route, so the preselection is asserted in every order and on a reused fixture. The skip branch is gone.
+- **Design test, 44px targets in CSS:** the rule pattern let a body contain `{`, so the first rule inside every `@media` block was read as the block and never checked. The body now excludes both braces. The guard carries a self-check with a nested undersized button, which fails with the old pattern. With the corrected pattern the current CSS still has no undersized targets.
+- **Push replay unit test:** the test for a failed action checked only that its failure stays shown, not that the missed reload still runs. It now counts the reload. It failed when the replay skipped the reload after a failure.
+
+Checks: with the preselection deliberately disabled, `fuel-counter-follows,fuel-capture` failed at the sole-vehicle step; with the real code it passed (59 checks, 4 axe scans). `npm test` (722 tests) passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2 and 3 defects.
+
+## Werkbank redesign: review round 16 (2026-12-28)
+
+The local CodeRabbit review of f64bd00, against `dev` at 013c28f, found three defects:
+
+- **Fuel, amount labels of an opened capture job:** the currency-neutral labels ("Betrag in der angegebenen Währung", "Preis je Einheit in der angegebenen Währung · optional") were set by a loop over the registry after the field sets were built. Opening a capture job builds its fields again from `fillFields()`, whose defaults still said "in EUR", so the job's form named EUR beside a currency choice. This is also on `dev`. Every fuel money field sits beside its currency choice, so the labels now come from where the fields are built (`money()` and `fillFields()`), and the loop is gone. The two English entries for the EUR labels were unused afterwards and are removed; the catalog was rebuilt.
+- **Today, a held completion beyond a cut list:** the row kept below a cut list was painted from the facts of the first click. A refresh in between could already have shown newer facts, for example a new required step, and an undo there then offered the direct completion again. A held completion now keeps the newest facts a refresh showed for its task (`write.latest`), which that row and its undo use. The request's body and key stay as frozen at the click.
+- **Today, focus after a quiet refresh:** a row without a direct completion had no task identity, so when a quiet refresh took a focused task's direct completion away, focus fell back to the first task link. Every task row now carries `data-task-id`, and focus stays on the same task.
+
+Checks:
+
+- New flows checks: a held completion that gains a required step and moves beyond the cut list offers "Abarbeiten" after its undo; a quiet refresh that takes the focused second task's completion away keeps focus on that task; an opened capture job names no fixed currency. Each failed with only its fix reverted. The focus check first passed without its fix, because the focused task was the first row and the fallback also lands there; it now focuses the second task.
+- Passed with all fixes: `today-unsent-beyond`, `today-layout`, `fuel-suggestions` and `fuel-capture` (137 checks, 10 axe scans), `npm test` (722 tests) and the localization check.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3 and 3 defects.
+
+## Werkbank redesign: review round 17 (2026-12-28)
+
+The local CodeRabbit review of 7ad2467, against `dev` at 013c28f, found four defects:
+
+- **Today, a retry kept through failed refreshes:** the check only required the "Erneut versuchen" control to leave, so a regression that dropped the kept completion without sending it would also pass. The check now records the sends first and requires exactly one more request with the first key and body.
+- **Shopping offline, view on focus:** a focus check rendered the saved copy again whenever one was retained, so after going back to the library a return to the window reopened the copy. The check now renders the copy only if its view was showing; otherwise the sections that were visible come back.
+- **Fuel, "Alle berechtigten Fahrzeuge":** with one active vehicle and archived ones, choosing all vehicles started a refresh after which the preselection chose the active vehicle again. A choice in the vehicle list now stays the user's; the preselection only sets the initial default, and an authorization change that rebuilds the vehicle list resets it.
+- **Finance, binding questions under ended access:** a replace question about recognised receipt suggestions applied them after the answer without rechecking, so a denial while it was open cleared the receipt and the callback failed on it. All finance questions that discard input or replace a draft now go through `ask()`, whose yes counts only while `S.epoch` and access are unchanged; both receipt actions also require the same receipt. The questions that recheck their own state after the answer (closing the editor, discarding a conflict, leaving the area, sealing a key) keep their direct checks.
+
+Checks:
+
+- New checks: a unit test that the library stays open on focus after leaving a copy, a unit test that recognised suggestions are not applied after access ended during the question, and flows checks for the kept retry and the explicit all-vehicles choice. Each failed with only its fix removed. For the retry, the removal sent nothing after the failed refreshes; a variant that changed the key was caught by the existing earlier check instead.
+- Passed with all fixes: `today-unsent-beyond`, `fuel-capture`, `fuel-counter-follows` and `expense-single` (111 checks, 7 axe scans), `npm test` (724 tests) and the localization check. One revert run first stopped before any check because the fixture's bootstrap timed out; it was run again.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3 and 4 defects.
+
+## Werkbank redesign: review round 18 (2026-12-28)
+
+The local CodeRabbit review of d6300ea, against `dev` at 013c28f, found one defect:
+
+- **Shopping offline, a failed focus check:** the check hides the private sections while it runs. When it failed, for example on a transient network error, they stayed hidden, so the next check found nothing visible and a success restored nothing: the user had to reopen the copy. The hidden view is now kept (`restoreView`) until a check succeeds and restores it, or a newer action changes the view. Sections kept hidden for an authorization that must be checked online stay kept for the next check.
+
+Checks:
+
+- A new unit test fails a first focus check and lets the second succeed; the copy is open again afterwards. It failed with only the fix removed. The browser check for this page needs explicit credentials and runs in CI as `ShoppingExtensionsBrowser`, so this fix has unit coverage only locally.
+- `npm test` passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4 and 1 defects.
+
+## Werkbank redesign: review round 19 (2026-12-28)
+
+The local CodeRabbit review of d75388f, against `dev` at 013c28f, found one defect:
+
+- **Fuel, rounding hint below the shown precision:** the redesign shows the rounding and mismatch warnings in plain language with six decimals and no longer shows the exact fraction. A nonzero difference below that, such as 1/10000000000 Cent for quantity 1.000001 and unit price 0.999999, read as "0 Cent". `roundingCents()` now shows such a difference as "weniger als 0,000001" (English "less than 0.000001"); an exact zero stays 0. The English entry was added and the catalog rebuilt.
+
+Checks:
+
+- A new unit test covers German and English, negative differences, an exact zero and visible differences. It failed with only the bound removed.
+- Passed: `fuel-capture` and `fuel-suggestions` (76 checks, 5 axe scans), `npm test` (726 tests) and the localization check. The first browser run stopped before any check because the fixture's audit-trigger setup timed out; the rerun passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4, 1 and 1 defects.

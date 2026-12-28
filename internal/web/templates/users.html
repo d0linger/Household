@@ -1,6 +1,6 @@
 {{define "users"}}
 <link rel="stylesheet" href="{{index .Asset "security.css"}}">
-<div class="page-heading"><div><h1>{{t "Benutzerverwaltung"}}</h1><p class="muted">{{t "Verwalte Zugang und Rollen für deinen Haushalt."}}</p></div><button type="button" class="primary" data-open-user aria-haspopup="dialog" aria-controls="new-household-user" disabled>{{t "Neuer Benutzer"}}</button></div>
+<div class="page-heading"><div><h1>{{t "Benutzerverwaltung"}}</h1><p class="muted">{{t "Verwalte Zugang und Rollen für deinen Haushalt."}}</p></div><button type="button" class="primary" data-open-user aria-haspopup="dialog" aria-controls="new-household-user" disabled>{{t "Neuer Benutzer"}}</button></div><p id="users-status" class="notice" role="status" tabindex="-1" hidden></p>
 
 <div class="security-freshness"><p>{{if index .Extra "recent"}}{{t "Deine Anmeldung ist für sensible Änderungen bestätigt."}}{{else}}{{t "Bestätige deine Anmeldung vor sensiblen Änderungen erneut. Deine Formulareingaben bleiben dabei erhalten."}}{{end}}</p><a class="button" href="/settings/security/reauth?return_to=/settings/users" data-open-reauth>{{t "Anmeldung bestätigen"}}</a></div>
 <div class="security-users"><section><h2><svg class="section-glyph" aria-hidden="true"><use href="{{icon .Asset "users"}}"/></svg>{{t "Mitglieder"}}</h2>
