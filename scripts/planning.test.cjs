@@ -123,6 +123,23 @@ test('A refresh that a week change supersedes completes its conflict review afte
  const previous=handlers['#planning-previous']();answers[2].resolve(week('2026-12-21'));await previous;await settle();
  assert.equal(reviews,1,'A later week change does not review again');
 });
+test('A failed refresh keeps its conflict review for the next week that loads',async()=>{
+ // Found by review: the request waits for the next load that applies, also after the refresh itself failed.
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n'),find=start=>lines.find(line=>line.trimStart().startsWith(start));
+ const parts=[find('async function loadWeek('),find('async function completeReview('),find("$('#planning-refresh').addEventListener('click',"),find("for(const[id,offset]of [['previous',-7],['next',7]])")];
+ assert.ok(parts.every(Boolean));
+ const answers=[],errors=[],handlers={};let reviews=0;
+ const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,weekShown:true,week:null,start:'2026-12-21',pid:'plan-1',URL,
+  busy:false,uncertain:false,needsReview:true,reviewWanted:false,setBusy(){},async reviewCurrent(){reviews++;},shifted:()=>'2026-12-28',
+  api:url=>new Promise((resolve,reject)=>answers.push({url,resolve,reject})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
+  $:id=>({addEventListener:(type,handler)=>{handlers[id]=handler;}}),status(){},error:message=>errors.push(message),_householdText_planning_js:text=>text});
+ vm.runInContext(parts.join('\n'),context);
+ const refresh=handlers['#planning-refresh']();answers[0].reject(new Error('Netzwerk weg'));await refresh;
+ assert.deepEqual(errors,['Netzwerk weg']);assert.equal(reviews,0);
+ const next=handlers['#planning-next']();answers[1].resolve({days:['2026-12-28'],meals:[],plan:{version:1}});await next;
+ assert.equal(reviews,1,'The next week that loads completes the review');assert.equal(context.needsReview,false);
+});
 test('A failed startup week load ends the loading message',async()=>{
  // Found by review: only the error region describes the failure; the loading status does not stay.
  const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
