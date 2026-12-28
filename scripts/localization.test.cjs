@@ -148,11 +148,13 @@ test('English money, decimals and civil dates follow the page language while Ger
 });
 // German copy keeps a space between a word and a number. Technical tokens are exceptions: each is removed before the
 // scan, so a token excuses only itself and never the rest of its message.
-const technical=/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|[0-9]{2}:[0-9]{2}|%[sdv]|\b[A-Z]{2,}[0-9]+/g;
-const gluesNumber=source=>/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source.replace(technical,' '));
+const technical=/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|%[sdv]|\b[A-Z]{2,}[0-9]+/g;
+// A clock time stays a number, so a missing space before or after it still shows.
+const gluesNumber=source=>/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source.replace(/[0-9]{2}:[0-9]{2}/g,'0').replace(technical,' '));
 test('a technical token excuses only itself from the spacing check',()=>{
  assert.equal(gluesNumber('CSV-Datei größer als 1 MiB'),false);assert.equal(gluesNumber('CSV-Datei größer als1 MiB'),true);
  assert.equal(gluesNumber('Datei größer als1 MiB'),true);assert.equal(gluesNumber('Zeitzone UTC um 09:00 Uhr'),false);
+ assert.equal(gluesNumber('Beginn09:00 Uhr'),true);assert.equal(gluesNumber('Beginn 09:00Uhr'),true);assert.equal(gluesNumber('Beginn 09:00 Uhr'),false);
 });
 test('German page and script copy keeps a space between words and numbers',()=>{
  const {used}=audit(),glued=[];

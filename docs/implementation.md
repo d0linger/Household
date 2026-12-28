@@ -3669,4 +3669,6 @@ CodeRabbit's review of PR #66 on c5fd2df named six issues. All are fixed, and ea
 - **Recipe timers:** the recipe workspace, import review and offline copy now show stored timers exactly, as cooking does. 3601 seconds reads "1 Stunde 1 Sekunde", not "1 Stunde".
 - **Spacing check:** a technical token such as CSV excused its whole message, which hid six more glued German messages: two CSV limits in the store and three upload limits in the finance workspace. The energy CSV profile message was also hidden. The check now removes each token before it scans, and the six messages are spaced, with their catalog keys.
 
+A local CodeRabbit review of this fix (6cec3cb against c5fd2df, 17 files) found one more gap: removing a clock time also hid a missing space before or after it, as in "Beginn09:00 Uhr". A time now becomes a digit before the scan, so both cases are flagged. The previous check accepted them. No shipped message has that gap.
+
 `npm test`, the localization checks, `go test ./internal/web ./internal/store` and the planning browser check (44 checks against the task-owned review server) passed. The documents notifications browser suite needs its private browser handoff, and CI's notification browser job runs it; it was not run locally.
