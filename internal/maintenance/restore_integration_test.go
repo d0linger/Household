@@ -907,7 +907,7 @@ func TestUsableConnEndsTheLostSessionFirst(t *testing.T) {
 	// cancel request pgx sends when it closes the broken connection.
 	var offline atomic.Bool
 	cfg := f.admin.Copy()
-	cfg.RuntimeParams["application_name"] = "household-restore"
+	cfg.RuntimeParams["application_name"] = restoreApplication(f.live)
 	dial := cfg.DialFunc
 	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if offline.Load() {
