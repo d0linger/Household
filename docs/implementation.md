@@ -3682,3 +3682,13 @@ CodeRabbit's review of 5d9e578 found three issues in the first review's fixes. A
 - **Planning startup:** the first week that applies now replaces the startup loading message, even when it superseded the first request. The meal link still opens only from the first request.
 
 Each fix has a unit test in `documents-workspace-navigation.test.cjs` or `planning.test.cjs`, and each test failed with only its fix reverted. `npm test` passed (661 tests), as did the localization check and `go test ./internal/web`. The planning browser check passed against a task-owned server: 44 checks and 4 axe scans.
+
+## Frontend integrity, batch 2: third PR review (2026-12-28)
+
+CodeRabbit on GitHub reviewed 4f49480 at 16:11Z. It reported the review as failed, because GitHub did not confirm that its comments were published, but its summary lists three findings. All three were checked against the code and are fixed:
+
+- **Planning, a refresh superseded by a week change:** the previous fix let a superseded refresh return without its conflict review. Week navigation never ran that review, so editing stayed locked until the next refresh. A refresh now asks for the review (`reviewWanted`), and `completeReview()` runs it after the next load that applies, whether that load came from the refresh, the week form or the previous/next buttons. A failed current refresh drops the request, as before.
+- **Planning, a failed startup load:** the loading status stayed while the error region showed the failure. The initializer now clears the status when no week has been shown yet.
+- **Documents test fixture:** the mock accepted reminders without a responsible person, which the server refuses (`saveDocumentNotificationSettings`: "Zuständige Person für Fristhinweise auswählen", HTTP 422). The mock now refuses them the same way and records the chosen member's name. Every notification test selects a member, and a new test checks the refusal.
+
+Checks: the two new planning tests each failed with only their fix reverted, and passed with it. The superseded-refresh test now also loads `completeReview`. `npm test` passed (664 tests), and so did the localization check.

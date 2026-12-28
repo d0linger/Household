@@ -171,7 +171,7 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
   }
   // Every other command names one document and needs its exact version.
   const d=locked(rid,version);if(!d)return refused;
-  if(action==='notification'){const deadline=d.deadlines.find(item=>item.id===data.deadline_id);deadline.notification_enabled=data.enabled;deadline.notification_responsible_member_id=data.responsible_member_id;return {status:200,body:{id:deadline.id}};}
+  if(action==='notification'){if(data.enabled&&!data.responsible_member_id)return {status:422,body:{error:'Zuständige Person für Fristhinweise auswählen'}};const deadline=d.deadlines.find(item=>item.id===data.deadline_id);const member=data.responsible_member_id==='member-1';deadline.notification_enabled=data.enabled;deadline.notification_responsible_member_id=data.responsible_member_id;deadline.notification_responsible_name=member?'Alex':null;deadline.notification_responsible_username=member?'alex':null;return {status:200,body:{id:deadline.id}};}
   const out={id:rid};
   if(action==='deadline'){
    if(data.deadline_id){const old=d.deadlines.find(item=>item.id===data.deadline_id);if(!old||old.version!==data.deadline_version)return refused;Object.assign(old,{due_on:data.due_on,label:data.label,source:data.source});old.version++;}
@@ -357,7 +357,7 @@ test('When processing raised the version meanwhile, the conflict panel keeps the
 test('A notification draft kept through the discard question saves on the version of the user’s own change',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');
  ui.answer(false);await ui.click('Als aktuelle Version festlegen');
  assert.equal(server.docs.get('document-a').version,6);assert.deepEqual(ui.asked,[discardAndLoad]);
  await ui.click('Fristhinweise speichern');
@@ -439,7 +439,7 @@ test('Kept drafts compare stored values as their controls show them, so an untou
 test('Discarding a notification draft whose save was refused closes that refusal with it',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');
  // Another member saved newer notification settings meanwhile, so the server refuses this save for good.
  server.next.push({status:409});await ui.click('Fristhinweise speichern');
  assert.equal(ui.error,'Synthetic refusal');
@@ -461,7 +461,7 @@ test('Editors are frozen while a documents command runs, so nothing typed then i
 test('An uncertain notification save freezes its draft, which can still be discarded, and a confirmed retry closes it',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');
  server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
  assert.ok(ui.retryShown,'The uncertain save can be repeated');
  assert.equal(ui.field('notification_enabled').disabled,true,'The draft cannot change while its outcome is unknown');
@@ -478,7 +478,7 @@ test('Discarding a notification draft leaves the refusal of another command visi
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
  ui.type('title','Garantie Waschmaschine');server.next.push({status:409});await ui.click('Prüfung speichern');
  assert.equal(ui.error,'Synthetic refusal');
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Eingaben verwerfen');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');await ui.click('Eingaben verwerfen');
  assert.equal(ui.error,'Synthetic refusal','The refused review save is not the discarded draft');
 });
 test('While a save is uncertain the stored state can be compared, but the draft is not rebased until the outcome is settled',async()=>{
@@ -581,22 +581,22 @@ test('Archiving asks before it discards drafts that the archive does not save',a
 test('A confirmed repeat of a notification save shows the current settings, not the earlier submission',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const first=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[structuredClone(deadline)]})]});await first.ui.settle();
- await first.ui.click('Fristhinweise einrichten');first.ui.check('notification_enabled');await first.ui.click('Fristhinweise speichern');
- assert.match(first.ui.text,/Fristhinweise: Aktiv · Keine Zuständigkeit/,'A first success shows what it saved');
+ await first.ui.click('Fristhinweise einrichten');first.ui.check('notification_enabled');first.ui.type('notification_responsible_member_id','member-1');await first.ui.click('Fristhinweise speichern');
+ assert.match(first.ui.text,/Fristhinweise: Aktiv · Alex · alex/,'A first success shows what it saved');
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[structuredClone(deadline)]})]});await ui.settle();
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');
  server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
  // Before the repeat, another editor turned the notice off again; the settings read reports that.
  assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,true,'The lost save was stored');
  server.docs.get('document-a').deadlines[0].notification_enabled=false;
  await ui.press('doc-retry');
  assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
- assert.match(ui.text,/Fristhinweise: Aus · Keine Zuständigkeit/,'The summary shows the current settings');
+ assert.match(ui.text,/Fristhinweise: Aus · Alex · alex/,'The summary shows the current settings');
 });
 test('An unreadable settings answer after a confirmed repeat counts as unknown, not as switched off',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');
  server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
  server.malformedNextRead='notification-settings';await ui.press('doc-retry');
  assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
@@ -605,9 +605,16 @@ test('An unreadable settings answer after a confirmed repeat counts as unknown, 
 test('When the current settings cannot be read after a confirmed repeat, the summary says so instead of guessing',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
- await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');ui.type('notification_responsible_member_id','member-1');
  server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
  server.failNextRead='notification-settings';await ui.press('doc-retry');
  assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
  assert.match(ui.text,/Fristhinweise gespeichert\. Aktuellen Stand neu laden\./);assert.doesNotMatch(ui.text,/Fristhinweise: Aktiv/);
+});
+test('Reminders without a responsible person are refused, as on the server',async()=>{
+ // The fixture refuses what saveDocumentNotificationSettings refuses, so no test can rely on an unreachable success.
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Fristhinweise speichern');
+ assert.match(String(ui.error),/Zuständige Person für Fristhinweise auswählen/);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,false);
 });

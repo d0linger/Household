@@ -85,18 +85,54 @@ test('A superseded first week load stops the initializer, so a meal link never o
 test('A refresh that a newer one supersedes leaves the conflict review to that newer load',async()=>{
  const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n');
- const load=lines.find(line=>line.trimStart().startsWith('async function loadWeek(')),handler=lines.find(line=>line.trimStart().startsWith("$('#planning-refresh').addEventListener('click',"));
- assert.ok(load&&handler,'planning.js has the week load and the refresh handler');
+ const load=lines.find(line=>line.trimStart().startsWith('async function loadWeek(')),complete=lines.find(line=>line.trimStart().startsWith('async function completeReview(')),handler=lines.find(line=>line.trimStart().startsWith("$('#planning-refresh').addEventListener('click',"));
+ assert.ok(load&&complete&&handler,'planning.js has the week load, the review completion and the refresh handler');
  const answers=[],statuses=[],errors=[];let click=null;
  const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,weekShown:true,week:null,start:'2026-12-21',pid:'plan-1',URL,
-  busy:false,uncertain:false,needsReview:true,setBusy(){},async reviewCurrent(){},
+  busy:false,uncertain:false,needsReview:true,reviewWanted:false,setBusy(){},async reviewCurrent(){},
   api:url=>new Promise((resolve,reject)=>answers.push({url,resolve,reject})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
   $:()=>({addEventListener:(type,handler)=>{click=handler;}}),status:text=>statuses.push(text),error:message=>errors.push(message),_householdText_planning_js:text=>text});
  const settle=async()=>{for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));};
- vm.runInContext(load+'\n'+handler,context);
+ vm.runInContext(load+'\n'+complete+'\n'+handler,context);
  const first=click(),second=click();
  answers[0].reject(new Error('Netzwerk weg'));await first;await settle();
  assert.equal(context.needsReview,true,'A superseded failed refresh keeps the conflict review');assert.deepEqual(statuses,[]);assert.deepEqual(errors,[]);
  answers[1].reject(new Error('Netzwerk weg'));await second;await settle();
  assert.equal(context.needsReview,true,'A failed newest refresh keeps it as well');assert.deepEqual(errors,['Netzwerk weg']);assert.deepEqual(statuses,[]);
+});
+test('A refresh that a week change supersedes completes its conflict review after that week loads',async()=>{
+ // Found by review: the requested review carries over to the newest load that applies.
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n'),find=start=>lines.find(line=>line.trimStart().startsWith(start));
+ const parts=[find('async function loadWeek('),find('async function completeReview('),find("$('#planning-refresh').addEventListener('click',"),find("for(const[id,offset]of [['previous',-7],['next',7]])")];
+ assert.ok(parts.every(Boolean),'planning.js has the load, review completion, refresh and week navigation');
+ const answers=[],statuses=[],errors=[],handlers={};let reviews=0;
+ const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,weekShown:true,week:null,start:'2026-12-21',pid:'plan-1',URL,
+  busy:false,uncertain:false,needsReview:true,reviewWanted:false,setBusy(){},async reviewCurrent(){reviews++;},shifted:(day,offset)=>offset>0?'2026-12-28':'2026-12-14',
+  api:url=>new Promise((resolve,reject)=>answers.push({url,resolve,reject})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
+  $:id=>({addEventListener:(type,handler)=>{handlers[id]=handler;}}),status:text=>statuses.push(text),error:message=>errors.push(message),_householdText_planning_js:text=>text});
+ const settle=async()=>{for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));};
+ vm.runInContext(parts.join('\n'),context);
+ const refresh=handlers['#planning-refresh'](),next=handlers['#planning-next']();
+ const week=day=>({days:[day],meals:[],plan:{version:1}});
+ answers[0].resolve(week('2026-12-21'));await refresh;await settle();
+ assert.equal(reviews,0,'The superseded refresh does not review');assert.equal(context.needsReview,true);
+ answers[1].resolve(week('2026-12-28'));await next;await settle();
+ assert.equal(reviews,1,'The week that applies completes the requested review');assert.equal(context.needsReview,false);assert.deepEqual(errors,[]);
+ assert.deepEqual(statuses,['Gespeicherter Plan geladen. Dein Mahlzeitenentwurf bleibt erhalten.']);
+ const previous=handlers['#planning-previous']();answers[2].resolve(week('2026-12-21'));await previous;await settle();
+ assert.equal(reviews,1,'A later week change does not review again');
+});
+test('A failed startup week load ends the loading message',async()=>{
+ // Found by review: only the error region describes the failure; the loading status does not stay.
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n');
+ const load=lines.find(line=>line.trimStart().startsWith('async function loadWeek(')),init=lines.find(line=>line.trimStart().startsWith('(async()=>{try{if(!await loadWeek(start))return;'));
+ assert.ok(load&&init,'planning.js has the week load and the initializer');
+ const statuses=['Woche wird geladen …'],errors=[];
+ const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,weekShown:false,week:null,start:'2026-12-21',pid:'plan-1',URL,
+  api:async()=>{throw new Error('Netzwerk weg');},root:{dataset:{}},status:text=>statuses.push(text),error:message=>errors.push(message),_householdText_planning_js:text=>text});
+ vm.runInContext(load+'\n'+init,context);
+ for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(errors,['Netzwerk weg']);assert.equal(statuses.at(-1),'','The loading message is gone');
 });
