@@ -245,3 +245,20 @@ test('a focus missed while a confirmation is open revalidates the offline view a
  for(const fn of rootListeners.focus)fn();await settle();
  assert.equal(refreshes,3,'a later focus revalidates as before');
 });
+// Found while checking the same gap elsewhere: a return to the page while a device question is open reloads the device
+// state once that action ends, also when the question is cancelled.
+test('a focus missed while a device question is open reloads the device state after it is cancelled',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
+ assert.ok(work&&focus,'Device work helper and focus handler exist');
+ let loads=0,answer;const listeners={};
+ const context={busy:false,focusMissed:false,locks(){},status(){},safeFailure:String,document:{hidden:false},load:async()=>{loads++;},
+  root:{addEventListener(type,fn){listeners[type]=fn;}}};
+ vm.createContext(context);vm.runInContext(work+'\n'+focus.replace(/void work\(load\);\s*$/,'')+'\nthis.work=work;',context);
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const asking=context.work(()=>new Promise(resolve=>{answer=resolve;}));assert.equal(context.busy,true);
+ listeners.focus();await settle();assert.equal(loads,0,'nothing reloads while the question holds the panel');
+ answer();await asking;await settle();
+ assert.equal(loads,1,'ending the action reloads the device state for the missed focus');
+ listeners.focus();await settle();assert.equal(loads,2,'a later focus reloads as before');
+});

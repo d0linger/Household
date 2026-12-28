@@ -4034,4 +4034,18 @@ Checks:
 - Passed with the fixes: `npm test` (719 tests), the localization check, the flows sections `fuel-suggestions`, `fuel-capture`, `fuel-counter-follows` and `shopping-undo` (110 checks, 8 axe scans), and the shopping checkout browser check (46 checks, 5 axe scans).
 - Not run here: the shopping extensions browser check needs explicit isolated credentials that the local review server does not provide. CI runs it as ShoppingExtensionsBrowser. The pantry extensions browser check needs a real off-staging product code and runs nowhere. So the offline and pantry fixes have unit coverage only here.
 
+Own follow-up sweep: every handler for a return to the page (`focus`, `visibilitychange`, `online`, `pageshow`, `storage`) in a file with a binding question was checked for the same gap. A native `confirm()` blocked the page, so the browser delivered such an event after the answer; an asynchronous dialog lets it arrive while the action still runs.
+
+| File | Handler while a question is open |
+| --- | --- |
+| `push-device.js` | Skipped the device reload (`work` returns while busy), with nothing to replay it. Fixed the same way: a missed focus reloads once the action ends (`focusMissed`). |
+| `shopping-offline.js`, workspace | Fixed above (`focusPending`). |
+| `shopping-offline.js`, manager | Its questions do not hold `busy`, so the focus refresh still runs. |
+| `fuel-module.js` | Already replays a missed focus or visibility change (`focusRefresh`). |
+| `shopping.js` | Its question does not hold `busy`, so the visibility and online reloads still run. |
+| `pantry-scans.js` | Visibility only stops the camera; a lock goes through `ask()` above. |
+| `finance-workspace.js`, `app.js` | `pageshow` reloads or rewatches; `online` only shows a status. Neither depends on an open question. |
+
+A new unit test runs the shipped push `work` helper and focus handler: a focus during an open question reloads nothing until the question ends, then reloads once. It failed with the fix reverted. `npm test` (720 tests) and the localization check passed.
+
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2 and 4 defects.
