@@ -82,7 +82,13 @@ func TestRestoreAlertDistinguishesADeferredCompletion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			service.alert(context.Background(), Job{ID: "job", Kind: "restore", Target: "local"}, tt.err)
-			got := <-received
+			var got delivery
+			select {
+			case got = <-received:
+			default:
+				// alert returns after the delivery; nothing arrived.
+				t.Fatal("the alert was not delivered")
+			}
 			if got.Title != tt.title || !got.Critical {
 				t.Fatalf("alert %q (critical=%v), want %q as critical", got.Title, got.Critical, tt.title)
 			}

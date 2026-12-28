@@ -60,6 +60,7 @@ func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superu
 	pool, err := database.Open(ctx, cfg.DatabaseURL, 4)
 	if err != nil {
 		if err = service.recoverOpen(ctx, err); err != nil {
+			service.Close() // a completed switch may have reopened the pool
 			return nil, err
 		}
 		return service, nil
