@@ -58,16 +58,32 @@ func TestNewServiceRejectsOnlyARelativeWorkDirectory(t *testing.T) {
 	}
 }
 
-// Work that uses the exchange folder refuses a relative setting by name
-// instead of falling back to the default folder.
-func TestExchangeWorkRejectsARelativeFolder(t *testing.T) {
-	t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", filepath.Join("relative", "exchange"))
-	service := &Service{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := service.importArchive(context.Background(), config.BackupTarget{}, Job{ID: "job", Snapshot: "0123456789abcdef"}); err == nil || !strings.Contains(err.Error(), "HOUSEHOLD_BACKUP_EXCHANGE") {
-		t.Fatalf("import with a relative exchange folder: %v", err)
+// A relative exchange setting does not stop the backup service, so restore
+// recovery never depends on it; the service names it in a warning and uses
+// the default folder, as the web app does.
+func TestNewServiceWarnsAboutAnIgnoredExchangeSetting(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(config.SecretsDirVariable, "")
+	for _, name := range []string{"HOUSEHOLD_ALERT_NTFY_URL", "HOUSEHOLD_ALERT_NTFY_TOKEN", "HOUSEHOLD_ALERT_WEBHOOK_URL", "HOUSEHOLD_ALERT_SMTP_PASSWORD"} {
+		t.Setenv(name, "")
+		t.Setenv(name+"_FILE", "")
 	}
-	if err := service.prepareArchiveDownload(context.Background(), config.BackupTarget{}, "0123456789abcdef"); err == nil || !strings.Contains(err.Error(), "HOUSEHOLD_BACKUP_EXCHANGE") {
-		t.Fatalf("download with a relative exchange folder: %v", err)
+	for _, name := range []string{"HOUSEHOLD_ALERT_SMTP_ADDRESS", "HOUSEHOLD_ALERT_SMTP_USER", "HOUSEHOLD_ALERT_SMTP_FROM", "HOUSEHOLD_ALERT_SMTP_TO", "HOUSEHOLD_ALERT_NAME"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("HOUSEHOLD_BACKUP_WORK", t.TempDir())
+	t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", filepath.Join("relative", "exchange"))
+	var logged strings.Builder
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// Nothing listens on port 1, so the start fails after the warning.
+	cfg := config.Config{DatabaseURL: "postgres://household_owner:synthetic@127.0.0.1:1/household?sslmode=disable"}
+	service, err := NewService(ctx, cfg, slog.New(slog.NewTextHandler(&logged, nil)), "")
+	if err == nil {
+		service.Close()
+	}
+	if !strings.Contains(logged.String(), "HOUSEHOLD_BACKUP_EXCHANGE is not an absolute path") || !strings.Contains(logged.String(), "/data/backup-exchange") {
+		t.Fatalf("start with a relative exchange setting logged %q, want a warning naming it and the default folder", logged.String())
 	}
 }
 

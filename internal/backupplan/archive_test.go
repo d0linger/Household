@@ -1,7 +1,6 @@
 package backupplan
 
 import (
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,33 +34,32 @@ func TestArchiveNamesRoundTripAndExchangeNames(t *testing.T) {
 	}
 }
 
-// Backup directories must be absolute paths, or unset for their defaults. The
-// work directory is checked at start; the exchange folder by the work that
-// uses it.
+// The work directory must be an absolute path, or unset for its default. A
+// relative exchange setting is reported and ignored: the default folder is
+// used, as the web app does.
 func TestBackupDirectoriesRequireAbsolutePaths(t *testing.T) {
 	absolute := t.TempDir()
 	for _, tc := range []struct {
-		name, work, exchange, rejected string
+		name, work, exchange, folder string
+		rejected, ignored            bool
 	}{
-		{name: "defaults"},
-		{name: "absolute", work: absolute, exchange: absolute},
-		{name: "relative work", work: "work", exchange: absolute, rejected: "HOUSEHOLD_BACKUP_WORK"},
-		{name: "relative exchange", work: absolute, exchange: filepath.Join("data", "exchange"), rejected: "HOUSEHOLD_BACKUP_EXCHANGE"},
+		{name: "defaults", folder: "/data/backup-exchange"},
+		{name: "absolute", work: absolute, exchange: absolute, folder: absolute},
+		{name: "relative work", work: "work", exchange: absolute, folder: absolute, rejected: true},
+		{name: "relative exchange", work: absolute, exchange: filepath.Join("data", "exchange"), folder: "/data/backup-exchange", ignored: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOUSEHOLD_BACKUP_WORK", tc.work)
 			t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", tc.exchange)
-			workErr := ValidateWorkDirectory()
-			exchange, exchangeErr := ExchangePath()
-			err := errors.Join(workErr, exchangeErr)
-			if tc.rejected == "" && err != nil || tc.rejected != "" && (err == nil || !strings.Contains(err.Error(), tc.rejected)) {
-				t.Fatalf("directory checks = %v, want rejected %q", err, tc.rejected)
+			err := ValidateWorkDirectory()
+			if tc.rejected != (err != nil) || err != nil && !strings.Contains(err.Error(), "HOUSEHOLD_BACKUP_WORK") {
+				t.Fatalf("ValidateWorkDirectory() = %v, want rejected: %v", err, tc.rejected)
 			}
-			if tc.rejected == "HOUSEHOLD_BACKUP_EXCHANGE" && workErr != nil {
-				t.Fatalf("a relative exchange folder failed the work directory check: %v", workErr)
+			if got := ExchangeSettingIgnored(); got != tc.ignored {
+				t.Fatalf("ExchangeSettingIgnored() = %v, want %v", got, tc.ignored)
 			}
-			if exchangeErr == nil && exchange != ExchangeDirectory() {
-				t.Fatalf("ExchangePath() = %q, want %q", exchange, ExchangeDirectory())
+			if got := ExchangeDirectory(); got != tc.folder {
+				t.Fatalf("ExchangeDirectory() = %q, want %q", got, tc.folder)
 			}
 		})
 	}

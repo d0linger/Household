@@ -44,15 +44,12 @@ func ValidateWorkDirectory() error {
 	return requireAbsolute("HOUSEHOLD_BACKUP_WORK")
 }
 
-// ExchangePath is ExchangeDirectory for the backup service, which refuses a
-// relative HOUSEHOLD_BACKUP_EXCHANGE instead of falling back to the default
-// without a word. Only the work that uses the folder checks it, so restore
-// recovery never depends on it.
-func ExchangePath() (string, error) {
-	if err := requireAbsolute("HOUSEHOLD_BACKUP_EXCHANGE"); err != nil {
-		return "", err
-	}
-	return ExchangeDirectory(), nil
+// ExchangeSettingIgnored reports a relative HOUSEHOLD_BACKUP_EXCHANGE. The
+// web app and the backup service both ignore it and use the default folder,
+// so uploads, imports and cleanup keep meeting in one place; the backup
+// service warns about it at start.
+func ExchangeSettingIgnored() bool {
+	return requireAbsolute("HOUSEHOLD_BACKUP_EXCHANGE") != nil
 }
 
 func requireAbsolute(name string) error {

@@ -24,10 +24,7 @@ import (
 )
 
 func (s *Service) importArchive(ctx context.Context, local config.BackupTarget, job Job) error {
-	exchange, err := backupplan.ExchangePath()
-	if err != nil {
-		return err
-	}
+	exchange := backupplan.ExchangeDirectory()
 	name := backupplan.ExchangeName("import", job.Snapshot)
 	source, err := openArchiveFile(exchange, name)
 	if err != nil {
@@ -147,10 +144,6 @@ func (s *Service) importArchive(ctx context.Context, local config.BackupTarget, 
 // prepareArchiveDownload verifies the remote file while streaming its encrypted
 // bytes to the exchange. The file becomes visible only after a successful probe.
 func (s *Service) prepareArchiveDownload(ctx context.Context, target config.BackupTarget, snapshot string) error {
-	exchange, err := backupplan.ExchangePath()
-	if err != nil {
-		return err
-	}
 	pool := s.Pool()
 	unlock, err := lockRepository(ctx, pool)
 	if err != nil {
@@ -165,7 +158,7 @@ func (s *Service) prepareArchiveDownload(ctx context.Context, target config.Back
 		return err
 	}
 	defer func() { _ = source.Close() }()
-	_, err = writeArchiveFile(exchange, backupplan.DownloadName(snapshot, target.Label()), func(f *os.File) error {
+	_, err = writeArchiveFile(backupplan.ExchangeDirectory(), backupplan.DownloadName(snapshot, target.Label()), func(f *os.File) error {
 		secured := &archiveWriter{Writer: f, remaining: backupplan.ArchiveLimit}
 		return CheckRestore(ctx, s.Config.DatabaseURL, s.Superuser, func(targetURL string) error {
 			result, verifyErr := restoreWithPayload(ctx, targetURL, false, func(dir string) error {
@@ -186,10 +179,7 @@ func (s *Service) prepareArchiveDownload(ctx context.Context, target config.Back
 }
 
 func cleanArchiveExchange(now time.Time) {
-	directory, err := backupplan.ExchangePath()
-	if err != nil {
-		return // the work that uses the folder reports the setting
-	}
+	directory := backupplan.ExchangeDirectory()
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return

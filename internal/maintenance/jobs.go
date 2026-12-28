@@ -49,6 +49,10 @@ func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superu
 	if err := backupplan.ValidateWorkDirectory(); err != nil {
 		return nil, err
 	}
+	if backupplan.ExchangeSettingIgnored() {
+		log.Warn("HOUSEHOLD_BACKUP_EXCHANGE is not an absolute path and is ignored; the web app and the backup service use the default exchange folder",
+			"folder", backupplan.ExchangeDirectory())
+	}
 	channels, err := alerts.Load(config.Secret)
 	if err != nil {
 		return nil, err
