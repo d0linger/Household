@@ -2,6 +2,41 @@
 
 Household pins production dependencies and images so a release can be rebuilt and reviewed. Check the versions that are **declared and actually used**; the Go module graph also lists modules mentioned only by dependencies' `go.mod` files. Those graph entries do not become Household runtime dependencies merely by appearing in `go list -m all`.
 
+## Dependency audit and pgx security update on 28 December 2026
+
+| Surface | Result |
+| --- | --- |
+| Go modules | Of the declared modules, only `github.com/jackc/pgx/v5` had an update. It moves from 5.13.0 to 5.14.1, and `go mod tidy` raises the indirect `github.com/jackc/puddle/v2` from 2.2.3 to 2.2.4. govulncheck 1.11.0 reports no vulnerability with either version. |
+| npm | `npm outdated` reports no update, and `npm audit` reports no vulnerability. |
+| GitHub Actions | All eight external actions are pinned to the commit of their latest release. |
+| CI tools | golangci-lint 2.16.0, gosec 2.31.0, govulncheck 1.11.0 and Trivy 0.77.0 are the latest releases. |
+| Images | `alpine:3.25` and `postgres:18-alpine` (PostgreSQL 18.7) are pinned to the digests the tags name today. The builder moves from `golang:1.27.5-alpine3.24` to `golang:1.27.5-alpine3.25`, so both stages use the same Alpine release. The build is static (`CGO_ENABLED=0`), so the builder's Alpine release does not reach the runtime image. |
+| Open PRs and alerts | No open pull request and no open Dependabot alert. |
+
+pgx 5.14.0 and 5.14.1 fix four advisories:
+- **Not reachable from Household:** GHSA-xj8m-whmx-jxhc and GHSA-m6r9-8553-h4xj affect only the non-default simple protocol, and Household uses the default extended protocol. GHSA-6h54-xp68-7vc5 affects `CopyFrom`, which Household does not call.
+- **May affect operators:** GHSA-w722-7wvf-5whx. With `sslmode=verify-ca` and no root certificate, pgx now also checks the server's host name, as `verify-full` does. A database URL in that form fails to connect if the host does not match the server certificate. Configure the server's root certificate (`sslrootcert`) to keep checking only the certificate authority.
+
+Other changes in 5.14 do not affect Household:
+- It loads no types with `LoadTypes`.
+- It sets no notice handlers.
+- It scans no PostgreSQL interval into `time.Duration`.
+- Its pool health-check period is one minute, which is a valid value.
+
+## Alpine 3.25 and restic 0.20
+
+PR #63 moved the runtime image to Alpine 3.25, which updates restic from 0.18.1 to 0.20.0. The section below, from 23 December, made that change wait for a cross-version repository check in both directions, and for the backup rehearsal as a CI job.
+
+The cross-version check ran on 28 December, at restic level, with the commands and arguments Household uses (`init`, `backup --json --host household --tag household`, `check --read-data`, `snapshots --json`, `forget --group-by '' --keep-daily … --prune`, `restore`, offsite `init --copy-chunker-params` and `copy`, offsite `check --read-data-subset`). It used task-owned volumes and the two local images: `household:local` (7929a3c, the released image: Alpine 3.24.4, restic 0.18.1) and an image built from the PR #63 tree (Alpine 3.25.1, restic 0.20.0). Each restore was compared file by file with its source, and all compared equal:
+1. restic 0.18.1 created the local repository, backed up, passed `check --read-data`, and created and copied the offsite repository.
+2. restic 0.20.0 read the old repository, passed `check --read-data`, restored the 0.18.1 snapshot, backed up, and pruned the 0.18.1 snapshot away. It then passed `check --read-data` again, restored its own snapshot and copied it offsite.
+3. restic 0.18.1, the rollback direction, read the repository pruned by 0.20.0. It passed `check --read-data`, restored the 0.20.0 snapshot and passed the offsite check. It also backed up and pruned there, then passed the check and the restore.
+4. restic 0.20.0 passed the check and the restore of that snapshot, and the full offsite check.
+
+So an upgraded installation reads its existing repositories, and an image rollback reads what the new image wrote. The condition of a backup rehearsal CI job is **not met**: the rehearsal still runs only manually (it passed on the Alpine 3.25 image before the merge of PR #63).
+
+Since restic 0.19, a missing top-level backup source and a failed `forget` exit with code 3. Household treats every non-zero restic exit as a failure, except code 10, which means a missing repository. Both cases therefore still fail the backup, as they did before.
+
 ## CI tool update on 26 December 2026
 
 The CI tools that Dependabot does not track moved to their latest releases:
@@ -32,14 +67,14 @@ GO-2026-7051 and GO-2026-7052 also affect `golang.org/x/net` before 0.64.0. The 
 
 | Surface | Change |
 | --- | --- |
-| Go toolchain | `go 1.27.5` in `go.mod`; the builder image is `golang:1.27.5-alpine3.24`, pinned to its registry digest. CI derives its Go version from `go.mod`, and `check-workflows` requires the builder to match. |
+| Go toolchain | `go 1.27.5` in `go.mod`; the builder image was `golang:1.27.5-alpine3.24` (since 28 December `golang:1.27.5-alpine3.25`), pinned to its registry digest. CI derives its Go version from `go.mod`, and `check-workflows` requires the builder to match. |
 | Go modules | `golang.org/x/net` 0.65.0, `golang.org/x/crypto` 0.62.0, `golang.org/x/text` 0.45.0 and `filippo.io/age` 1.4.0. `go mod tidy` raised the indirect `golang.org/x/sys` to 0.51.0, and `go.sum` now records `golang.org/x/term` 0.49.0, which `golang.org/x/crypto` requires. |
 | age 1.4.0 | Household encrypts portable archives with age's scrypt recipient at work factor 17. Files written by 1.3.2 decrypt with 1.4.0, and files written by 1.4.0 decrypt with 1.3.2. Both versions write the same `age-encryption.org/v1` scrypt header. Existing archives stay readable, and an older image can still read new archives after a rollback. |
 | Node tooling | `playwright` 1.66.1 and `@axe-core/playwright` 4.14.1, both development-only. |
 | GitHub Actions | `actions/setup-node` 7.2.0, pinned to its commit SHA in every workflow. |
-| Runtime base | The runtime stays on `alpine:3.24` and still runs `apk upgrade` at build time. |
+| Runtime base | The runtime stayed on `alpine:3.24` and still ran `apk upgrade` at build time. PR #63 later moved it to `alpine:3.25` (see "Alpine 3.25 and restic 0.20"). |
 
-### Why Alpine 3.25 waits
+### Why Alpine 3.25 waited (23 December)
 
 Dependabot PR #38 (Alpine 3.25) also changes the backup tools:
 - restic moves from 0.18.1 to 0.20.0. Since restic 0.19, a missing top-level backup source and a failed `forget` exit with code 3.
