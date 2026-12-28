@@ -131,5 +131,5 @@ test('An extension step stops when its week refresh was superseded by a newer we
  const h=harness(async()=>response({}));
  await h.api.refresh();assert.equal(h.history.refreshes,1,'An applied refresh continues');
  h.history.applied=undefined;
- await assert.rejects(h.api.refresh(),/Inzwischen wurde eine andere Woche geladen/);
+ await assert.rejects(h.api.refresh(),/Die Woche wurde nicht neu geladen/);
 });
