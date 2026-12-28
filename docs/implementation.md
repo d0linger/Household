@@ -3736,7 +3736,7 @@ They ran against the task-owned review server:
 - `browser-cooking-stock-check`: 38 checks;
 - `browser-shopping-checkout-check`: 46 checks.
 
-All passed. These new checks were not run against the unfixed scripts.
+All passed. Later, each round 3 fix was reverted on its own, with every other change in place, and its check failed. The Today check first timed out there; it now reports through its own message. The shopping add fix had no check of its own. `shopping-timeout` now covers it: a resend of an unclear add that fails with 503 stays unconfirmed. That check fails without the fix.
 
 The fourth local round on 1aefc55 found three issues. Two were real and are fixed:
 
@@ -3745,7 +3745,7 @@ The fourth local round on 1aefc55 found three issues. Two were real and are fixe
 
 The third finding, that the fuel amount labels name EUR beside a currency choice, does not hold. Every currency-bearing fuel action replaces those labels at load time with "Betrag in der angegebenen Währung" and "Preis je Einheit in der angegebenen Währung · optional". `fuel-capture` now checks that.
 
-The flows sections `today-unsent-beyond` and `fuel-capture` passed against the review server: 50 checks and 4 axe scans. Against the unfixed Today script, the refresh check failed.
+The flows sections `today-unsent-beyond` and `fuel-capture` passed against the review server: 50 checks and 4 axe scans. Against the unfixed Today script, the refresh check failed. That run stopped at the refresh check, so the undo check was verified later: with only the undo fix reverted, it fails.
 
 The fifth local round on 4cf204b found five issues, and all are fixed:
 
@@ -3762,4 +3762,24 @@ Each fix has a browser check:
 - `fuel-counter-follows`: a vehicle with a closed and a current counter;
 - `browser-cooking-check`: the error state at the reload after a settled repeat.
 
-All passed against the review server. The flows sections ran 41 checks and 4 axe scans. Against the unfixed scripts, each new check failed.
+All passed against the review server. The flows sections ran 41 checks and 4 axe scans. Against the unfixed scripts, the first new check of each section failed. The second Today check, a failed tasks part, was verified later with only its own change reverted, and it fails too.
+
+The sixth local round on 8b696d4 found seven issues. Five that W8 introduced are fixed:
+
+- **Fuel, automatic counter:** one rule now picks a new entry's counter: the vehicle's counter that covers the entry date. It runs when the options load, when the user or the defaults change the vehicle, and when the date changes. A counter the user chose stays.
+- **Fuel, defaults vehicle:** the defaults path also had an older fault. A running request disables the filter fieldset, and `FormData` skips disabled fields, so the view loaded for the default vehicle named no vehicle. `filterQuery` now reads the filter as if enabled.
+- **Fuel, currencies:** the currency choice offers every ISO currency the browser knows after the common ones, as the earlier text field allowed.
+- **Lists, export:** the CSV export ignores the search, so it stays on a search without matches. It is hidden only when the entity has no records and no search.
+- **Shopping, entry panel:** the sticky panel is bounded to the viewport and scrolls inside, so its lower fields stay reachable.
+- **Write-order check:** it now waits until the page has applied the newer reload before it releases the older answer.
+
+The seventh finding does not belong to W8: the upload in the documents workspace resets drafts typed while it runs. That reset is older than W8, so it stays for a separate change.
+
+New checks:
+
+- `fuel-counter-follows`: a date change, a counter the user chose, and defaults that switch the vehicle;
+- `fuel-capture`: AUD and CAD are offered;
+- `shopping-export`: a search without matches keeps the export;
+- `werkbank-design.test.cjs`: the panel's bound.
+
+`shopping-export`, `shopping-write-order`, `fuel-counter-follows`, `fuel-capture` and `shopping-layout` passed: 71 checks and 8 axe scans. Each fix was then reverted on its own, and its check failed.

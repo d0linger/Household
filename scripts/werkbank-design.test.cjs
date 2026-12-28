@@ -325,7 +325,8 @@ test('the shopping header holds one claim and a list actions menu; the entry is 
   assert.match(template, /<div class="shopping-head">[^]*?<button type="button" class="primary" id="shopping-claim"[^]*?<details class="shopping-menu" id="shopping-menu">[^]*?class="shopping-menu-item" href="\/m\/shopping\/lists"[^]*?id="shopping-offline-open"[^]*?\{\{if not \.Record\.is_template\}\}<a class="shopping-menu-item" href="\/m\/shopping\/lists\/\{\{\.Record\.id\}\}\/checkout">/);
   assert.doesNotMatch(template, /class="button" href="\/m\/shopping\/lists\/\{\{\.Record\.id\}\}\/checkout"/, 'no separate checkout button below the list');
   assert.match(template, /id="shopping-mode" aria-describedby="shopping-mode-hint"/);
-  assert.match(css, /@media\(min-width:1050px\)\{[^]*?\.shopping-board>#shopping-entry\{grid-column:2;grid-row:1\/3;position:sticky;/);
+  // The sticky panel fits the viewport and scrolls inside, so its lower fields stay reachable.
+  assert.match(css, /@media\(min-width:1050px\)\{[^]*?\.shopping-board>#shopping-entry\{grid-column:2;grid-row:1\/3;position:sticky;top:16px;max-height:calc\(100dvh - 32px\);overflow:auto;/);
   assert.match(css, /@media\(max-width:760px\)\{[^]*?\.shopping-board>#shopping-entry\{position:fixed;[^}]*bottom:var\(--shopping-dock-bottom,68px\)/);
   assert.match(css, /html:has\(\.shopping-board>#shopping-entry\)\{scroll-padding-bottom:/);
 });
@@ -339,7 +340,7 @@ test('a refused shopping write compares "Dein Stand" with "Aktueller Stand"', ()
 test('list export sits below the list and only with records (F-N25)', () => {
   const module = read('internal/web/templates/module.html');
   assert.doesNotMatch(module, /<div class="list-toolbar">(?:(?!<\/div>).)*export\.csv/);
-  assert.match(module, /<\/div>\{\{if \.Records\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
+  assert.match(module, /<\/div>\{\{if or \.Records \.Query\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
 });
 
 test('a time zone is named only when it differs from the device zone (F-N12)', () => {

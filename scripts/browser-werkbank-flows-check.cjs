@@ -368,8 +368,9 @@ async function checkShoppingExport(page) {
   must(await link.count() === 1 && (await link.innerText()).trim() === 'CSV exportieren' && (await link.boundingBox()).height >= 44, 'Export is a 44px text action below the list');
   must(await link.evaluate(el => el.getBoundingClientRect().top >= document.querySelector('.record-list').getBoundingClientRect().bottom), 'Export follows the list');
   await axe(page, 'shopping lists with export, desktop de');
+  // Found by review: the export ignores the search, so a search without matches keeps it.
   await page.goto(base + '/m/shopping/lists?q=' + encodeURIComponent('kein treffer ' + Date.now()));
-  must(await page.locator('.list-export').count() === 0, 'An empty result offers no export');
+  must(await page.locator('.list-export a[href="/api/v1/m/shopping/lists/export.csv"]').count() === 1, 'A search without matches keeps the export of all lists');
 }
 
 // Fuel: commands through the module's own preview/execute API (the same path the UI uses).
@@ -439,6 +440,8 @@ async function checkFuelCapture(page) {
   must((await form.innerText()).includes('Kilometerzähler') && !(await form.innerText()).includes('Kilometerstandsreihe'), 'The counter is called "Kilometerzähler"');
   const currency = form.locator('[name=currency_code]');
   must(await currency.evaluate(el => el.tagName) === 'SELECT' && await currency.inputValue() === 'EUR', 'Currency is a choice that defaults to EUR');
+  // Found by review: the choice keeps every ISO currency the browser knows, not only the common ones.
+  must(await currency.locator('option[value="AUD"]').count() === 1 && await currency.locator('option[value="CAD"]').count() === 1, 'Currencies beyond the common ones stay available');
   // Checked after review: with a currency choice, the amount and unit price labels name no fixed currency.
   must((await form.innerText()).includes('Betrag in der angegebenen Währung') && (await form.innerText()).includes('Preis je Einheit in der angegebenen Währung') && !/(Betrag|Preis je Einheit) in EUR/.test(await form.innerText()), 'Amount labels follow the chosen currency instead of naming EUR');
   await form.locator('[name=fuel_type]').selectOption('diesel');
@@ -895,6 +898,15 @@ async function checkShoppingTimeout(page) {
     const rows = (await api(view, 'GET', '/api/v1/shopping/lists/' + fixture.list + '/items')).json.records.filter(row => row.name === milk);
     must(keys.length === 2 && keys[1] === keys[0] && rows.length === 1, 'Adding the same input again resends the same key and creates no second item');
     must(await timeOut(coffee), 'A second add without an answer is unconfirmed as well');
+    // Found by review: a resend of the unclear add that fails with 503 settles nothing, so the add stays unconfirmed.
+    const failOnce = route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})});
+    await view.route('**' + adds, failOnce, {times: 1});
+    const sentBefore = keys.length, failed = view.waitForResponse(response => new URL(response.url()).pathname === adds && response.status() === 503);
+    await view.locator('#shopping-add').click();
+    await failed;
+    await view.waitForFunction(() => !document.querySelector('#shopping-add')?.disabled);
+    const still = (await error.innerText()).trim();
+    must(keys.length === sentBefore + 1 && keys.at(-1) === keys.at(-2) && still.startsWith('Nicht bestätigt: Der Artikel wurde vielleicht schon hinzugefügt.'), 'A resend of an unclear add that fails with 503 stays unconfirmed: ' + still);
     await input.fill(coffee + ' entkoffeiniert');
     const before = keys.length, dialog = view.locator('#confirm-dialog[open]');
     await view.locator('#shopping-add').click();
@@ -1012,9 +1024,12 @@ async function checkShoppingWriteOrder(page) {
   await check(eggs).click();
   await onServer;
   await other(fixture.items[eggs], false);
+  // The reload counts once the page applied it: it announces the household's changes.
+  await page.evaluate(() => { document.querySelector('#shopping-message').textContent = ''; });
   const landed = reloaded();
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await landed;
+  await (await landed).finished();
+  await page.waitForFunction(() => (document.querySelector('#shopping-message')?.textContent || '').includes('Änderungen im Haushalt wurden übernommen.'));
   const answered = page.waitForResponse(response => response.url().endsWith('/' + fixture.items[eggs] + '/actions/check') && response.request().method() === 'POST');
   release();
   await answered;
@@ -1078,6 +1093,38 @@ async function checkFuelCounterFollows(page) {
   await choose(third);
   must(await holds(old), 'A past fill-up date takes the counter that covered it, not the current one: ' + await counter.inputValue());
   must(current !== old, 'The vehicle has a current counter beside the closed one');
+  // Found by review: a date change moves an automatic counter, but never one the user chose.
+  await form.locator('[name=occurred_on]').fill('2026-12-20');
+  must(await holds(current), 'A later date moves the automatic counter to the one open then: ' + await counter.inputValue());
+  await counter.selectOption(old);
+  await form.locator('[name=occurred_on]').fill('2026-12-21');
+  must(await holds(old), 'A counter the user chose stays through a date change: ' + await counter.inputValue());
+  // Found by review: defaults that switch the vehicle re-derive the automatic counter, as a user's vehicle change does.
+  const settings = data => page.evaluate(async data => {
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    const call = async (url, body, key) => {
+      const response = await fetch(url, {method: body ? 'POST' : 'GET', headers: {Accept: 'application/json', ...(body ? {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': key} : {})}, body: body ? JSON.stringify(body) : undefined});
+      const json = await response.json();
+      if (!response.ok) throw Error(url + ' ' + response.status + ' ' + JSON.stringify(json));
+      return json;
+    };
+    const current = await call('/api/v1/fuel/module?pane=settings'), key = crypto.randomUUID();
+    const preview = await call('/api/v1/fuel/module/preview', {action: 'settings.save', generation: current.context.generation, vehicle_id: '', record_id: '', version: Number(current.options?.settings?.version || 0), source_stamp: current.context.stamp, target_generations: {}, data}, key);
+    return call('/api/v1/fuel/module/execute', {review: preview.review}, key);
+  }, data);
+  await settings({default_vehicle_id: second.vehicle});
+  try {
+    await page.reload();
+    await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+    await choose(first.vehicle);
+    must(await holds(first.counter), 'An untouched entry takes the chosen vehicle\'s counter: ' + await counter.inputValue());
+    await page.locator('#fm-apply-defaults').click();
+    const applied = await page.waitForFunction(id => document.querySelector('#fm-vehicle')?.value === id && document.querySelector('#fm-summary')?.getAttribute('aria-busy') !== 'true', second.vehicle, {timeout: 15000}).then(() => true, () => false);
+    must(applied, 'Defaults switch the vehicle: ' + await page.locator('#fm-status').innerText() + ' / ' + await page.locator('#fm-error').innerText().catch(() => ''));
+    must(await holds(second.counter), 'Defaults that switch the vehicle take the new vehicle\'s counter: ' + await counter.inputValue());
+  } finally {
+    await settings({default_vehicle_id: null});
+  }
 }
 
 // Review of 12954f4, finding 9: a held completion whose chore falls beyond Today's six rows keeps its row below them,
@@ -1185,8 +1232,8 @@ async function checkTodayUnsentBeyond(page) {
     const failedResend = page.waitForResponse(response => response.url().endsWith('/' + sixth) && response.status() === 503);
     await resend.click();
     await failedResend;
-    await resend.waitFor();
-    must((await row(sixth).locator('.today-task-note').textContent()) === 'Nicht bestätigt. Vielleicht schon gespeichert.', 'A failed resend of an unconfirmed completion stays unconfirmed with "Erneut senden"');
+    const kept = await resend.waitFor({timeout: 5000}).then(() => true, () => false);
+    must(kept && (await row(sixth).locator('.today-task-note').textContent()) === 'Nicht bestätigt. Vielleicht schon gespeichert.', 'A failed resend of an unconfirmed completion stays unconfirmed with "Erneut senden": ' + await row(sixth).innerText().catch(() => 'row gone'));
     // Found by review: a refresh during the hold window keeps "Rückgängig" while the overview loads, and an undo after
     // the task gained an open required step offers "Abarbeiten" instead of a direct completion.
     const seventh = ids[6];
@@ -1202,8 +1249,8 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     await undo(seventh).click();
     const after = page.locator('#today-tasks li', {hasText: title(seventh)});
-    await after.locator('.today-task-verb').waitFor();
-    must((await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing');
+    await after.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
+    must(await after.locator('.today-task-verb').count() === 1 && (await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing');
     // Found by review: a failed refresh, or one whose tasks part fails, keeps a waiting completion's row and "Rückgängig".
     required[seventh] = 0;
     await page.locator('#today-refresh').click();
