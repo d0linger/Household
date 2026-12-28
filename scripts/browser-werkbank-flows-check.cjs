@@ -425,23 +425,31 @@ async function fuelCaptureReady(page, vehicle) {
 }
 
 async function checkFuelCapture(page) {
-  const {rows} = await fuelVehicle(page);
+  // At least one other vehicle exists, so the household has several vehicles below.
+  await fuelVehicle(page);
   const form = fuelForm(page);
   await page.setViewportSize(desktop);
-  if (rows.length === 1) {
-    // 1440, German: the only vehicle and its counter are chosen without the filter button.
-    const only = rows[0].id;
-    const series = await page.evaluate(async id => (await fetch('/api/v1/fuel/module?pane=capture&vehicle=' + id).then(r => r.json())).options?.series || [], only);
-    const open = series.filter(r => !r.ended_on), counter = series.find(r => r.current_selection === true) || (open.length === 1 ? open[0] : null);
-    must(Boolean(counter), 'The only vehicle has one current counter');
-    await page.goto(base + '/m/fuel/workspace/capture');
-    await fuelCaptureReady(page, only);
-    await page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, counter.id, {timeout: 20000});
-    must(true, 'The only vehicle and its counter are preselected without "Aktuellen Stand anzeigen"');
-  } else report.checks.push('Not the only vehicle (' + rows.length + ' in the household): sole-vehicle preselection is not asserted in this run');
   // A vehicle of its own with one counter, so the saved reading fits no other facts.
   const vehicle = (await fuelCommand(page, 'vehicle.save', {name: 'Werkbank Kombi ' + Date.now().toString(36), fuel_type: 'diesel', registration: '', notes: 'Synthetic Werkbank review vehicle'})).record_id;
   const counter = (await fuelCommand(page, 'series.save', {started_on: '2026-01-01', initial_reading: '1000', reason: 'Werkbank Zähler'}, vehicle)).record_id;
+  // 1440, German: the only vehicle and its counter are chosen without the filter button. The household has several
+  // vehicles, so the capture answers are narrowed to this one; the server still answers for it.
+  const captureAnswer = url => url.pathname === '/api/v1/fuel/module' && url.searchParams.get('pane') === 'capture';
+  const onlyVehicle = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (response.ok() && json.options) { json.options.vehicles = (json.options.vehicles || []).filter(row => row.id === vehicle); json.options.vehicles_limited = false; }
+    await route.fulfill({response, json});
+  };
+  await page.route(captureAnswer, onlyVehicle);
+  try {
+    await page.goto(base + '/m/fuel/workspace/capture');
+    await fuelCaptureReady(page, vehicle);
+    await page.waitForFunction(id => document.querySelector('form[data-action="fillup.save"] [name=odometer_series_id]')?.value === id, counter, {timeout: 20000});
+    must(true, 'The only vehicle and its counter are preselected without "Aktuellen Stand anzeigen"');
+  } finally {
+    await page.unroute(captureAnswer, onlyVehicle);
+  }
   const reading = '1500';
   await page.goto(base + '/m/fuel/workspace/capture');
   await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});

@@ -155,14 +155,19 @@ test('standalone text links carry the 44px text-action target', () => {
 test('links, buttons and summaries keep 44px minimum targets in CSS', () => {
   // Small form inputs (checkboxes, radios) sit inside larger labels; everything a finger aims at
   // directly keeps the 44px minimum from DESIGN.md.
-  const small = [];
-  for (const file of fs.readdirSync(path.join(root, 'internal/web/static')).filter(name => name.endsWith('.css'))) {
-    for (const rule of read('internal/web/static/' + file).matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+  // A rule body holds no brace, so the first rule inside an at-rule block is read as that rule, not as the block.
+  const smallTargets = (file, css) => {
+    const found = [];
+    for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       const height = /min-height:\s*(\d+)px/.exec(rule[2]);
       if (!height || Number(height[1]) >= 44) continue;
-      if (/(^|[\s,>+~(])(a|button|summary)(?=$|[\s,.:#[>+~)])|\.button\b|\.text-action\b|\.back-link\b/.test(rule[1])) small.push(file + ': ' + rule[1].trim() + ' ' + height[0]);
+      if (/(^|[\s,>+~(])(a|button|summary)(?=$|[\s,.:#[>+~)])|\.button\b|\.text-action\b|\.back-link\b/.test(rule[1])) found.push(file + ': ' + rule[1].trim() + ' ' + height[0]);
     }
-  }
+    return found;
+  };
+  assert.deepEqual(smallTargets('sample.css', '@media(max-width:760px){button{min-height:30px}.x{color:red}}'), ['sample.css: button min-height:30px'], 'The guard reads the first rule of an at-rule block');
+  const small = [];
+  for (const file of fs.readdirSync(path.join(root, 'internal/web/static')).filter(name => name.endsWith('.css'))) small.push(...smallTargets(file, read('internal/web/static/' + file)));
   assert.deepEqual(small, []);
   assert.doesNotMatch(read('internal/web/static/today.css'), /\.today-list a\{min-height:39px\}/);
   // Short labels such as "Stock" stay 44px wide too.

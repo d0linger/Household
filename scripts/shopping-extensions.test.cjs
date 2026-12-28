@@ -289,12 +289,13 @@ test('a replayed offline check keeps the error of the failed action it waited fo
 test('a replayed device reload keeps the failure of the action it waited for',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
- let shown='',answer;const listeners={};
- const context={busy:false,focusMissed:false,locks(){},status(text){shown=text;},safeFailure:failure=>failure.message,document:{hidden:false},load:async()=>{shown='Aktuellen eigenen Gerätestand geladen.';},
+ let shown='',answer,loads=0;const listeners={};
+ const context={busy:false,focusMissed:false,locks(){},status(text){shown=text;},safeFailure:failure=>failure.message,document:{hidden:false},load:async()=>{loads++;shown='Aktuellen eigenen Gerätestand geladen.';},
   root:{addEventListener(type,fn){listeners[type]=fn;}}};
  vm.createContext(context);vm.runInContext(work+'\n'+focus.replace(/void work\(load\);\s*$/,'')+'\nthis.work=work;',context);
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
  const asking=context.work(()=>new Promise((resolve,reject)=>{answer=reject;}));
  listeners.focus();answer(Error('Browserverbindung wurde nicht bestätigt entfernt.'));await asking;await settle();
+ assert.equal(loads,1,'the failed action still replays the missed reload once');
  assert.equal(shown,'Browserverbindung wurde nicht bestätigt entfernt.');
 });

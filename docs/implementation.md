@@ -4072,3 +4072,15 @@ Checks:
 - Passed: `today-unsent-beyond` and `today-layout` (62 checks, 5 axe scans), `npm test` (722 tests) and the localization check.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4 and 2 defects.
+
+## Werkbank redesign: review round 15 (2026-12-28)
+
+The local CodeRabbit review of 3b6ac69, against `dev` at 013c28f, found three gaps, all in checks. None changes the application:
+
+- **Fuel capture, the sole-vehicle preselection:** the check ran only when the household had exactly one vehicle. In the full flows run, `fuel-counter-follows` creates vehicles first, so the check was always skipped and the skip was counted as a check. The section now creates its own vehicle and counter first and narrows the capture answers to that vehicle with a route, so the preselection is asserted in every order and on a reused fixture. The skip branch is gone.
+- **Design test, 44px targets in CSS:** the rule pattern let a body contain `{`, so the first rule inside every `@media` block was read as the block and never checked. The body now excludes both braces. The guard carries a self-check with a nested undersized button, which fails with the old pattern. With the corrected pattern the current CSS still has no undersized targets.
+- **Push replay unit test:** the test for a failed action checked only that its failure stays shown, not that the missed reload still runs. It now counts the reload. It failed when the replay skipped the reload after a failure.
+
+Checks: with the preselection deliberately disabled, `fuel-counter-follows,fuel-capture` failed at the sole-vehicle step; with the real code it passed (59 checks, 4 axe scans). `npm test` (722 tests) passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2 and 3 defects.
