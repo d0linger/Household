@@ -92,10 +92,16 @@ const _householdText_today_js=(source,...args)=>{
     const li=taskRow(item.id);if(li)paintTask(li,item,generation).querySelector('button')?.focus();
     announce(tr('%s wird in 10 Sekunden als erledigt gespeichert. Bis dahin kannst du es rückgängig machen.',item.title),false);
   }
+  // A waiting completion that will not be sent: its timer stops, the write goes and a waiting form submit is released.
+  function cancel(write){clearTimeout(write.timer);held.delete(write.id);write.resolve();}
+  // Access ended (401, 403 or a sign-in redirect): the tasks section is cleared, so a waiting completion is cancelled
+  // rather than sent later with no row to undo it. One already sending keeps its write: its outcome may be unclear.
+  function cancelWaiting(){let cancelled=false;for(const write of [...held.values()])if(write.state==='waiting'){cancel(write);cancelled=true;}
+    if(cancelled)announce(tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'),true,'refused');}
   function undo(write){
     // The second click of a double click lands on "Rückgängig"; it must not undo.
     if(write.state!=='waiting'||performance.now()-write.started<400)return;
-    clearTimeout(write.timer);held.delete(write.id);write.resolve();
+    cancel(write);
     const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation).querySelector('button')?.focus();
     announce(tr('Rückgängig gemacht. %s bleibt offen.',write.title),false);
   }
@@ -170,7 +176,7 @@ const _householdText_today_js=(source,...args)=>{
     let cancelled=false;
     for(const [id,write] of held){if(!gone(id))continue;
       if(write.state==='failed'||write.state==='unclear')held.delete(id);
-      else if(write.state==='waiting'){clearTimeout(write.timer);held.delete(id);write.resolve();cancelled=true;}}
+      else if(write.state==='waiting'){cancel(write);cancelled=true;}}
     if(taskStatus.dataset.kind==='unsent')announce('',false);
     if(cancelled)announce(tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'),true,'refused');
     return [...held.values()].filter(write=>!open.has(write.id)&&!gone(write.id));
@@ -248,7 +254,7 @@ const _householdText_today_js=(source,...args)=>{
         // The saved row has left the open list: focus moves to a link there, never to another chore's action.
         (li?(focusControl&&li.querySelector('.today-task-control button'))||li.querySelector('a'):$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();}
       else if(focusHref!==null&&!root.contains(document.activeElement))[...root.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===focusHref)?.focus();
-    }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'),!denied&&holding());$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
+    }catch{if(request!==sequence)return;if(denied)cancelWaiting();clearSections(tr('Keine aktuellen Daten geladen.'),!denied&&holding());$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
     finally{clearTimeout(timer);if(request===sequence){refresh.disabled=false;active=null;}}
   }
   function pause(){flush();sequence++;if(active)active.abort();active=null;refresh.disabled=false;clearSections(tr('Die Übersicht wird beim Zurückkehren neu geladen.'));status.textContent='';$('today-date').textContent='';error.hidden=true;}

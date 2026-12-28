@@ -1406,6 +1406,7 @@ async function checkTodayUnsentBeyond(page) {
   const required = {};
   const shape = async route => {
     if (breakLoad === 'http') { breakLoad = null; return route.fulfill({status: 500, contentType: 'application/json', body: '{"error":"synthetic outage"}'}); }
+    if (breakLoad === 'denied') { breakLoad = null; return route.fulfill({status: 401, contentType: 'application/json', body: '{"error":"Anmeldung erforderlich."}'}); }
     const response = await route.fetch();
     const json = await response.json();
     if (stall) await stall;
@@ -1632,6 +1633,25 @@ async function checkTodayUnsentBeyond(page) {
     await page.waitForFunction(id => (document.querySelector('#today-tasks li[data-task="' + id + '"]')?.textContent || '').includes('Nicht gespeichert'), stillHeld, {timeout: 15000});
     await page.locator('#today-refresh').click();
     await ready();
+    // Found by review: a refresh refused for access during the hold window clears the tasks section, so the waiting
+    // completion is cancelled instead of being sent later with no row to undo it.
+    const deniedRow = crypto.randomUUID();
+    ids.push(deniedRow);
+    open = [deniedRow, ...open];
+    await page.locator('#today-refresh').click();
+    await ready();
+    const sentBefore = sends.length;
+    await hold(deniedRow);
+    breakLoad = 'denied';
+    await page.locator('#today-refresh').click();
+    await page.locator('#today-login:not([hidden])').waitFor();
+    await page.waitForTimeout(10500);
+    must(sends.length === sentBefore, 'A refresh refused for access cancels a waiting completion instead of sending it: ' + JSON.stringify(sends.slice(sentBefore)));
+    const deniedText = await notice();
+    must(deniedText.startsWith('Nicht gespeichert. Melde dich erneut an'), 'A cancelled completion says it was not saved: ' + deniedText);
+    await page.locator('#today-refresh').click();
+    await ready();
+    must(await row(deniedRow).getByRole('button', {name: title(deniedRow) + ' als erledigt markieren', exact: true}).count() === 1, 'After signing in again the cancelled task is open with its direct completion');
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);

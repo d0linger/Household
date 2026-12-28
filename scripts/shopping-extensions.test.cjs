@@ -176,7 +176,7 @@ test('shopping browser failure diagnostics cannot hang or replace the original f
 });
 test('a filter typed while another offline action is busy still renders the filtered list afterwards',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
- const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  assert.ok(action&&handlers,'Offline action and filter handlers exist');
  const elements=new Map(),renders=[];let release;
  const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
@@ -190,7 +190,7 @@ test('a filter typed while another offline action is busy still renders the filt
 });
 test('a pending filter does not bring back the list after the action returned to the library',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
- const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[];let release;
  const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
@@ -205,7 +205,7 @@ test('a pending filter does not bring back the list after the action returned to
 });
 test('a pending filter renders after a failed offline action without hiding that action error',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
- const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[],errors=[];let release;
  const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
   clearError(){context.errorShown=false;},fail(failure){context.errorShown=true;errors.push(failure.message);},
@@ -261,4 +261,40 @@ test('a focus missed while a device question is open reloads the device state af
  answer();await asking;await settle();
  assert.equal(loads,1,'ending the action reloads the device state for the missed focus');
  listeners.focus();await settle();assert.equal(loads,2,'a later focus reloads as before');
+});
+// Found by review: the replayed check must not hide the error of the action it waited for.
+test('a replayed offline check keeps the error of the failed action it waited for',async()=>{
+ const element=()=>{const listeners={};return {hidden:false,disabled:false,textContent:'',value:'',checked:false,href:'',listeners,addEventListener(type,fn){(listeners[type]||=[]).push(fn);},replaceChildren(){},append(){},focus(){},querySelector:()=>element(),querySelectorAll:()=>[]};};
+ const byId=new Map(),panel={querySelector:selector=>{if(!byId.has(selector))byId.set(selector,element());return byId.get(selector);},querySelectorAll:()=>[]};
+ let refreshes=0,answer;const rootListeners={};
+ const client={current:{offline_allowed:false,user_id:'u',household_id:'h'},refresh:async()=>{refreshes++;},dispose(){}};
+ const sandbox={navigator:{onLine:true},location:{hash:''},addEventListener(type,fn){(rootListeners[type]||=[]).push(fn);},
+  document:{querySelectorAll:selector=>selector==='[data-shopping-offline]'?[panel]:[]},
+  HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
+  HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String,sameScope:()=>true,scope:()=>({})},
+  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),reset:async()=>{throw Object.assign(Error('Reset not confirmed'),{code:'DEVICE'});}}};
+ sandbox.globalThis=sandbox;
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ for(const fn of panel.querySelector('#so-connect').listeners.click)fn();await settle();
+ client.current.offline_allowed=true;
+ for(const fn of panel.querySelector('#so-reset').listeners.click)fn();await settle();
+ for(const fn of rootListeners.focus)fn();await settle();
+ answer(true);await settle();
+ assert.equal(refreshes,2,'the missed focus is replayed after the failed reset');
+ const error=panel.querySelector('#so-error');
+ assert.equal(error.hidden,false,'the failed reset stays reported');assert.equal(error.textContent,'Reset not confirmed');
+});
+// The push replay keeps the failure of the action it waited for in the status.
+test('a replayed device reload keeps the failure of the action it waited for',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
+ let shown='',answer;const listeners={};
+ const context={busy:false,focusMissed:false,locks(){},status(text){shown=text;},safeFailure:failure=>failure.message,document:{hidden:false},load:async()=>{shown='Aktuellen eigenen Gerätestand geladen.';},
+  root:{addEventListener(type,fn){listeners[type]=fn;}}};
+ vm.createContext(context);vm.runInContext(work+'\n'+focus.replace(/void work\(load\);\s*$/,'')+'\nthis.work=work;',context);
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const asking=context.work(()=>new Promise((resolve,reject)=>{answer=reject;}));
+ listeners.focus();answer(Error('Browserverbindung wurde nicht bestätigt entfernt.'));await asking;await settle();
+ assert.equal(shown,'Browserverbindung wurde nicht bestätigt entfernt.');
 });

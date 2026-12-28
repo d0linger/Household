@@ -4049,3 +4049,26 @@ Own follow-up sweep: every handler for a return to the page (`focus`, `visibilit
 A new unit test runs the shipped push `work` helper and focus handler: a focus during an open question reloads nothing until the question ends, then reloads once. It failed with the fix reverted. `npm test` (720 tests) and the localization check passed.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2 and 4 defects.
+
+## Werkbank redesign: review round 14 (2026-12-28)
+
+The local CodeRabbit review of c46c093, against `dev` at 013c28f, found two defects. One is in round 13's own fix:
+
+- **Offline shopping copies, the replayed check:** the replay of a missed focus ran through `action()`, which first clears the error region. When the action it waited for had failed (for example a copy refresh or a reset), a successful check afterwards hid that failure, so the failed action looked done. The replay now keeps the action's error (`revalidate({keepError:true})`); an ordinary focus clears it as before. The same flaw was in round 13's push fix: the replayed device reload overwrote the action's failure in the status line. That reload now shows the failure again after loading.
+- **Today, an access refusal during the undo window:** a refresh answered with 401, 403 or a sign-in redirect clears the tasks section, but a waiting completion kept its timer and was sent ten seconds later with no row to undo it. On such a refusal every waiting completion is now cancelled and announced as not saved ("Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal."). One already sending keeps its write, because its outcome may still be unclear. Undo, the task-gone path and this refusal now share one `cancel()`.
+
+The Today outcome table gains one row:
+
+| Refresh outcome while a completion waits | Waiting completion |
+| --- | --- |
+| Applied | Keeps its row and "Rückgängig" (round 9). |
+| Failed, or its tasks part failed | Keeps its row and "Rückgängig" (round 9). |
+| Refused for access (401, 403, redirect) | Cancelled and announced as not saved; nothing is sent. |
+
+Checks:
+
+- A new flows check holds a completion, answers the refresh with 401, waits past the ten seconds and expects no send and the "not saved" notice, then expects the task open again after a successful refresh. It failed with only the Today fix reverted: the completion was sent.
+- Two new unit tests (`shopping-extensions.test.cjs`): a failed offline reset with a missed focus keeps its error after the replayed check, and a failed push action keeps its failure after the replayed reload. Each failed with only its fix reverted. Three existing tests locate the offline action helper by its first line; the locator now allows the new parameter, and their assertions are unchanged.
+- Passed: `today-unsent-beyond` and `today-layout` (62 checks, 5 axe scans), `npm test` (722 tests) and the localization check.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4 and 2 defects.
