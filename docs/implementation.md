@@ -3646,3 +3646,14 @@ Branch `build/pgx-5.14.1`, from `dev` a6b35e1. `docs/dependencies.md` ("Dependen
 - [ ] Not met: the backup rehearsal as a CI job, which the 23 December note required for Alpine 3.25. It still runs manually.
 
 What changes for existing installations: no data or schema change. A database URL with `sslmode=verify-ca` and no `sslrootcert` now also checks the server's host name.
+
+## Frontend integrity, batch 2: integration evidence after merging `dev` (2026-12-28)
+
+`dev` was merged twice: PR #63 (backup locks) at 60c5691, then PR #64 (pgx 5.14.1) at 54eb178. Only `docs/implementation.md` conflicted, and both sides were kept.
+
+A full serial local run of the store, web and energy integration packages did not finish. On 60c5691 the store package hit its 100-minute limit, and the energy native-plan test failed when its fixture cleanup hit a context deadline. That run shared the host with other test runs. Run alone on 54eb178, it showed why: the isolated fixture rebuilds the schema for every test, about 60 seconds each, so a serial run of all three packages takes hours. Before it was stopped, 13 store tests had passed and none had failed. CI runs these packages in 16 parallel shards.
+
+Batch 2's Go changes are message spacing in the store and web packages, plus one new query that names the fixed assignee of a chores series. The integration tests that reach that query ran alone on 54eb178 against an isolated PostgreSQL 18, and all seven passed:
+
+- the four store tests that call `ChoreSeries`;
+- the three `TestChoreHTTP` web tests, including the new `TestChoreHTTPSeriesNamesTheFixedAssignee`.
