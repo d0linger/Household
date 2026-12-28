@@ -2702,6 +2702,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Die Währung eines gespeicherten Sparziels bleibt unverändert": "A saved savings goal's currency cannot be changed",
   "Die Werkzeuge findest du direkt beim jeweiligen Eintrag.": "Tools are available directly with each record.",
   "Die Wiederholung wurde abgelehnt, die erste Anfrage kann aber bereits gespeichert sein. Alle Änderungen bleiben gesperrt. Seite neu laden und den gespeicherten Stand prüfen.": "The retry was refused, but the first request may already be saved. All changes stay locked. Reload the page and check the saved state.",
+  "Die Woche wurde nicht neu geladen. Vorgang mit der angezeigten Woche neu starten.": "The week was not reloaded. Start again with the week shown.",
   "Die Woche zuerst vollständig laden.": "First load the complete week.",
   "Die Zähldifferenz ist nicht als einzelne exakte Bestandsbewegung buchbar. Einheit und gezählten Bestand prüfen.": "The count difference cannot be posted as a single exact stock movement. Review the unit and counted stock.",
   "Die Zahlungserinnerung konnte nicht sicher gelesen werden. Bitte erneut laden.": "The payment reminder could not be read safely. Please reload.",

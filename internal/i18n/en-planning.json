@@ -304,6 +304,7 @@
   "Die Vorschau ist abgelaufen. Erneut berechnen; nichts wurde übernommen.": "The preview expired. Calculate it again; nothing was applied.",
   "Die Vorschau ist während der Bestätigung abgelaufen. Erneut prüfen.": "The preview expired during confirmation. Review again.",
   "Die Wiederholung wurde abgelehnt, die erste Anfrage kann aber bereits gespeichert sein. Alle Änderungen bleiben gesperrt. Seite neu laden und den gespeicherten Stand prüfen.": "The retry was refused, but the first request may already be saved. All changes stay locked. Reload the page and check the saved state.",
+  "Die Woche wurde nicht neu geladen. Vorgang mit der angezeigten Woche neu starten.": "The week was not reloaded. Start again with the week shown.",
   "Die Woche zuerst vollständig laden.": "First load the complete week.",
   "Die Zielmahlzeiten bleiben als ungeklärte Resteplanung erhalten. Es wird kein Vorrat verändert.": "The destination meals are retained as unresolved leftover plans. Stock is not changed.",
   "Die andere Woche wird geöffnet. Noch nicht gespeicherte Angaben vorher speichern oder bewusst verwerfen.": "The other week will open. Save unsaved details first or deliberately discard them.",

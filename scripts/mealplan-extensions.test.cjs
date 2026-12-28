@@ -40,10 +40,10 @@ test('all five weights are explicit bounded integers and unknown rule keys are n
  assert.deepEqual(H.rules(fields),{stock:0,urgency:100,effort:42,cost:12,repetition:1});for(const bad of ['101','-1','1.5','',null]){values.cost=bad;assert.throws(()=>H.rules(fields));}
 });
 function harness(fetcher,ask=async()=>false){
- const nodes=new Map(),node=()=>({hidden:true,disabled:false,textContent:'',events:{},addEventListener(name,fn){this.events[name]=fn;}}),root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);}},history={locks:[],refreshes:0,discards:0},state={dirty:false};let api,key=0;
+ const nodes=new Map(),node=()=>({hidden:true,disabled:false,textContent:'',events:{},addEventListener(name,fn){this.events[name]=fn;}}),root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);}},history={locks:[],refreshes:0,discards:0,applied:true},state={dirty:false};let api,key=0;
  const window={HouseholdPlanningLeftovers:{create(_,value){api=value;return{update(){},lock(){},dirty(){return state.dirty;},discard(){history.discards++;state.dirty=false;}};}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/planning-extensions.js'),'utf8'),{window,document:{querySelector(){return{content:'private-csrf-fixture'};}},fetch:fetcher,AbortController,TextEncoder,setTimeout,clearTimeout,crypto:{randomUUID(){return'bbbbbbbb-0000-4000-8000-'+String(++key).padStart(12,'0');}},URL,console});
- const hub=window.HouseholdPlanningExtensions.create(root,{lock(value){history.locks.push(value);},refresh:async()=>{history.refreshes++;},ask});hub.onWeek({plan:{version:3},days:['2026-10-26']});return{api,hub,nodes,history,state};
+ const hub=window.HouseholdPlanningExtensions.create(root,{lock(value){history.locks.push(value);},refresh:async()=>{history.refreshes++;return history.applied;},ask});hub.onWeek({plan:{version:3},days:['2026-10-26']});return{api,hub,nodes,history,state};
 }
 const response=(data,status=200)=>({ok:status>=200&&status<300,status,text:async()=>JSON.stringify(data)});
 test('response loss retains exact body and key, blocks new writes, and same-key retry confirms once',async()=>{
@@ -125,4 +125,11 @@ test('a refused same-key retry of an uncertain reservation keeps the reservation
  assert.deepEqual(disabled(),lock,'The refused retry leaves every write control locked');
  // A new confirmation cannot send a second request while the first outcome is unknown.
  await context.perform();assert.equal(calls.length,2);
+});
+test('An extension step stops when its week refresh was superseded by a newer week load',async()=>{
+ // Found by review: budget, autoplan and leftovers read the refreshed week; a refresh that did not apply must not continue.
+ const h=harness(async()=>response({}));
+ await h.api.refresh();assert.equal(h.history.refreshes,1,'An applied refresh continues');
+ h.history.applied=undefined;
+ await assert.rejects(h.api.refresh(),/Die Woche wurde nicht neu geladen/);
 });

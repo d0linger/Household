@@ -3932,9 +3932,29 @@ CodeRabbit on GitHub reviewed 4f49480 at 16:11Z. It reported the review as faile
 
 Checks: the five new planning tests each failed with only their fix reverted, and passed with it. The superseded-refresh test now also loads `completeReview`. `npm test` passed (667 tests), and so did the localization check. Quick validation passed with 0 lint issues, and the planning browser check passed (44 checks, 4 axe scans) on 4a80b0a, before the last one-line change.
 
+## Frontend integrity, batch 2: fourth PR review (2026-12-28)
+
+CodeRabbit on GitHub reviewed 995f095 at 17:20Z and named two issues. Both are valid, and both follow from the newest-load-only rule that this batch added to the week load:
+
+- **Planning extensions, a superseded refresh:** budget rebasing, autoplan and leftovers await the host's week refresh and then read the refreshed week. A refresh that a newer week load superseded now returns without applying, so budget rebasing could restore week A's captured values into week B's form. CodeRabbit named only budget rebasing; autoplan and leftovers use the same call. The fix is in the shared extension API rather than in each caller: `refresh()` throws "Die Woche wurde nicht neu geladen. Vorgang mit der angezeigten Woche neu starten." when the load did not apply, either because a newer week load superseded it or because notifications hold the week. The three callers run the refresh inside a `try`, so they stop and show that message.
+
+Every consumer of the week load's three outcomes (applied, not applied, failed) was checked:
+
+- **A confirmed write (`perform`):** it treats the POST as final whatever the reload did. Clearing the operation and the review there is correct.
+- **The refresh button, the week form, previous/next and the initializer:** they act only on a load that applied.
+- **The automatic refresh:** it ignores the outcome and reports a failure.
+- **The extension hub after an accepted change:** it calls the host refresh directly and shows a notice on failure. A load that did not apply leaves the newest week shown.
+- **Planning, the conflict comparison:** `completeReview()` unlocks editing before the comparison request returns, so a reply could arrive after the draft was saved, closed or replaced. Closing made it throw on `draft.participants`; switching meals showed the comparison for the wrong meal. A comparison now belongs to the draft it was requested for, and a reply or failure for any other draft is dropped.
+
+Checks: each new test (one in `mealplan-extensions.test.cjs`, one in `planning.test.cjs` covering both the reply and the failure) failed with only its fix reverted. On 24c691e, quick validation passed with 0 lint issues and the planning browser check passed (44 checks, 4 axe scans). The meal-plan extensions browser check needs isolated credentials that the local review server does not provide. CI runs it in the browser suite (`scripts/browser-suite.cjs`), together with the documents workspace check. After the error text change, `npm test` (669 tests) and the localization check passed.
+
 ## Werkbank redesign merged with batch 2's third review round (2026-12-28)
 
 This branch merges `fix/frontend-integrity` at 995f095. Only this record conflicted; both sides' sections are kept. planning.js and the documents test merged without conflicts. No native `confirm()` was added. After the merge, the rebuilt i18n catalog was unchanged, and `npm test` (715 tests), the localization check and `go test ./internal/web ./internal/i18n` passed.
+
+## Werkbank redesign merged with batch 2's head 62e7cef (2026-12-28)
+
+This branch merges `fix/frontend-integrity` at 62e7cef, with the fourth PR review's fixes to planning and the extension refresh. Only this record conflicted; both sides' sections are kept. After the merge, the rebuilt i18n catalog was unchanged, the localization check passed and `npm test` passed (717 tests).
 
 ## Werkbank redesign: review round 11 (2026-12-28)
 

@@ -183,3 +183,17 @@ test('A successful save retires a review request that its own week load supersed
  assert.equal(await context.perform({action:'save'}),true);
  assert.equal(context.reviewWanted,false,'The saved draft takes its review request with it');
 });
+test('A comparison that arrives after its draft closed or changed is dropped',async()=>{
+ // Found by review: the comparison belongs to the draft it was asked for.
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const line=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith('async function reviewCurrent('));
+ assert.ok(line,'planning.js has reviewCurrent');
+ const answers=[],errors=[],shown={};
+ const context=vm.createContext({draft:{id:'meal-1',participants:[],components:[]},currentReview:null,pid:'plan-1',api:()=>new Promise((resolve,reject)=>answers.push({resolve,reject})),
+  $:id=>shown[id]||(shown[id]={hidden:true,textContent:''}),comparison:()=>'Vergleich',mealFields:()=>({}),error:message=>errors.push(message),_householdText_planning_js:text=>text});
+ vm.runInContext(line,context);
+ const closed=context.reviewCurrent();context.draft=null;answers[0].resolve({id:'meal-1',components:[]});await closed;
+ assert.equal(context.currentReview,null);assert.equal(shown['#planning-conflict']?.hidden??true,true,'No comparison for a closed draft');
+ context.draft={id:'meal-2',participants:[],components:[]};const replaced=context.reviewCurrent();context.draft={id:'meal-3',participants:[],components:[]};answers[1].reject(new Error('Netzwerk weg'));await replaced;
+ assert.deepEqual(errors,[],'A failure for a replaced draft is not shown');
+});
