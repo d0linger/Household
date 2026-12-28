@@ -110,7 +110,9 @@ async function checkShoppingUndo(page) {
   const undo = name => row(name).getByRole('button', {name: name + ': Abhaken rückgängig machen', exact: true});
   await undo(brot).waitFor();
   must(await row(brot).evaluate(el => !el.closest('.shopping-completed') && el.classList.contains('is-recent')), 'A checked row stays in its group instead of jumping to the completed list');
-  must((await undo(brot).innerText()).trim() === 'Rückgängig' && (await undo(brot).boundingBox()).height >= 44, 'The row offers its own 44px "Rückgängig" named after the item');
+  // Text and size are read in one step: a list refresh may replace the row between two separate reads.
+  const undoShape = await undo(brot).evaluate(el => ({text: el.textContent.trim(), height: el.getBoundingClientRect().height}));
+  must(undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
   must(await check(brot).evaluate(el => el === document.activeElement), 'Focus stays on the checked item');
   must(await page.locator('#shopping-message button').count() === 0 && (await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.'), 'The status only announces; undo is no longer a detached message button');
   await axe(page, 'shopping row held in place, desktop de');

@@ -3973,5 +3973,6 @@ Checks:
 
 - New flows checks cover a 401 after an unclear send, a 409 while another completion is held and the refresh fails, a truncated counter list (served with `series_limited` set), and an empty later page. Each failed with only its fix reverted; for Today, the 401 and 409 cells were reverted separately. The design test now expects `.Page` in the export condition.
 - After the fixes, these passed: `today-unsent-beyond` (28 checks), `fuel-counter-follows` (26 checks), `shopping-export` (10 checks) and `werkbank-design.test.cjs`.
+- The full suite on 32f0032 passed: quick validation (0 lint issues) and the Werkbank browser check (462 checks, 56 axe scans). All flows sections passed except one step. `shopping-undo` failed once: the undo button's bounding box was empty between two separate reads. The section then passed three times in a row. The likely cause is a list refresh replacing the row between the reads. The check now reads the text and size in one step that waits for the element.
 
 Convergence: the local review rounds on this branch found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4 and 3 defects. Since the ownership sweep, Today and fuel have produced findings in every round, each in code from the previous round. The Werkbank therefore does not yet meet the "no more findings" bar.
