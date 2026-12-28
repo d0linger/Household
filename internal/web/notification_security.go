@@ -11,6 +11,8 @@ func backupNoticeTitle(locale, kind, stored string) string {
 		return i18n.Text(locale, "Die Sicherung ist überfällig.")
 	case "backup_offsite_failed":
 		return i18n.Text(locale, "Die externe Sicherungskopie ist fehlgeschlagen.")
+	case "backup_offsite_overdue":
+		return i18n.Text(locale, "Die externe Sicherungskopie ist überfällig.")
 	case "backup_service_missing":
 		return i18n.Text(locale, "Der Sicherungsdienst meldet sich nicht.")
 	case "backup_probe_stale":

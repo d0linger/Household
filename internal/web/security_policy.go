@@ -145,7 +145,7 @@ func (s *Server) enforceSecurityPolicy(w http.ResponseWriter, r *http.Request, i
 	if !blocked {
 		return false
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": i18n.Text(requestLocale(r), "Richte zuerst einen zweiten Faktor ein."), "code": "mfa_required"})
 	} else {
 		http.Redirect(w, r, "/settings/security", http.StatusSeeOther)

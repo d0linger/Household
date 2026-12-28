@@ -194,6 +194,26 @@ func TestArchiveRetentionKeepsTheArchiveThisRunWrote(t *testing.T) {
 // Server and storage failures of pg_dump and pg_restore keep their own code,
 // so a valid upload is never reported as an invalid archive; any other tool
 // failure, such as a corrupt dump, stays unclassified.
+// Retention decides pending archives only from presence probes taken before
+// its transaction. A row that became pending after the probe is never decided
+// unseen: the decision fails and the next run decides it.
+func TestKeptPendingArchivesDecidesOnlyProbedRows(t *testing.T) {
+	zone := time.UTC
+	day := time.Date(2026, 11, 2, 10, 0, 0, 0, zone)
+	points := []archiveRetentionPoint{
+		{id: "missing", at: day.Add(2 * time.Hour), pending: true},
+		{id: "present", at: day.Add(time.Hour), pending: true},
+		{id: "complete", at: day.Add(-48 * time.Hour)},
+	}
+	kept, err := keptPendingArchives(points, map[string]bool{"missing": false, "present": true}, "", zone, 1, 1, 1)
+	if err != nil || !slices.Equal(kept, []string{"present"}) {
+		t.Fatalf("kept %v, %v; want [present]: a missing pending file claims no bucket", kept, err)
+	}
+	if _, err = keptPendingArchives(points, map[string]bool{"present": true}, "", zone, 1, 1, 1); !errors.Is(err, errPendingArchivesChanged) {
+		t.Fatalf("unprobed pending row: %v, want errPendingArchivesChanged", err)
+	}
+}
+
 func TestDatabaseToolFailuresKeepTheirCause(t *testing.T) {
 	for stderr, want := range map[string]string{
 		"pg_restore: error: could not execute query: ERROR:  could not extend file \"base/1/2\": No space left on device":                  "disk_full",

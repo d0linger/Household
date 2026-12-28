@@ -126,7 +126,7 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &rejection):
 		field, status, message = "next", http.StatusUnprocessableEntity, string(rejection)
 	}
-	if status == 0 || strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if status == 0 || strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		s.fail(w, r, err)
 		return
 	}

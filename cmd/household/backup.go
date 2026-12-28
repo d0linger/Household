@@ -28,6 +28,9 @@ func runRestoreCheck(ctx context.Context, pool *pgxpool.Pool, cfg config.Config,
 	if len(args) != 1 || args[0] != "latest" && !backupplan.ValidSnapshot(args[0]) {
 		return errors.New("usage: household restore-check [--offsite] FULL_SNAPSHOT_ID|latest")
 	}
+	if err := backupplan.ValidateWorkDirectory(); err != nil {
+		return err
+	}
 	local, err := config.LocalBackupTarget()
 	if err != nil {
 		return err
@@ -99,23 +102,11 @@ func runBackupService(ctx context.Context, log *slog.Logger, cfg config.Config, 
 		if len(args) != 0 {
 			return errors.New("usage: household restore-rollback")
 		}
-		// One invocation either finishes an interrupted restore or rollback or
-		// starts one new rollback, never both: after a recovery the live
-		// database changed, and rolling back again would undo a second restore.
-		pending, err := maintenance.PendingRestore()
-		if err != nil {
-			return err
-		}
-		if service.Recovered || pending {
-			if pending {
-				if err = service.RecoverRestore(ctx); err != nil {
-					return err
-				}
-			}
+		resumed, err := service.ResumeOrRollback(ctx)
+		if err == nil && resumed {
 			log.Warn("an interrupted restore or rollback was completed; run restore-rollback again only if you still want to switch back")
-			return nil
 		}
-		return service.Rollback(ctx)
+		return err
 	}
 	target := "local"
 	if len(args) > 0 && args[0] == "--offsite" {

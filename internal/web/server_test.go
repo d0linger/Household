@@ -55,6 +55,36 @@ func TestHandlerRoutesAndHeaders(t *testing.T) {
 		t.Fatal("unrecognized Host accepted")
 	}
 }
+func TestAcceptsJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers []string
+		want    bool
+	}{
+		{name: "no header"},
+		{name: "html only", headers: []string{"text/html,application/xhtml+xml"}},
+		{name: "json", headers: []string{"application/json"}, want: true},
+		{name: "json with parameters", headers: []string{"application/json; charset=utf-8"}, want: true},
+		{name: "json among others", headers: []string{"text/html, application/json;q=0.9"}, want: true},
+		{name: "json refused with q=0", headers: []string{"text/html, application/json;q=0"}},
+		{name: "json refused with q=0.0", headers: []string{"application/json; q=0.0"}},
+		{name: "json in a second header", headers: []string{"text/html", "application/json"}, want: true},
+		{name: "case-insensitive media type", headers: []string{"Application/JSON"}, want: true},
+		{name: "similar but different type", headers: []string{"application/json-patch+json"}},
+		{name: "unreadable range is skipped", headers: []string{"application/json;;q=bad, text/html"}},
+		{name: "comma inside a quoted parameter", headers: []string{`application/json; profile="a,b"`}, want: true},
+		{name: "escaped quote inside a quoted parameter", headers: []string{`text/html; x="a\",b", application/json`}, want: true},
+		{name: "quoted comma does not hide a refusal", headers: []string{`application/json; profile="a,b"; q=0`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := acceptsJSON(tt.headers); got != tt.want {
+				t.Fatalf("acceptsJSON(%q) = %v, want %v", tt.headers, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFail(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
