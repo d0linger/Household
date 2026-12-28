@@ -552,6 +552,31 @@ async function checkFuelRecoveredCapture(page) {
     await page.unroute(statusURL, status);
     await page.evaluate(storageKey => sessionStorage.removeItem(storageKey), locator.storageKey);
   }
+  // Found by review: abandoning an unclear fill-up that the server had accepted shows its receipt and reloads the
+  // selection, as a status check does.
+  const fill = await page.evaluate(async vehicle => {
+    const generation = Number((await fetch('/api/v1/fuel/module?pane=capture&vehicle=' + vehicle).then(r => r.json())).context.generation);
+    const storageKey = 'household.fuel.pending.v1.' + document.body.dataset.household + '.' + document.body.dataset.user, key = crypto.randomUUID();
+    sessionStorage.setItem(storageKey, JSON.stringify({key, generation, action: 'fillup.save', vehicle_id: vehicle}));
+    return {key, storageKey};
+  }, vehicle);
+  const abandonURL = '**/api/v1/fuel/module/operations/' + fill.key + '/abandon';
+  const abandoned = route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({state: 'complete', result: {operation_id: crypto.randomUUID(), action: 'fillup.save', message: 'Vorgang angenommen.'}})});
+  await page.route(abandonURL, abandoned);
+  try {
+    await page.reload();
+    await page.locator('#fm-uncertain:not([hidden])').waitFor();
+    await page.locator('#fm-abandon').click();
+    const dialog = page.locator('#confirm-dialog[open]');
+    await dialog.waitFor();
+    await dialog.locator('#confirm-delete').click();
+    await page.locator('#fm-receipt:not([hidden])').waitFor();
+    const reloaded = await page.waitForFunction(() => /^Tankung gespeichert\. .*(Eintrag|Einträge)/.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 10000}).then(() => true, () => false);
+    must(reloaded && await page.locator('#fm-receipt-title').innerText() === 'Tankung gespeichert', 'An abandoned fill-up the server had accepted shows its receipt and reloads the selection: ' + await page.locator('#fm-status').innerText());
+  } finally {
+    await page.unroute(abandonURL, abandoned);
+    await page.evaluate(storageKey => sessionStorage.removeItem(storageKey), fill.storageKey);
+  }
 }
 
 async function checkFuelSuggestions(page) {
@@ -604,6 +629,20 @@ async function checkFuelSuggestions(page) {
       await axe(page, 'fuel suggestions, ' + label);
       await form.locator('[data-fm-suggest="unit_price"] .fm-suggest-apply').nth(1).click();
       must(await form.locator('[name=unit_price]').inputValue() === (de ? '1,699' : '1.699') && await form.locator('[data-fm-suggest="unit_price"] .fm-suggest-apply').nth(1).getAttribute('aria-pressed') === 'true', 'An explicit choice fills the field and is marked (' + label + ')');
+    }
+    // Found by review: an ended session while the job's originals load says so instead of leaving a silent lock.
+    const originals = '**/api/v1/m/fuel/vehicles/' + vehicle + '/attachments';
+    let hits = 0;
+    const ended = route => { hits++; return route.fulfill({status: 401, contentType: 'application/json', body: JSON.stringify({error: 'Anmeldung erforderlich.'})}); };
+    await page.route(originals, ended);
+    try {
+      await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + vehicle);
+      await fuelCaptureReady(page, vehicle);
+      await page.locator('#fm-records [data-row-action="capture.confirm"]').first().click();
+      const said = await page.locator('#fm-error:not([hidden])').waitFor({timeout: 10000}).then(() => true, () => false);
+      must(said && (await page.locator('#fm-error').innerText()).includes('Anmeldung erforderlich.'), 'An ended session while the originals load shows its error: ' + hits + ' | ' + await page.locator('#fm-error').evaluate(el => el.hidden + ':' + el.textContent) + ' | ' + await page.locator('#fm-status').innerText());
+    } finally {
+      await page.unroute(originals, ended);
     }
   } finally {
     await page.unroute(captureList);
@@ -1125,6 +1164,29 @@ async function checkFuelCounterFollows(page) {
   } finally {
     await settings({default_vehicle_id: null});
   }
+  // Found by review: on the first load the counter follows once the entry date is set. With one counter ending and
+  // one starting today, and neither chosen as current, both fit, so none is chosen.
+  const capture = url => url.pathname === '/api/v1/fuel/module' && url.searchParams.get('pane') === 'capture' && url.searchParams.get('vehicle') === first.vehicle;
+  let fresh = '';
+  const boundary = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const today = json.context.today, own = (json.options?.series || []).find(row => row.id === first.counter);
+    if (own) {
+      fresh = fresh || crypto.randomUUID();
+      json.options.series = [...json.options.series.filter(row => row.id !== first.counter), {...own, ended_on: today, current_selection: false}, {...own, id: fresh, started_on: today, ended_on: null, current_selection: false}];
+    }
+    return route.fulfill({response, json});
+  };
+  await page.route(capture, boundary);
+  try {
+    await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + first.vehicle);
+    await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    must(Boolean(fresh) && await form.locator('[name=occurred_on]').inputValue() !== '' && await counter.inputValue() === '', 'On the first load two counters that both cover today leave the counter open: ' + await counter.inputValue());
+  } finally {
+    await page.unroute(capture, boundary);
+  }
 }
 
 // Review of 12954f4, finding 9: a held completion whose chore falls beyond Today's six rows keeps its row below them,
@@ -1269,6 +1331,16 @@ async function checkTodayUnsentBeyond(page) {
     await page.waitForTimeout(450);
     await undo(seventh).click();
     must(!sends.some(send => send.id === seventh), 'The completion undone after the failed refreshes was never sent');
+    // Found by review: a refresh that shows a waiting completion's task as done elsewhere cancels that completion,
+    // which can no longer be undone once its row is gone.
+    await page.waitForTimeout(450);
+    await hold(seventh);
+    open = open.filter(id => id !== seventh);
+    done = [...done, seventh];
+    await page.locator('#today-refresh').click();
+    await ready();
+    await page.waitForTimeout(10500);
+    must(!sends.some(send => send.id === seventh) && await row(seventh).count() === 0 && (await notice()).startsWith('Eine Aufgabe wurde inzwischen geändert'), 'A refresh showing a waiting completion\'s task done elsewhere cancels it and says so: ' + await notice());
     await page.locator('#today-refresh').click();
     await ready();
   } finally {

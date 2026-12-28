@@ -155,8 +155,14 @@ const _householdText_today_js=(source,...args)=>{
   function dropSettled(model,completed){
     const open=new Set(model.items.map(item=>item.id)),done=new Set(sectionModel(completed,6).items.map(item=>item.id));
     const gone=id=>!open.has(id)&&(!model.more||done.has(id));
-    for(const [id,write] of held)if((write.state==='failed'||write.state==='unclear')&&gone(id))held.delete(id);
+    // A task that left the open list is settled elsewhere: a failed write is dropped, and a waiting one is cancelled
+    // before it can send a completion the user can no longer undo.
+    let cancelled=false;
+    for(const [id,write] of held){if(!gone(id))continue;
+      if(write.state==='failed'||write.state==='unclear')held.delete(id);
+      else if(write.state==='waiting'){clearTimeout(write.timer);held.delete(id);write.resolve();cancelled=true;}}
     if(taskStatus.dataset.kind==='unsent')announce('',false);
+    if(cancelled)announce(tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'),true,'refused');
     return [...held.values()].filter(write=>!open.has(write.id)&&!gone(write.id));
   }
   function taskItem(li,a,text,item,generation){

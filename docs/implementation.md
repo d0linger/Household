@@ -3783,3 +3783,19 @@ New checks:
 - `werkbank-design.test.cjs`: the panel's bound.
 
 `shopping-export`, `shopping-write-order`, `fuel-counter-follows`, `fuel-capture` and `shopping-layout` passed: 71 checks and 8 axe scans. Each fix was then reverted on its own, and its check failed.
+
+The seventh local round on de6a04a found four issues, all W8's, and all are fixed:
+
+- **Today:** a refresh can show a waiting completion's task as done elsewhere, which removes its row and its "Rückgängig". Such a refresh now cancels the waiting completion and says that the task changed meanwhile.
+- **Fuel, abandon:** abandoning an unclear fill-up that the server had accepted now reloads the selection, as the execute and status paths do.
+- **Fuel, originals:** an ended session or lost scope while a capture job's originals load now shows its error. Before, the workspace locked silently. Other failures of that optional request still keep the link to the original.
+- **Fuel, first load:** the automatic counter now follows after every field default is set, so it sees the entry date.
+
+New checks:
+
+- `today-unsent-beyond`: a refresh showing the task done elsewhere sends nothing;
+- `fuel-recovered-capture`: the abandon receipt and reload;
+- `fuel-suggestions`: a 401 while the originals load;
+- `fuel-counter-follows`: on the first load, two counters that both cover today leave the counter open.
+
+All four sections passed, and each check failed with only its own fix reverted.
