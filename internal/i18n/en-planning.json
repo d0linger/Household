@@ -506,6 +506,7 @@
   "Innerhalb des Ziels": "Within target",
   "Insgesamt reserviert": "Total reserved",
   "Inzwischen belegte oder außerhalb der Woche liegende Plätze zuerst ausdrücklich abwählen: ": "First explicitly deselect slots that are now occupied or outside the week: ",
+  "Inzwischen wurde eine andere Woche geladen. Vorgang mit der angezeigten Woche neu starten.": "Another week was loaded in the meantime. Start again with the week shown.",
   "Je Charge eine genaue Basismenge, insgesamt höchstens 100 Chargen. Die Auswahl ersetzt die bisherige Reservierung dieser Mahlzeit vollständig. Mindesthaltbarkeit und Verbrauchshinweise bleiben gesondert zu prüfen.": "An exact base quantity per batch, with at most 100 batches in total. The selection fully replaces this meal's previous reservation. Best-before dates and consumption notices require separate review.",
   "Jede Person zählt eine Portion. Eine manuelle Portionsmenge erhält die Teilnehmerauswahl. Gespeicherte inaktive Mitglieder bleiben sichtbar; ihre Kontodeaktivierung verändert keine Menge.": "Each person counts as one serving. A manual serving quantity retains the participant selection. Saved inactive members remain visible; disabling their account does not change quantities.",
   "Jeder mit dem geheimen Link kann Titel und Mahlzeitenart dieser sieben Tage für höchstens 90 Tage lesen. Abmelden widerruft die Freigabe nicht.": "Anyone with the secret link can read titles and meal types for these seven days for at most 90 days. Signing out does not revoke the share.",

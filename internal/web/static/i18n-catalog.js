@@ -4866,6 +4866,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Inventur-Lagerort ausdrücklich auswählen": "Explicitly select the inventory storage location",
   "Inzwischen belegte oder außerhalb der Woche liegende Plätze zuerst ausdrücklich abwählen: ": "First explicitly deselect slots that are now occupied or outside the week: ",
   "inzwischen geändert; bitte neu laden und prüfen": "Changed since the last read; please reload and review",
+  "Inzwischen wurde eine andere Woche geladen. Vorgang mit der angezeigten Woche neu starten.": "Another week was loaded in the meantime. Start again with the week shown.",
   "Ist minus Plan: ": "Actual minus planned: ",
   "Ist: ": "Actual: ",
   "ja": "Yes",

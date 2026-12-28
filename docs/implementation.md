@@ -3692,3 +3692,12 @@ CodeRabbit on GitHub reviewed 4f49480 at 16:11Z. It reported the review as faile
 - **Documents test fixture:** the mock accepted reminders without a responsible person, which the server refuses (`saveDocumentNotificationSettings`: "Zuständige Person für Fristhinweise auswählen", HTTP 422). The mock now refuses them the same way and records the chosen member's name. Every notification test selects a member, and a new test checks the refusal.
 
 Checks: the five new planning tests each failed with only their fix reverted, and passed with it. The superseded-refresh test now also loads `completeReview`. `npm test` passed (667 tests), and so did the localization check. Quick validation passed with 0 lint issues, and the planning browser check passed (44 checks, 4 axe scans) on 4a80b0a, before the last one-line change.
+
+## Frontend integrity, batch 2: fourth PR review (2026-12-28)
+
+CodeRabbit on GitHub reviewed 995f095 at 17:20Z and named two issues. Both are valid, and both follow from the newest-load-only rule that this batch added to the week load:
+
+- **Planning extensions, a superseded refresh:** budget rebasing, autoplan and leftovers await the host's week refresh and then read the refreshed week. A refresh that a newer week load superseded now returns without applying, so budget rebasing could restore week A's captured values into week B's form. CodeRabbit named only budget rebasing; autoplan and leftovers use the same call. The fix is in the shared extension API rather than in each caller: `refresh()` throws "Inzwischen wurde eine andere Woche geladen. Vorgang mit der angezeigten Woche neu starten." when the load did not apply, and every caller already stops on an error.
+- **Planning, the conflict comparison:** `completeReview()` unlocks editing before the comparison request returns, so a reply could arrive after the draft was saved, closed or replaced. Closing made it throw on `draft.participants`; switching meals showed the comparison for the wrong meal. A comparison now belongs to the draft it was requested for, and a reply or failure for any other draft is dropped.
+
+Checks: each new test (one in `mealplan-extensions.test.cjs`, one in `planning.test.cjs` covering both the reply and the failure) failed with only its fix reverted.
