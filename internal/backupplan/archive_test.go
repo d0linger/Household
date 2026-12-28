@@ -1,6 +1,7 @@
 package backupplan
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,8 +35,10 @@ func TestArchiveNamesRoundTripAndExchangeNames(t *testing.T) {
 	}
 }
 
-// Backup directories must be absolute paths, or unset for their defaults.
-func TestValidateDirectoriesRequiresAbsolutePaths(t *testing.T) {
+// Backup directories must be absolute paths, or unset for their defaults. The
+// work directory is checked at start; the exchange folder by the work that
+// uses it.
+func TestBackupDirectoriesRequireAbsolutePaths(t *testing.T) {
 	absolute := t.TempDir()
 	for _, tc := range []struct {
 		name, work, exchange, rejected string
@@ -48,9 +51,17 @@ func TestValidateDirectoriesRequiresAbsolutePaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOUSEHOLD_BACKUP_WORK", tc.work)
 			t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", tc.exchange)
-			err := ValidateDirectories()
+			workErr := ValidateWorkDirectory()
+			exchange, exchangeErr := ExchangePath()
+			err := errors.Join(workErr, exchangeErr)
 			if tc.rejected == "" && err != nil || tc.rejected != "" && (err == nil || !strings.Contains(err.Error(), tc.rejected)) {
-				t.Fatalf("ValidateDirectories() = %v, want rejected %q", err, tc.rejected)
+				t.Fatalf("directory checks = %v, want rejected %q", err, tc.rejected)
+			}
+			if tc.rejected == "HOUSEHOLD_BACKUP_EXCHANGE" && workErr != nil {
+				t.Fatalf("a relative exchange folder failed the work directory check: %v", workErr)
+			}
+			if exchangeErr == nil && exchange != ExchangeDirectory() {
+				t.Fatalf("ExchangePath() = %q, want %q", exchange, ExchangeDirectory())
 			}
 		})
 	}

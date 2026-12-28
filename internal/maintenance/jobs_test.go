@@ -17,12 +17,11 @@ import (
 	"household/internal/config"
 )
 
-// The backup service refuses relative backup directories before it reads its
-// restore journal or opens the database: every process resolves them against
+// The backup service refuses a relative work directory before it reads its
+// restore journal or opens the database: every process resolves it against
 // its own working directory, so the service and the operator commands would
-// not share the restore lock and journal, and a relative exchange folder would
-// be replaced by the default without a word.
-func TestNewServiceRejectsRelativeBackupDirectories(t *testing.T) {
+// not share the restore lock and journal.
+func TestNewServiceRejectsOnlyARelativeWorkDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(config.SecretsDirVariable, "")
 	for _, name := range []string{"HOUSEHOLD_ALERT_NTFY_URL", "HOUSEHOLD_ALERT_NTFY_TOKEN", "HOUSEHOLD_ALERT_WEBHOOK_URL", "HOUSEHOLD_ALERT_SMTP_PASSWORD"} {
@@ -35,21 +34,40 @@ func TestNewServiceRejectsRelativeBackupDirectories(t *testing.T) {
 	// Nothing listens on port 1, so past the check the service fails as well,
 	// but without naming the directory.
 	cfg := config.Config{DatabaseURL: "postgres://household_owner:synthetic@127.0.0.1:1/household?sslmode=disable"}
-	for _, variable := range []string{"HOUSEHOLD_BACKUP_WORK", "HOUSEHOLD_BACKUP_EXCHANGE"} {
-		t.Run(variable, func(t *testing.T) {
+	// The start checks only the work directory, which holds the restore lock
+	// and journal: restore recovery must not depend on the exchange folder,
+	// which the work using it checks instead.
+	for _, tc := range []struct {
+		variable string
+		rejected bool
+	}{{"HOUSEHOLD_BACKUP_WORK", true}, {"HOUSEHOLD_BACKUP_EXCHANGE", false}} {
+		t.Run(tc.variable, func(t *testing.T) {
 			t.Setenv("HOUSEHOLD_BACKUP_WORK", t.TempDir())
 			t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", t.TempDir())
-			t.Setenv(variable, filepath.Join("relative", "backup"))
+			t.Setenv(tc.variable, filepath.Join("relative", "backup"))
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			service, err := NewService(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "")
 			if err == nil {
 				service.Close()
 			}
-			if err == nil || !strings.Contains(err.Error(), variable) {
-				t.Fatalf("backup service with a relative %s: %v", variable, err)
+			if err == nil || strings.Contains(err.Error(), tc.variable) != tc.rejected {
+				t.Fatalf("backup service with a relative %s: %v (want the setting named: %v)", tc.variable, err, tc.rejected)
 			}
 		})
+	}
+}
+
+// Work that uses the exchange folder refuses a relative setting by name
+// instead of falling back to the default folder.
+func TestExchangeWorkRejectsARelativeFolder(t *testing.T) {
+	t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", filepath.Join("relative", "exchange"))
+	service := &Service{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := service.importArchive(context.Background(), config.BackupTarget{}, Job{ID: "job", Snapshot: "0123456789abcdef"}); err == nil || !strings.Contains(err.Error(), "HOUSEHOLD_BACKUP_EXCHANGE") {
+		t.Fatalf("import with a relative exchange folder: %v", err)
+	}
+	if err := service.prepareArchiveDownload(context.Background(), config.BackupTarget{}, "0123456789abcdef"); err == nil || !strings.Contains(err.Error(), "HOUSEHOLD_BACKUP_EXCHANGE") {
+		t.Fatalf("download with a relative exchange folder: %v", err)
 	}
 }
 
@@ -93,6 +111,35 @@ func TestRestoreAlertDistinguishesADeferredCompletion(t *testing.T) {
 				t.Fatalf("alert %q (critical=%v), want %q as critical", got.Title, got.Critical, tt.title)
 			}
 		})
+	}
+}
+
+// An operator restore whose switch committed gets the same pending alert as
+// the service's own restores; other failures the command reports itself.
+func TestOperatorRestoreAlertsAPendingCompletion(t *testing.T) {
+	received := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var d struct {
+			Title string `json:"title"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
+			t.Error(err)
+		}
+		received <- d.Title
+	}))
+	defer server.Close()
+	service := &Service{Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Alerts: &alerts.Sender{Config: alerts.Config{WebhookURL: server.URL, Installation: "Test"}, Client: server.Client()}}
+	job := Job{ID: "job", Kind: "restore", Target: "local"}
+	service.finishOperatorRestore(context.Background(), job, errors.New("synthetic failure"))
+	service.finishOperatorRestore(context.Background(), job, errors.Join(errResultDeferred, errors.New("synthetic failure")))
+	close(received)
+	var titles []string
+	for title := range received {
+		titles = append(titles, title)
+	}
+	if len(titles) != 1 || titles[0] != "Test: Wiederherstellung noch nicht abgeschlossen" {
+		t.Fatalf("operator restore alerts %q, want only the pending one", titles)
 	}
 }
 

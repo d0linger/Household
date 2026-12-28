@@ -347,7 +347,7 @@ type BackupResult struct {
 // its database swap and leave its run in the replaced database. A busy lock
 // (a tick or a restore) is waited for up to five minutes.
 func RunOperatorBackup(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, options BackupOptions) (BackupResult, error) {
-	if err := backupplan.ValidateDirectories(); err != nil {
+	if err := backupplan.ValidateWorkDirectory(); err != nil {
 		return BackupResult{}, err
 	}
 	deadline := time.Now().Add(5 * time.Minute)

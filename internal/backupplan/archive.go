@@ -37,16 +37,27 @@ func ArchiveName(id string) string {
 	return "household-" + at.Format("2006-01-02T15-04-05Z") + "-" + id[:36] + ".tar.age"
 }
 
-// ValidateDirectories rejects relative backup directory settings. Each process
-// resolves HOUSEHOLD_BACKUP_WORK and HOUSEHOLD_BACKUP_EXCHANGE on its own, so a
-// relative value would name another folder in every working directory (and
-// split the restore lock), and the exchange folder would fall back to its
-// default without a word.
-func ValidateDirectories() error {
-	for _, name := range []string{"HOUSEHOLD_BACKUP_WORK", "HOUSEHOLD_BACKUP_EXCHANGE"} {
-		if dir := os.Getenv(name); dir != "" && !filepath.IsAbs(dir) {
-			return fmt.Errorf("%s must be an absolute path", name)
-		}
+// ValidateWorkDirectory rejects a relative HOUSEHOLD_BACKUP_WORK. Each process
+// resolves it on its own, so a relative value would name another folder in
+// every working directory and split the restore lock and journal.
+func ValidateWorkDirectory() error {
+	return requireAbsolute("HOUSEHOLD_BACKUP_WORK")
+}
+
+// ExchangePath is ExchangeDirectory for the backup service, which refuses a
+// relative HOUSEHOLD_BACKUP_EXCHANGE instead of falling back to the default
+// without a word. Only the work that uses the folder checks it, so restore
+// recovery never depends on it.
+func ExchangePath() (string, error) {
+	if err := requireAbsolute("HOUSEHOLD_BACKUP_EXCHANGE"); err != nil {
+		return "", err
+	}
+	return ExchangeDirectory(), nil
+}
+
+func requireAbsolute(name string) error {
+	if dir := os.Getenv(name); dir != "" && !filepath.IsAbs(dir) {
+		return fmt.Errorf("%s must be an absolute path", name)
 	}
 	return nil
 }

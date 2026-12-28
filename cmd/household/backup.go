@@ -28,7 +28,7 @@ func runRestoreCheck(ctx context.Context, pool *pgxpool.Pool, cfg config.Config,
 	if len(args) != 1 || args[0] != "latest" && !backupplan.ValidSnapshot(args[0]) {
 		return errors.New("usage: household restore-check [--offsite] FULL_SNAPSHOT_ID|latest")
 	}
-	if err := backupplan.ValidateDirectories(); err != nil {
+	if err := backupplan.ValidateWorkDirectory(); err != nil {
 		return err
 	}
 	local, err := config.LocalBackupTarget()

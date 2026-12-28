@@ -46,7 +46,7 @@ type Service struct {
 // NewService opens the owner pool of the backup service.
 func NewService(ctx context.Context, cfg config.Config, log *slog.Logger, superuser string) (*Service, error) {
 	// The work directory holds the restore lock and journal read below.
-	if err := backupplan.ValidateDirectories(); err != nil {
+	if err := backupplan.ValidateWorkDirectory(); err != nil {
 		return nil, err
 	}
 	channels, err := alerts.Load(config.Secret)
@@ -593,16 +593,28 @@ func (s *Service) verifyRequested(ctx context.Context, job Job) error {
 // operator is trusted like the owner credentials they hold; the typed
 // confirmation was checked by the caller.
 func (s *Service) RestoreNow(ctx context.Context, id, target, snapshot, confirmation string) error {
+	job := Job{ID: id, Kind: "restore", Target: target, Snapshot: snapshot, Confirmation: &confirmation, CreatedAt: time.Now()}
 	_, err := s.Pool().Exec(ctx, `INSERT INTO core.backup_jobs(id,household_id,kind,target,snapshot_reference,confirmation,state,phase,started_at,heartbeat_at)
  SELECT $1,id,'restore',$2,$3,$4,'preparing','started',now(),now() FROM core.households WHERE singleton=1`, id, target, snapshot, confirmation)
 	if err != nil {
 		return err
 	}
-	err = s.restore(ctx, Job{ID: id, Kind: "restore", Target: target, Snapshot: snapshot, Confirmation: &confirmation, CreatedAt: time.Now()})
+	err = s.restore(ctx, job)
 	if err != nil {
-		s.finish(ctx, id, err, "")
+		s.finishOperatorRestore(ctx, job, err)
 	}
 	return err
+}
+
+// finishOperatorRestore records a failed operator restore. A restore whose
+// switch committed is left to recovery with the app paused, so it also gets
+// the pending alert the service sends for its own restores; the command
+// reports other failures itself, as before.
+func (s *Service) finishOperatorRestore(ctx context.Context, job Job, err error) {
+	if errors.Is(err, errResultDeferred) {
+		s.alert(ctx, job, err)
+	}
+	s.finish(ctx, job.ID, err, "")
 }
 
 // startScheduled records scheduled work as a job, so administrators see one
