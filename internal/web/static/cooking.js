@@ -133,7 +133,8 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
         const outcome=globalThis.HouseholdPending?.outcome(e);if(outcome==='unclear')return false;
         if(outcome==='failed'){error(e.message+_householdText_cooking_js(" Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal."));return false;}
         needsRefresh=true;unclearFinish=null;error(e.message+_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten."));return true;}
-      unclearFinish=null;pending=null;progressDirty=false;if(result.state!=='active')finishTouched=false;
+      // The repeat settled the first finish: an earlier "still unclear" error no longer applies.
+      unclearFinish=null;pending=null;progressDirty=false;if(result.state!=='active')finishTouched=false;$('#cooking-error').hidden=true;
       try{await loadSession();}catch{finishReloadFailed();}
       return true;
     }finally{setBusy(false);}

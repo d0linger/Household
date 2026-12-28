@@ -3746,3 +3746,20 @@ The fourth local round on 1aefc55 found three issues. Two were real and are fixe
 The third finding, that the fuel amount labels name EUR beside a currency choice, does not hold. Every currency-bearing fuel action replaces those labels at load time with "Betrag in der angegebenen Währung" and "Preis je Einheit in der angegebenen Währung · optional". `fuel-capture` now checks that.
 
 The flows sections `today-unsent-beyond` and `fuel-capture` passed against the review server: 50 checks and 4 axe scans. Against the unfixed Today script, the refresh check failed.
+
+The fifth local round on 4cf204b found five issues, and all are fixed:
+
+- **Today, failed refresh during a hold:** a failed load, or one whose tasks part failed, removed the row while its completion still waited. Unless the server refused the session, the tasks section now keeps its rows, including "Rückgängig", while a completion waits.
+- **Shopping, reconciled check:** a check whose answer was lost and that a later load confirmed moved straight to the completed list without its 10-second undo. It now keeps the undo, as a confirmed answer does.
+- **Cooking, settled repeat:** a repeat that settled the finish left the earlier "still unclear" error visible. It is now hidden before the session reloads. A failed reload still shows its own error.
+- **Fuel, automatic counter:** after a vehicle change, the counter picked for a fill-up must cover its date. A past date now takes the counter that was open then. If no single counter fits, none is picked.
+- **Flows script:** a `HOUSEHOLD_WERKBANK_FLOWS` value that names no section fails, instead of passing without a check.
+
+Each fix has a browser check:
+
+- `today-unsent-beyond`: a failed refresh, then a failed tasks part;
+- `shopping-undo`: a lost check that a reload confirms;
+- `fuel-counter-follows`: a vehicle with a closed and a current counter;
+- `browser-cooking-check`: the error state at the reload after a settled repeat.
+
+All passed against the review server. The flows sections ran 41 checks and 4 axe scans. Against the unfixed scripts, each new check failed.

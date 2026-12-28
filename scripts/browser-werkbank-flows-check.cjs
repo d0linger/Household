@@ -123,6 +123,17 @@ async function checkShoppingUndo(page) {
   await page.waitForFunction(id => document.querySelector('[data-shopping-item="' + id + '"]')?.closest('.shopping-completed'), fixture.items[milch], {timeout: 14000});
   must(await undo(milch).count() === 0, 'After about 10 s the row moves to the completed list without its undo');
   must(await page.evaluate(() => Boolean(document.activeElement?.dataset.shoppingCheck)), 'Focus on an expired undo moves to an item, never to the page');
+  // Found by review: a check whose answer was lost and that a later reload confirms keeps the row's undo.
+  const lost = async route => { const answer = await route.fetch(); if (!answer.ok()) throw Error('Lost check failed on the server: ' + answer.status()); await route.fulfill({status: 504, contentType: 'application/json', body: '{"error":"Gateway Timeout"}'}); };
+  await page.route('**/' + fixture.items[butter] + '/actions/check', lost);
+  await check(butter).click();
+  await page.waitForFunction(() => (document.querySelector('#shopping-message')?.textContent || '').includes('Vielleicht schon gespeichert'));
+  await page.unroute('**/' + fixture.items[butter] + '/actions/check', lost);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await undo(butter).waitFor({timeout: 8000});
+  must(await row(butter).evaluate(el => !el.closest('.shopping-completed')), 'A lost check that a reload confirms stays in place with its undo');
+  await undo(butter).click();
+  await pressed(butter, 'false');
   await page.setViewportSize(phone);
   await setLocale(page, 'en');
   await open();
@@ -1057,19 +1068,31 @@ async function checkFuelCounterFollows(page) {
   must(await holds(second.counter), 'After a vehicle change the typed entry takes the new vehicle\'s counter: ' + await counter.inputValue());
   must(await quantity.inputValue() === '38,46' && await odometer.inputValue() === '1500', 'The vehicle change keeps what was typed');
   await axe(page, 'fuel capture after a vehicle change, desktop de');
+  // Found by review: an automatic counter must cover the fill-up date, so a past date takes the counter open then.
+  const third = (await fuelCommand(page, 'vehicle.save', {name: 'Werkbank Wechsel ' + stamp, fuel_type: 'diesel', registration: '', notes: 'Synthetic Werkbank review vehicle'})).record_id;
+  const old = (await fuelCommand(page, 'series.save', {started_on: '2026-01-01', ended_on: '2026-11-30', initial_reading: '1000', final_reading: '5000', reason: 'Werkbank alter Zähler'}, third)).record_id;
+  const current = (await fuelCommand(page, 'series.save', {started_on: '2026-12-01', initial_reading: '10', reason: 'Werkbank neuer Zähler'}, third)).record_id;
+  await page.reload();
+  await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+  await form.locator('[name=occurred_on]').fill('2026-11-15');
+  await choose(third);
+  must(await holds(old), 'A past fill-up date takes the counter that covered it, not the current one: ' + await counter.inputValue());
+  must(current !== old, 'The vehicle has a current counter beside the closed one');
 }
 
 // Review of 12954f4, finding 9: a held completion whose chore falls beyond Today's six rows keeps its row below them,
 // so an unsent one can still be resent; an unsent one leaves only when its chore is no longer open.
 async function checkTodayUnsentBeyond(page) {
   const ids = Array.from({length: 9}, () => crypto.randomUUID()), title = id => 'Werkbank Reihe ' + (ids.indexOf(id) + 1);
-  let open = ids.slice(0, 8), done = [], stall = null;
+  let open = ids.slice(0, 8), done = [], stall = null, breakLoad = null;
   const required = {};
   const shape = async route => {
+    if (breakLoad === 'http') { breakLoad = null; return route.fulfill({status: 500, contentType: 'application/json', body: '{"error":"synthetic outage"}'}); }
     const response = await route.fetch();
     const json = await response.json();
     if (stall) await stall;
     json.tasks = {state: 'ready', more: open.length > 6, generation: 7, items: open.slice(0, 6).map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: '', version: 3, required_open: required[id] ?? 0, prerequisites_met: true}))};
+    if (breakLoad === 'tasks') { breakLoad = null; json.tasks = {state: 'error'}; }
     json.completed = {state: 'ready', more: false, items: done.map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: 'Erledigt', read: true}))};
     await route.fulfill({response, json});
   };
@@ -1181,6 +1204,26 @@ async function checkTodayUnsentBeyond(page) {
     const after = page.locator('#today-tasks li', {hasText: title(seventh)});
     await after.locator('.today-task-verb').waitFor();
     must((await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing');
+    // Found by review: a failed refresh, or one whose tasks part fails, keeps a waiting completion's row and "Rückgängig".
+    required[seventh] = 0;
+    await page.locator('#today-refresh').click();
+    await ready();
+    await hold(seventh);
+    breakLoad = 'http';
+    await page.locator('#today-refresh').click();
+    await page.locator('#today-error:not([hidden])').waitFor();
+    await ready();
+    must(await undo(seventh).count() === 1, 'A failed refresh keeps a waiting completion and its "Rückgängig"');
+    breakLoad = 'tasks';
+    await page.locator('#today-refresh').click();
+    await page.locator('#today-tasks .today-partial').waitFor();
+    await ready();
+    must(await undo(seventh).count() === 1, 'A refresh whose tasks part fails keeps a waiting completion and its "Rückgängig"');
+    await page.waitForTimeout(450);
+    await undo(seventh).click();
+    must(!sends.some(send => send.id === seventh), 'The completion undone after the failed refreshes was never sent');
+    await page.locator('#today-refresh').click();
+    await ready();
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);
@@ -1213,6 +1256,7 @@ const sections = {
 
 (async () => {
   const wanted = (process.env.HOUSEHOLD_WERKBANK_FLOWS || Object.keys(sections).join(',')).split(',').map(name => name.trim()).filter(Boolean);
+  if (!wanted.length) throw Error('HOUSEHOLD_WERKBANK_FLOWS names no section');
   for (const name of wanted) if (!sections[name]) throw Error('Unknown Werkbank flow section: ' + name);
   await fsp.mkdir(output, {recursive: true});
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});

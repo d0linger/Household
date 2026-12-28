@@ -141,11 +141,13 @@ const _householdText_today_js=(source,...args)=>{
     $('today-completed-list').replaceChildren();$('today-completed').hidden=true;$('today-completed-summary').textContent=tr('Heute erledigt');
     const shop=$('today-shop-link');if(shop){shop.href='/m/shopping/lists';tileLabel(shop,tr('Einkaufslisten'));}
   }
-  function clearSections(message){
+  // A waiting completion keeps its row and "Rückgängig": a failed read spares the tasks section then.
+  const waiting=()=>[...held.values()].some(write=>write.state==='waiting');
+  function clearSections(message,keepTasks=false){
     status.classList.remove('sr-only');resetChrome();
     // Announcements name tasks and go with the sections; a visible refusal or unsent notice names none and stays.
     if(taskStatus.classList.contains('sr-only'))taskStatus.textContent='';
-    for(const name of Object.keys(descriptions)){const target=$('today-'+name);target.replaceChildren(paragraph(message,'today-empty'));target.setAttribute('aria-busy','false');}}
+    for(const name of Object.keys(descriptions)){if(keepTasks&&name==='tasks')continue;const target=$('today-'+name);target.replaceChildren(paragraph(message,'today-empty'));target.setAttribute('aria-busy','false');}}
   // An unsent completion (failed or unclear) is dropped only once its task is no longer open: missing from a complete
   // list, or among today's completed tasks. Beyond a cut list ("more") the task may still be open, so every held
   // completion there keeps a row of its own below the shown tasks (returned here). Each unsent completion then has a
@@ -164,7 +166,8 @@ const _householdText_today_js=(source,...args)=>{
     const chevron=globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span');chevron.classList.add('today-task-chevron');a.append(text,chevron);li.append(a);paintTask(li,item,generation);
   }
   function renderSection(name,value,completed){
-    const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name);target.replaceChildren();target.setAttribute('aria-busy','false');
+    const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name),keep=name==='tasks'&&model.state==='error'&&waiting();
+    if(keep)target.querySelector('.today-partial')?.remove();else target.replaceChildren();target.setAttribute('aria-busy','false');
     if(model.state==='error'){const message=paragraph(tr('Dieser Bereich konnte nicht geladen werden. Aktualisiere die Übersicht, um es erneut zu versuchen.'),'today-empty');message.classList.add('today-partial');target.append(message);return false;}
     const beyond=name==='tasks'?dropSettled(model,completed):[];
     if(model.state==='disabled'){target.append(paragraph(settings.disabled(),'today-empty'));return true;}
@@ -204,7 +207,7 @@ const _householdText_today_js=(source,...args)=>{
   // them, and the general status keeps quiet unless a part is missing.
   async function load(options){
     // A completion waiting in its window keeps its row and "Rückgängig" through a refresh, so that load is quiet too.
-    const quiet=options?.quiet===true||[...held.values()].some(write=>write.state==='waiting');
+    const quiet=options?.quiet===true||waiting();let denied=false;
     if(active)active.abort();const controller=new AbortController();active=controller;const request=++sequence;
     refresh.disabled=true;error.hidden=true;$('today-login').hidden=true;
     if(!quiet){clearSections(tr('Wird geladen …'));for(const name of Object.keys(descriptions))$('today-'+name).setAttribute('aria-busy','true');status.textContent=tr('Deine Übersicht wird geladen …');
@@ -212,7 +215,7 @@ const _householdText_today_js=(source,...args)=>{
     const timer=setTimeout(()=>controller.abort(),12000);
     try{const response=await fetch('/api/v1/core/today',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'},signal:controller.signal});
       if(request!==sequence)return;
-      if(!response.ok||response.redirected){$('today-login').hidden=!(response.status===401||response.status===403||response.redirected);throw new Error('request');}
+      if(!response.ok||response.redirected){denied=response.status===401||response.status===403||response.redirected;$('today-login').hidden=!denied;throw new Error('request');}
       const data=await response.json();if(request!==sequence)return;
       const label=dayLabel(data.day,document.documentElement.lang||'de');const device=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}})();
       $('today-date').textContent=dateLine(label,String(data.timezone||''),device)||tr('Der Haushaltstag ist gerade nicht verfügbar.');
@@ -229,7 +232,7 @@ const _householdText_today_js=(source,...args)=>{
         // The saved row has left the open list: focus moves to a link there, never to another chore's action.
         (li?(focusControl&&li.querySelector('.today-task-control button'))||li.querySelector('a'):$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();}
       else if(focusHref!==null&&!root.contains(document.activeElement))[...root.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===focusHref)?.focus();
-    }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'));$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
+    }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'),!denied&&waiting());$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
     finally{clearTimeout(timer);if(request===sequence){refresh.disabled=false;active=null;}}
   }
   function pause(){flush();sequence++;if(active)active.abort();active=null;refresh.disabled=false;clearSections(tr('Die Übersicht wird beim Zurückkehren neu geladen.'));status.textContent='';$('today-date').textContent='';error.hidden=true;}

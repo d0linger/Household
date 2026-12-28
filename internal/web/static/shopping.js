@@ -193,7 +193,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       // An unresolved write whose intended state is now current (newer version) needs no resend. Its row is repainted
       // even when the list itself is unchanged, and a status still calling it unconfirmed is replaced by the outcome.
       const dropped=[];
-      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);}}
+      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);}}
       // Cursor signatures contain an expiry; compare business data only.
       const stable=JSON.stringify([records,result.total,result.completed,result.list,result.context]);
       if(stable!==previousSignature){previousSignature=stable;render();if(quiet&&!settle)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
