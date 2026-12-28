@@ -4084,3 +4084,18 @@ The local CodeRabbit review of 3b6ac69, against `dev` at 013c28f, found three ga
 Checks: with the preselection deliberately disabled, `fuel-counter-follows,fuel-capture` failed at the sole-vehicle step; with the real code it passed (59 checks, 4 axe scans). `npm test` (722 tests) passed.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2 and 3 defects.
+
+## Werkbank redesign: review round 16 (2026-12-28)
+
+The local CodeRabbit review of f64bd00, against `dev` at 013c28f, found three defects:
+
+- **Fuel, amount labels of an opened capture job:** the currency-neutral labels ("Betrag in der angegebenen Währung", "Preis je Einheit in der angegebenen Währung · optional") were set by a loop over the registry after the field sets were built. Opening a capture job builds its fields again from `fillFields()`, whose defaults still said "in EUR", so the job's form named EUR beside a currency choice. This is also on `dev`. Every fuel money field sits beside its currency choice, so the labels now come from where the fields are built (`money()` and `fillFields()`), and the loop is gone. The two English entries for the EUR labels were unused afterwards and are removed; the catalog was rebuilt.
+- **Today, a held completion beyond a cut list:** the row kept below a cut list was painted from the facts of the first click. A refresh in between could already have shown newer facts, for example a new required step, and an undo there then offered the direct completion again. A held completion now keeps the newest facts a refresh showed for its task (`write.latest`), which that row and its undo use. The request's body and key stay as frozen at the click.
+- **Today, focus after a quiet refresh:** a row without a direct completion had no task identity, so when a quiet refresh took a focused task's direct completion away, focus fell back to the first task link. Every task row now carries `data-task-id`, and focus stays on the same task.
+
+Checks:
+
+- New flows checks: a held completion that gains a required step and moves beyond the cut list offers "Abarbeiten" after its undo; a quiet refresh that takes the focused second task's completion away keeps focus on that task; an opened capture job names no fixed currency. Each failed with only its fix reverted. The focus check first passed without its fix, because the focused task was the first row and the fallback also lands there; it now focuses the second task.
+- Passed with all fixes: `today-unsent-beyond`, `today-layout`, `fuel-suggestions` and `fuel-capture` (137 checks, 10 axe scans), `npm test` (722 tests) and the localization check.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3 and 3 defects.

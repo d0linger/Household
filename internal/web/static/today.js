@@ -87,7 +87,9 @@ const _householdText_today_js=(source,...args)=>{
   function repaint(write){const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation);}
   function hold(item,generation){
     if(held.has(item.id)||!canWrite)return;
-    let resolve;const write={id:item.id,title:item.title,item,generation,key:crypto.randomUUID(),body:JSON.stringify({generation,version:item.version,action:'complete',actual_minutes:null}),state:'waiting',started:performance.now(),settled:new Promise(done=>{resolve=done;})};
+    // The request (body and key) is frozen at the click; latest holds the newest facts a refresh showed for the task,
+    // which a row kept beyond a cut list and an undo use.
+    let resolve;const write={id:item.id,title:item.title,item,generation,latest:{item,generation},key:crypto.randomUUID(),body:JSON.stringify({generation,version:item.version,action:'complete',actual_minutes:null}),state:'waiting',started:performance.now(),settled:new Promise(done=>{resolve=done;})};
     write.resolve=resolve;write.timer=setTimeout(()=>send(write),holdFor);held.set(item.id,write);
     const li=taskRow(item.id);if(li)paintTask(li,item,generation).querySelector('button')?.focus();
     announce(tr('%s wird in 10 Sekunden als erledigt gespeichert. Bis dahin kannst du es rückgängig machen.',item.title),false);
@@ -182,6 +184,8 @@ const _householdText_today_js=(source,...args)=>{
     return [...held.values()].filter(write=>!open.has(write.id)&&!gone(write.id));
   }
   function taskItem(li,a,text,item,generation){
+    // Every task row keeps the task's identity, also when it offers no direct completion, so focus can stay on it.
+    li.dataset.taskId=item.id;
     const action=taskAction(item,generation,canWrite);
     if(action!=='complete'&&!held.has(item.id)){const verb=document.createElement('span');verb.className='today-task-verb';verb.textContent=action==='work'?tr('Abarbeiten'):tr('Ansehen');a.append(text,verb);li.append(a);return;}
     li.dataset.task=item.id;li.classList.add('today-task-direct');rows.set(li,{item,generation});
@@ -191,11 +195,12 @@ const _householdText_today_js=(source,...args)=>{
     const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name),keep=name==='tasks'&&model.state==='error'&&holding();
     if(keep)target.querySelector('.today-partial')?.remove();else target.replaceChildren();target.setAttribute('aria-busy','false');
     if(model.state==='error'){const message=paragraph(tr('Dieser Bereich konnte nicht geladen werden. Aktualisiere die Übersicht, um es erneut zu versuchen.'),'today-empty');message.classList.add('today-partial');target.append(message);return false;}
+    if(name==='tasks')for(const item of model.items){const write=held.get(item.id);if(write)write.latest={item,generation:model.generation};}
     const beyond=name==='tasks'?dropSettled(model,completed):[];
     if(model.state==='disabled'){target.append(paragraph(settings.disabled(),'today-empty'));return true;}
     if(!model.items.length&&!beyond.length){target.append(paragraph(name==='shopping'&&!value.title?tr('Noch keine Einkaufsliste angelegt.'):settings.empty(),'today-empty'));return true;}
     const list=document.createElement('ul');list.className='today-list';
-    const entries=[...model.items.map(item=>[item,model.generation]),...beyond.map(write=>[write.item,write.generation])];
+    const entries=[...model.items.map(item=>[item,model.generation]),...beyond.map(write=>[write.latest.item,write.latest.generation])];
     for(const [item,generation] of entries){const li=document.createElement('li'),a=document.createElement('a'),text=document.createElement('span'),title=document.createElement('span');a.href=item.url;text.className='today-item-text';title.className='today-item-title';title.textContent=item.title;text.append(title);
       if(name==='notifications'&&!item.read){const dot=document.createElement('span');dot.className='today-unread';dot.setAttribute('aria-hidden','true');a.append(dot);const unread=document.createElement('span');unread.className='sr-only';unread.textContent=tr('Ungelesen')+' · ';title.prepend(unread);}
       if(item.image&&name==='meals'&&item===model.items[0]){
@@ -250,7 +255,7 @@ const _householdText_today_js=(source,...args)=>{
       status.classList.toggle('sr-only',complete);
       const loaded=complete?tr('Aktueller Stand geladen.'):tr('Ein Teil der Übersicht ist nicht verfügbar. Die übrigen Bereiche sind aktuell.');
       if(!quiet||status.textContent!==loaded)status.textContent=loaded;
-      if(focusTask){const li=taskRow(focusTask);
+      if(focusTask){const li=taskRow(focusTask)||$('today-tasks').querySelector('li[data-task-id="'+focusTask+'"]');
         // The saved row has left the open list: focus moves to a link there, never to another chore's action.
         (li?(focusControl&&li.querySelector('.today-task-control button'))||li.querySelector('a'):$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();}
       else if(focusHref!==null&&!root.contains(document.activeElement))[...root.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===focusHref)?.focus();

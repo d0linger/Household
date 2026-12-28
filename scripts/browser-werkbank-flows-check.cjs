@@ -671,6 +671,9 @@ async function checkFuelSuggestions(page) {
       must(jobs.some(text => text.includes(de ? 'Zur Prüfung bereit' : 'Ready for review')) && !jobs.some(text => /\d{4}-\d{2}-\d{2}T|\d{2}:\d{2}:\d{2}(\.\d+)?Z/.test(text)), 'Capture jobs are named by their local time and state, not by ISO text (' + label + '): ' + JSON.stringify(jobs));
       must(await form.locator('[data-capture-source]').count() === 1 && await form.locator('a[href="/attachments/' + attachment + '"]').count() === 1, 'The original stays one link in the source column (' + label + ')');
       must((await form.locator('[data-fm-suggest="quantity"]').innerText()).includes(de ? 'Vom Beleg: 38,46' : 'From the receipt: 38.46'), 'A suggestion sits beside its field (' + label + ')');
+      // Found by review: opening a job builds its fields again, and their labels still follow the currency choice.
+      const jobLabels = await form.innerText();
+      must(jobLabels.includes(de ? 'Betrag in der angegebenen Währung' : 'Amount in the specified currency') && !jobLabels.includes(' in EUR'), 'An opened job names no fixed currency in its amount labels (' + label + ')');
       must(await form.locator('[name=quantity]').inputValue() === '' && await form.locator('[name=total_minor]').inputValue() === '', 'Nothing is filled before a choice (' + label + ')');
       await form.getByRole('button', {name: de ? 'Alle Vorschläge übernehmen' : 'Use all suggestions', exact: true}).click();
       must(await form.locator('[name=quantity]').inputValue() === (de ? '38,46' : '38.46') && await form.locator('[name=total_minor]').inputValue() === (de ? '63,81' : '63.81') && await form.locator('[name=station]').inputValue() === 'Werkbank Tankstelle', 'All unambiguous suggestions are filled (' + label + ')');
@@ -1660,6 +1663,48 @@ async function checkTodayUnsentBeyond(page) {
     await page.locator('#today-refresh').click();
     await ready();
     must(await row(deniedRow).getByRole('button', {name: title(deniedRow) + ' als erledigt markieren', exact: true}).count() === 1, 'After signing in again the cancelled task is open with its direct completion');
+    // Found by review: a held completion moved beyond a cut list keeps the newest facts a refresh showed, so its undo
+    // offers "Abarbeiten" once the task gained an open required step, not the direct completion of the first click.
+    const movedRow = crypto.randomUUID();
+    ids.push(movedRow);
+    open = [movedRow, ...open];
+    await page.locator('#today-refresh').click();
+    await ready();
+    await hold(movedRow);
+    const movedAt = Date.now();
+    required[movedRow] = 1;
+    await page.locator('#today-refresh').click();
+    await ready();
+    must(await undo(movedRow).count() === 1, 'A held completion keeps "Rückgängig" while its task gains a required step');
+    open = [...open.filter(id => id !== movedRow), movedRow];
+    await page.locator('#today-refresh').click();
+    await ready();
+    must(await undo(movedRow).count() === 1, 'The held completion keeps its row and "Rückgängig" beyond the cut list');
+    await page.waitForTimeout(Math.max(0, 600 - (Date.now() - movedAt)));
+    await undo(movedRow).click();
+    const moved = page.locator('#today-tasks li', {hasText: title(movedRow)});
+    await moved.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
+    must(await moved.locator('.today-task-verb').count() === 1 && (await moved.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await moved.getByRole('button', {name: title(movedRow) + ' als erledigt markieren', exact: true}).count() === 0, 'An undo beyond the cut list uses the newest facts and offers "Abarbeiten": ' + await moved.innerText().catch(() => ''));
+    required[movedRow] = 0;
+    open = open.filter(id => id !== movedRow);
+    await page.locator('#today-refresh').click();
+    await ready();
+    // Found by review: a quiet refresh that takes a focused task's direct completion away keeps focus on that task.
+    // The focused task is not the first row, so the fallback to the first task link cannot pass for it.
+    const otherRow = open[0], focusRow = open[1];
+    await hold(otherRow);
+    const otherAt = Date.now();
+    await row(focusRow).getByRole('button', {name: title(focusRow) + ' als erledigt markieren', exact: true}).focus();
+    required[focusRow] = 1;
+    await visibility('visible');
+    await ready();
+    const focusedTask = await page.evaluate(() => document.activeElement?.closest('#today-tasks li')?.textContent || document.activeElement?.tagName || '');
+    must(focusedTask.includes(title(focusRow)), 'A quiet refresh that removes the focused direct completion keeps focus on that task: ' + focusedTask);
+    required[focusRow] = 0;
+    await page.waitForTimeout(Math.max(0, 600 - (Date.now() - otherAt)));
+    await undo(otherRow).click();
+    await page.locator('#today-refresh').click();
+    await ready();
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);
