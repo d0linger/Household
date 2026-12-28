@@ -3459,3 +3459,15 @@ Validation:
 - [ ] Not executed locally: the full integration suite, the race suite and the browser suites. CI runs them.
 
 What changes for existing installations: no data or schema change. A relative `HOUSEHOLD_BACKUP_WORK` now stops the backup service at start; a relative `HOUSEHOLD_BACKUP_EXCHANGE` is still ignored in favour of the default folder, now with a warning in the backup service's log. Set an absolute path or remove the setting. Rollback: the previous image works with the same database.
+
+## Dependency audit and pgx 5.14.1 (2026-12-28)
+
+Branch `build/pgx-5.14.1`, from `dev` a6b35e1. `docs/dependencies.md` ("Dependency audit and pgx security update on 28 December 2026" and "Alpine 3.25 and restic 0.20") records the audit, the advisories and the restic check.
+
+- [x] `github.com/jackc/pgx/v5` 5.13.0 → 5.14.1, with `github.com/jackc/puddle/v2` 2.2.3 → 2.2.4. The four pgx advisories: three are not reachable from Household (simple protocol, `CopyFrom`). The `verify-ca` host-name check is noted in operations.md.
+- [x] The builder image moves to `golang:1.27.5-alpine3.25`, pinned to the digest Docker Hub lists for the tag (`sha256:8a75a689…`). The runtime image is unchanged.
+- [x] Audit: Go modules (`go list -m -u`), npm (`npm outdated`, `npm audit`), the external GitHub Actions and the CI tool pins (golangci-lint, gosec, govulncheck, Trivy) against their latest releases, the image digests against Docker Hub, open PRs and Dependabot alerts. Nothing else needed an update. govulncheck 1.11.0 reports no vulnerability on `dev` or on this branch.
+- [x] The restic cross-version check (0.18.1 ↔ 0.20.0) passed in both directions with Household's restic arguments and file-by-file restore comparisons, on task-owned volumes that were removed afterwards. A first run printed empty snapshot IDs, because its lookup did not parse restic's JSON. The run was repeated with restic's `--path` filter, and only that repeat is cited.
+- [ ] Not met: the backup rehearsal as a CI job, which the 23 December note required for Alpine 3.25. It still runs manually.
+
+What changes for existing installations: no data or schema change. A database URL with `sslmode=verify-ca` and no `sslrootcert` now also checks the server's host name.
