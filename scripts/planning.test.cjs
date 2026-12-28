@@ -62,3 +62,22 @@ test('a stalled older week request does not hold back the automatic refresh afte
  assert.equal(context.loading(),false);
  assert.deepEqual(rendered,['2026-12-28'],'Only the newest answer renders');
 });
+test('A superseded first week load stops the initializer, so a meal link never opens without a week',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n');
+ const load=lines.find(line=>line.trimStart().startsWith('async function loadWeek(')),init=lines.find(line=>line.trimStart().startsWith('(async()=>{try{')&&line.includes('loadWeek(start)'));
+ assert.ok(load&&init,'planning.js has the week load and the initializer');
+ const answers=[],opened=[],errors=[];
+ const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,week:null,start:'2026-12-21',pid:'plan-1',URL,
+  api:url=>new Promise(resolve=>answers.push({url,resolve})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
+  root:{dataset:{meal:'meal-1'}},status(){},error:message=>errors.push(message),_householdText_planning_js:text=>text});
+ context.openMeal=async()=>{opened.push(context.week);};
+ const settle=async()=>{for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));};
+ vm.runInContext(load+'\n'+init,context);
+ const user=context.loadWeek('2026-12-28');
+ const week=day=>({days:[day],meals:[{id:'meal-1',version:1}],plan:{version:1}});
+ answers[0].resolve(week('2026-12-21'));await settle();
+ assert.equal(answers.length,2,'The superseded initializer requests no meal');assert.deepEqual(opened,[]);
+ answers[1].resolve(week('2026-12-28'));await user;await settle();
+ assert.equal(context.start,'2026-12-28');assert.deepEqual(opened,[]);assert.deepEqual(errors,[]);
+});

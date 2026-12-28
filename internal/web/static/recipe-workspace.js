@@ -3,7 +3,7 @@ const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = g
 
 (function(){
  // A stored step timer in seconds reads as "35 Minuten" or "1 Minute 30 Sekunden"; raw seconds remain the fallback.
- const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds));}catch{return String(seconds)+_householdText_recipe_workspace_js(" Sekunden");}};
+ const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds),{exact:true});}catch{return String(seconds)+_householdText_recipe_workspace_js(" Sekunden");}};
  const recipeFields=['title','summary','base_servings','prep_minutes','cook_minutes','source_note','notes'];
  const ingredientFields=['section_name','name','quantity','unit_code','quantity_note','preparation_note','catalog_id'];
  const stepFields=['instruction','timer_seconds'];

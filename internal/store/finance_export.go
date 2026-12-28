@@ -47,7 +47,7 @@ func (b *financeExportBuffer) Bytes() []byte { return b.data.Bytes() }
 
 func (b *financeExportBuffer) Write(data []byte) (int, error) {
 	if len(data) > financeExportBytesLimit-b.Len() {
-		return 0, Invalid{"CSV überschreitet8MiB; Auswahl eingrenzen. Es wird keine Teil-Datei ausgegeben"}
+		return 0, Invalid{"CSV überschreitet 8 MiB; Auswahl eingrenzen. Es wird keine Teil-Datei ausgegeben"}
 	}
 	return b.data.Write(data)
 }
@@ -123,7 +123,7 @@ func financeExportDenomination(code, exponent any) (string, string, error) {
 
 func (file *financeExportCSV) append(group string, data Record) error {
 	if file.rows >= financeExportRowsLimit {
-		return Invalid{"CSV überschreitet10000Zeilen; Auswahl eingrenzen. Es wird keine Teil-Datei ausgegeben"}
+		return Invalid{"CSV überschreitet 10000 Zeilen; Auswahl eingrenzen. Es wird keine Teil-Datei ausgegeben"}
 	}
 	row := make(map[string]string, len(financeExportColumns))
 	for key, value := range file.base {

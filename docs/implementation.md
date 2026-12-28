@@ -3657,3 +3657,16 @@ Batch 2's Go changes are message spacing in the store and web packages, plus one
 
 - the four store tests that call `ChoreSeries`;
 - the three `TestChoreHTTP` web tests, including the new `TestChoreHTTPSeriesNamesTheFixedAssignee`.
+
+## Frontend integrity, batch 2: first PR review (2026-12-28)
+
+CodeRabbit's review of PR #66 on c5fd2df named six issues. All are fixed, and each has a unit test that failed on the previous code:
+
+- **Documents, version after a metadata save:** a save answers with the document itself, not under `document`, so drafts kept on the page stayed on the old version and the next draft save was refused. The retry now reads both shapes. Test: a metadata save whose page change is cancelled moves the kept drafts to the saved version.
+- **Documents, archive:** archiving discarded unsaved drafts without asking, also after a confirmed retry. It now asks first ("Ungespeicherte Angaben verwerfen?") and archives only if the user agrees. Test: archiving asks before it discards drafts.
+- **Documents, notification receipt:** a confirmed repeat replays the first answer, and another editor may have changed the settings since. After a repeat, the summary now shows the settings read afterwards. If that read fails, the summary says "Fristhinweise gespeichert. Aktuellen Stand neu laden." instead of naming a state. The test fixture now reads the server's deadline, and two tests cover the changed settings and the failed read.
+- **Planning, superseded first load:** when the user changed the week while the first week was loading, the start-up code went on and opened a linked meal without a week. `loadWeek` now reports whether its week was applied, and start-up stops otherwise. Test: `planning.test.cjs` runs the shipped functions with a superseded first answer.
+- **Recipe timers:** the recipe workspace, import review and offline copy now show stored timers exactly, as cooking does. 3601 seconds reads "1 Stunde 1 Sekunde", not "1 Stunde".
+- **Spacing check:** a technical token such as CSV excused its whole message, which hid six more glued German messages: two CSV limits in the store and three upload limits in the finance workspace. The energy CSV profile message was also hidden. The check now removes each token before it scans, and the six messages are spaced, with their catalog keys.
+
+`npm test`, the localization checks, `go test ./internal/web ./internal/store` and the planning browser check (44 checks against the task-owned review server) passed. The documents notifications browser suite needs its private browser handoff, and CI's notification browser job runs it; it was not run locally.

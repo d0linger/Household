@@ -38,7 +38,7 @@ func energyImportCommand(ctx context.Context, tx pgx.Tx, id auth.Identity, key, 
 	}
 	rows, problems, err := energy.ParseCSV(String(data["csv"]), zone, unit, kind, String(data["delimiter"]))
 	if err != nil {
-		return nil, Invalid{"CSV-Profil prüfen: measured_at,value,kind,unit_code und bei Intervallmengen interval_started_at; höchstens1000Zeilen/512KiB"}
+		return nil, Invalid{"CSV-Profil prüfen: measured_at,value,kind,unit_code und bei Intervallmengen interval_started_at; höchstens 1000 Zeilen/512 KiB"}
 	}
 	if len(problems) != 0 {
 		return Record{"state": "invalid", "rows": len(rows), "errors": problems, "applied": 0}, nil

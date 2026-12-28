@@ -171,7 +171,7 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
   }
   // Every other command names one document and needs its exact version.
   const d=locked(rid,version);if(!d)return refused;
-  if(action==='notification'){const deadline=d.deadlines.find(item=>item.id===data.deadline_id);deadline.notification_enabled=data.enabled;return {status:200,body:{id:deadline.id}};}
+  if(action==='notification'){const deadline=d.deadlines.find(item=>item.id===data.deadline_id);deadline.notification_enabled=data.enabled;deadline.notification_responsible_member_id=data.responsible_member_id;return {status:200,body:{id:deadline.id}};}
   const out={id:rid};
   if(action==='deadline'){
    if(data.deadline_id){const old=d.deadlines.find(item=>item.id===data.deadline_id);if(!old||old.version!==data.deadline_version)return refused;Object.assign(old,{due_on:data.due_on,label:data.label,source:data.source});old.version++;}
@@ -185,11 +185,12 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
  async function fetch(url,options={}){
   const target=new URL(url,'https://household.invalid'),view=target.pathname.split('/').pop(),wanted=target.searchParams.get('id');
   if(options.method!=='POST'){
+   if(server.failNextRead&&server.failNextRead===view){server.failNextRead='';throw new TypeError('Failed to fetch');}
    const d=server.docs.get(wanted),owner=[...server.docs.values()].find(item=>item.deadlines.some(row=>row.id===wanted)),deadline=owner?.deadlines.find(row=>row.id===wanted);
    const data={context:{generation:7,can_write:true,views:[],module_states:[],available_inputs:{}},
     library:{items:[...server.docs.values()].map(item=>({...documentRecord(item),processing_failed:false,next_deadline:null,snippet:''})),next_cursor:''},
     detail:d,rules:{items:[...server.rules.values()]},
-    'notification-settings':deadline&&{generation:7,settings:{id:deadline.id,document_id:owner.id,document_version:owner.version,deadline_version:deadline.version,version:1,responsible_member_id:'',enabled:false},members:[{id:'member-1',name:'Alex',username:'alex'}]}}[view];
+    'notification-settings':deadline&&{generation:7,settings:{id:deadline.id,document_id:owner.id,document_version:owner.version,deadline_version:deadline.version,version:1,responsible_member_id:deadline.notification_responsible_member_id||'',enabled:Boolean(deadline.notification_enabled)},members:[{id:'member-1',name:'Alex',username:'alex'}]}}[view];
    assert.ok(data,'Unexpected documents read '+target.pathname);
    const answer=structuredClone(data);return {ok:true,status:200,json:async()=>answer};
   }
@@ -556,4 +557,46 @@ test('After the user’s own review save after a type change, a value of the ear
  await ui.click('Frist speichern');await ui.press('doc-current');await ui.click(keepOnShownState);
  assert.deepEqual([ui.field('document_type').value,ui.field('total_minor').value],['invoice',''],'The total that the own save dropped stays dropped');
  assert.equal(ui.status,keptNotice+' '+otherActionsNotice);
+});
+test('A metadata save whose page change is cancelled moves the drafts kept on the page to the saved version',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');ui.check('confirmed');
+ ui.type('notes','Geprüft');await ui.click('Prüfung speichern');
+ assert.equal(server.docs.get('document-a').version,6);assert.equal(reviewId(ui.assigned[0]),'document-a');
+ // The leave question for the open deadline draft was answered "stay", so the page keeps that draft.
+ await ui.click('Frist speichern');
+ assert.equal(ui.error,null);assert.equal(server.commands.at(-1).version,6);assert.equal(server.inserts.deadlines,1);
+});
+test('Archiving asks before it discards drafts that the archive does not save',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
+ await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');
+ ui.answer(true,false);await ui.click('Archivieren');
+ assert.deepEqual(ui.asked,['Die Archivierung bewahrt alle Originale und Versionen. Fortfahren?','Ungespeicherte Angaben verwerfen?']);
+ assert.equal(server.commands.length,0,'Keeping the drafts cancels the archive');assert.equal(ui.assigned.length,0);
+ ui.answer(true,true);await ui.click('Archivieren');
+ assert.equal(server.commands.at(-1).action,'archive');assert.equal(reviewId(ui.assigned[0]),'document-a');
+});
+test('A confirmed repeat of a notification save shows the current settings, not the earlier submission',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const first=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[structuredClone(deadline)]})]});await first.ui.settle();
+ await first.ui.click('Fristhinweise einrichten');first.ui.check('notification_enabled');await first.ui.click('Fristhinweise speichern');
+ assert.match(first.ui.text,/Fristhinweise: Aktiv · Keine Zuständigkeit/,'A first success shows what it saved');
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[structuredClone(deadline)]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
+ // Before the repeat, another editor turned the notice off again; the settings read reports that.
+ assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,true,'The lost save was stored');
+ server.docs.get('document-a').deadlines[0].notification_enabled=false;
+ await ui.press('doc-retry');
+ assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
+ assert.match(ui.text,/Fristhinweise: Aus · Keine Zuständigkeit/,'The summary shows the current settings');
+});
+test('When the current settings cannot be read after a confirmed repeat, the summary says so instead of guessing',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
+ server.failNextRead='notification-settings';await ui.press('doc-retry');
+ assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
+ assert.match(ui.text,/Fristhinweise gespeichert\. Aktuellen Stand neu laden\./);assert.doesNotMatch(ui.text,/Fristhinweise: Aktiv/);
 });
