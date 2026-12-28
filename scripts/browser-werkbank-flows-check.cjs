@@ -685,6 +685,19 @@ async function checkFuelSuggestions(page) {
     await capture.locator('[data-fm-suggest="quantity"]').waitFor();
     must(await capture.locator('.fm-capture-layout').count() === 1 && await capture.locator('[data-capture-source]').count() === 1 && await capture.locator('[data-fm-suggest="quantity"]').count() === 1, 'Reopening the job shows its original and suggestions once');
     must(await capture.locator('[data-fm-suggest="quantity"] .fm-suggest-apply').isVisible() && await capture.locator('[data-fm-suggest="quantity"] .fm-suggest-done').isHidden(), 'A reopened job offers its suggestions again');
+    // Found by review: validation problems belong to the attempt on the open job. Opening a job again, or a reset,
+    // starts without them.
+    const problems = async () => { await capture.locator('button[type=submit]').click(); await capture.locator('[data-fm-problems]:not([hidden])').waitFor(); must(await capture.locator('[aria-invalid="true"]').count() > 0, 'An incomplete job names its problems'); };
+    const clean = async () => await capture.locator('[data-fm-problems]:not([hidden])').count() === 0 && await capture.locator('[aria-invalid="true"]').count() === 0;
+    await problems();
+    const earlier = await capture.locator('[data-fm-suggest="quantity"]').elementHandle();
+    await page.locator('#fm-records [data-row-action="capture.confirm"]').first().click();
+    await page.waitForFunction(el => !el.isConnected, earlier);
+    await capture.locator('[data-fm-suggest="quantity"]').waitFor();
+    must(await clean(), 'Opening a job again starts without the earlier attempt\'s problems');
+    await problems();
+    await capture.locator('select[name=_record]').selectOption('');
+    must(await clean(), 'A reset clears the closed job\'s problems');
     // Found by review: an ended session while the job's originals load says so instead of leaving a silent lock.
     const originals = '**/api/v1/m/fuel/vehicles/' + vehicle + '/attachments';
     let hits = 0;

@@ -227,12 +227,28 @@ test('camera hit is one inert code draft and insecure mode never requests media'
  const f=cameraFixture({detect:async()=>[{rawValue:'000012345'}]});await f.control.start();await settle();assert.deepEqual(f.hits,['000012345']);assert.equal(f.stops,2);assert.equal(f.tasks.size,0);
  const unsupported=cameraFixture({secure:false});await unsupported.control.start();assert.equal(unsupported.requests,0);
 });
+// The scan workspace's binding questions share one helper; the handlers are run with it from the shipped source.
+function scanHandler(name,ending){
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/pantry-scans.js'),'utf8'),start="$('#"+name+"').addEventListener('click',()=>void work(",first=source.indexOf(start);
+ assert.ok(first>=0,name);const body=source.slice(first+start.length,source.indexOf(ending,first)+ending.length);
+ const askStart=source.indexOf('async function ask('),ask=source.slice(askStart,source.indexOf('\n',askStart));assert.ok(askStart>=0);
+ return environment=>{vm.runInNewContext(ask,environment);return vm.runInNewContext('('+body+')',environment);};
+}
 test('Discarding old scan drafts stops when the device locked while the question was open',async()=>{
  // Found by review: the binding question is asynchronous; a lock (hide() raises localRevision) must end the discard.
- const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/pantry-scans.js'),'utf8'),start="$('#ps-discard-old').addEventListener('click',()=>void work(",first=source.indexOf(start);
- assert.ok(first>=0);const body=source.slice(first+start.length,source.indexOf('await loadLocal();}',first)+'await loadLocal();}'.length);
- let activated=0;const environment={scope:'scope-a',lease:null,localRevision:3,_householdText_pantry_scans_js:text=>text,$:()=>({hidden:false}),loadLocal:async()=>{},
+ let activated=0;const environment={scope:'scope-a',lease:null,draft:null,localRevision:3,_householdText_pantry_scans_js:text=>text,$:()=>({hidden:false}),loadLocal:async()=>{},
   D:{activate:async()=>{activated++;return {};}},HouseholdConfirm:()=>{environment.localRevision++;return Promise.resolve(true);}};
- await vm.runInNewContext('('+body+')',environment)();
+ await scanHandler('ps-discard-old','await loadLocal();}')(environment)();
  assert.equal(activated,0,'The stale scope is not reactivated');
+});
+test('Deleting a scan draft or its saved copy stops when the device locked while the question was open',async()=>{
+ // Found by review: a lock clears the draft while the question is open; the yes then deletes nothing and throws nothing.
+ for(const [name,ending] of [['ps-delete','await loadLocal();}}'],['ps-saved-delete','await loadLocal();}']]){
+  for(const lockWhileAsked of [true,false]){
+   const removed=[];const environment={lease:'lease-a',draft:{id:'draft-a'},localRevision:5,_householdText_pantry_scans_js:text=>text,$:()=>({}),client:{close(){}},loadLocal:async()=>{},apply:async()=>{},
+    D:{remove:async(lease,id)=>{removed.push(id);return {};}},HouseholdConfirm:()=>{if(lockWhileAsked){environment.localRevision++;environment.draft=null;environment.lease=null;}return Promise.resolve(true);}};
+   await scanHandler(name,ending)(environment)();
+   assert.deepEqual(removed,lockWhileAsked?[]:['draft-a'],name+(lockWhileAsked?': a lock while asked deletes nothing':': an unchanged draft is deleted'));
+  }
+ }
 });

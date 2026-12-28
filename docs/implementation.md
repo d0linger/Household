@@ -4017,3 +4017,21 @@ Checks:
 Batch 2 was merged into `dev` as 013c28f, whose tree equals 62e7cef. Its one open review thread was outdated and had been fixed in the second PR review, so it was resolved before the merge.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3 and 2 defects. The Werkbank is merged into `dev` only after a round finds none.
+
+## Werkbank redesign: review round 13 (2026-12-28)
+
+The local CodeRabbit review of cc6a646, against `dev` at 013c28f, found four defects. Three follow from the asynchronous confirmation dialog, which lets the page change while a question is open:
+
+- **Offline shopping copies, a missed return to the page:** the workspace revalidates the private view when the page gets focus again, but skipped that while an action held the view. A confirmation is such an action, so leaving the page from an open confirmation and cancelling it after the device lease expired kept the expired copy visible. A focus that arrives while an action runs is now recorded and replayed once the action ends, confirmed or cancelled (`focusPending`, `revalidate()`).
+- **Pantry scans, a lock while a question is open:** a lock (`hide()`) clears the draft and the lease. Deleting a draft then threw on `draft.id` after the yes and showed a technical error. Adding a repeated code had the same gap. All binding questions in the scan workspace now go through one helper, `ask()`. Its yes counts only while the private view revision and the open draft are the ones it asked about. It replaces the separate checks of the saved-copy delete and the old-drafts discard. The reset of all local scan data keeps the plain question, because deleting everything stays the user's request after a lock.
+- **Fuel, validation problems of another job:** opening another capture job replaced its fields but kept the previous job's error summary, which then named problems against the new fields. Validation problems now belong to the attempt on the open row: opening a row and every form reset clear them (`showProblems(state,[])`).
+- **Checkout browser check:** the review slip check looked only for `.000000`, so a German "1,000000" would have passed. It now rejects both separators, like the position check.
+
+Checks:
+
+- New unit tests: the offline workspace in a vm with a held confirmation (`shopping-extensions.test.cjs`), and the draft delete and saved-copy delete with a lock while asked (`pantry-extensions.test.cjs`). The old-drafts test now runs with the shared helper. Each failed with only its fix reverted: for pantry, with the helper's guard removed. The three existing tests that run the offline action helper in their own context gained the new `focusPending` state; their assertions are unchanged.
+- A new flows check submits an incomplete job, reopens it and expects no problems, then submits again and resets. It failed with only the fuel fix reverted ("Opening a job again starts without the earlier attempt's problems").
+- Passed with the fixes: `npm test` (719 tests), the localization check, the flows sections `fuel-suggestions`, `fuel-capture`, `fuel-counter-follows` and `shopping-undo` (110 checks, 8 axe scans), and the shopping checkout browser check (46 checks, 5 axe scans).
+- Not run here: the shopping extensions browser check needs explicit isolated credentials that the local review server does not provide. CI runs it as ShoppingExtensionsBrowser. The pantry extensions browser check needs a real off-staging product code and runs nowhere. So the offline and pantry fixes have unit coverage only here.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2 and 4 defects.

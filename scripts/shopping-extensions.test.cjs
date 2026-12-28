@@ -179,7 +179,7 @@ test('a filter typed while another offline action is busy still renders the filt
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  assert.ok(action&&handlers,'Offline action and filter handlers exist');
  const elements=new Map(),renders=[];let release;
- const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
  vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
@@ -192,7 +192,7 @@ test('a pending filter does not bring back the list after the action returned to
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[];let release;
- const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
  vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
@@ -207,7 +207,7 @@ test('a pending filter renders after a failed offline action without hiding that
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[],errors=[];let release;
- const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
   clearError(){context.errorShown=false;},fail(failure){context.errorShown=true;errors.push(failure.message);},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
@@ -217,4 +217,31 @@ test('a pending filter renders after a failed offline action without hiding that
  release();await failing;await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(errors,['Speichern abgelehnt']);assert.equal(context.errorShown,true,'The failed action keeps its error visible');
  assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);assert.equal(context.$('so-save').disabled,false);
+});
+// Found by review: a return to the page while a confirmation is open must not be lost. The private view revalidates
+// once the confirmation closes, also when it is cancelled.
+test('a focus missed while a confirmation is open revalidates the offline view after it is cancelled',async()=>{
+ const element=()=>{const listeners={};return {hidden:false,disabled:false,textContent:'',value:'',checked:false,href:'',listeners,addEventListener(type,fn){(listeners[type]||=[]).push(fn);},replaceChildren(){},append(){},focus(){},querySelector:()=>element(),querySelectorAll:()=>[]};};
+ const byId=new Map(),privateView=element(),panel={querySelector:selector=>{if(!byId.has(selector))byId.set(selector,element());return byId.get(selector);},querySelectorAll:selector=>selector==='[data-shopping-private]'?[privateView]:[]};
+ let refreshes=0,answer;const rootListeners={};
+ const client={current:{offline_allowed:false,user_id:'u',household_id:'h'},refresh:async()=>{refreshes++;},dispose(){}};
+ const sandbox={navigator:{onLine:true},location:{hash:''},addEventListener(type,fn){(rootListeners[type]||=[]).push(fn);},
+  document:{querySelectorAll:selector=>selector==='[data-shopping-offline]'?[panel]:[]},
+  HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
+  HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String},
+  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),reset:async()=>{}}};
+ sandbox.globalThis=sandbox;
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ // Connecting gives the view a current client; the missing offline permission ends that action with an error.
+ for(const fn of panel.querySelector('#so-connect').listeners.click)fn();await settle();
+ assert.equal(refreshes,1);
+ for(const fn of panel.querySelector('#so-reset').listeners.click)fn();await settle();
+ assert.equal(typeof answer,'function','the confirmation is open');
+ for(const fn of rootListeners.focus)fn();await settle();
+ assert.equal(refreshes,1,'nothing revalidates while the confirmation holds the view');
+ answer(false);await settle();
+ assert.equal(refreshes,2,'cancelling the confirmation revalidates the view for the missed focus');
+ for(const fn of rootListeners.focus)fn();await settle();
+ assert.equal(refreshes,3,'a later focus revalidates as before');
 });

@@ -60,7 +60,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   }
   await reviewAll();
   const planLines=(await page.locator('#checkout-lines').innerText()).split('\n').filter(line=>line.startsWith('Plan: '));
-  must(planLines.length>0&&planLines.every(line=>!/\.0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
+  must(planLines.length>0&&planLines.every(line=>!/[.,]0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
   must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500,007 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('ausdrücklich ausgelassen')),'Review distinguishes exact stock, non-stock goods and skipped goods');
   await page.locator('[name=receipt_id]').selectOption(fixture.receipt.id);await page.locator('[name=receipt_total]').fill('8.50');
   must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('0,50 €')&&text.includes('1 Positionen ohne Schätzung')),'Receipt difference stays explicit and unknown estimates remain unknown');
