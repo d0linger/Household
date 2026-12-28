@@ -31,7 +31,7 @@ type suggestionEvaluatedLot struct {
 func evaluateSuggestionLots(lines []planningDemandQuantity, lots []suggestionDateLot, plannedOn string) (suggestionLotEvaluation, error) {
 	out := suggestionLotEvaluation{Reasons: []suggestionDateReason{}}
 	if !value.Date(plannedOn) || len(lots) > suggestionLotLimit {
-		return out, Invalid{"Gültiges Planungsdatum und höchstens5000 relevante freie Chargen erforderlich"}
+		return out, Invalid{"Gültiges Planungsdatum und höchstens 5000 relevante freie Chargen erforderlich"}
 	}
 	groups, _, err := groupPlanningDemand(lines)
 	if err != nil {

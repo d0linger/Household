@@ -495,7 +495,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       if(field.kind==='boolean')return value===true||value==='true'?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));
       if(field.kind==='date'||field.kind==='time')return localDate(value,field.kind==='time');
       if(field.kind==='money'){const amount=typeof value==='number'?value/100:Number(String(value).replace(',','.'));return new Intl.NumberFormat((globalThis.HouseholdI18n?.locale?.() || 'de-AT'),{style:'currency',currency:'EUR'}).format(amount);}
-      if(field.kind==='quantity')return String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',',');
+      if(field.kind==='quantity')return String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',(globalThis.HouseholdI18n?.language()==='en'?'.':','));
       if(typeof value==='object')throw new Error((_householdText_app_js('Diese Änderung bitte im ursprünglichen Eintrag prüfen und neu erfassen.')));
       return choiceText(value);
     };
@@ -597,7 +597,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           const table=document.createElement('table'),thead=document.createElement('thead'),head=document.createElement('tr');
           for(const key of section.columns){const th=document.createElement('th');th.scope='col';th.textContent=labels[key];head.append(th);}thead.append(head);table.append(thead);
           const body=document.createElement('tbody');
-          for(const row of rows){const tr=document.createElement('tr');for(const key of section.columns){const td=document.createElement('td');let value=row[key];if(value!==null&&value!==undefined){if(key.endsWith('_minor'))value=window.HouseholdReportValues.euroMinor(value);else if(['from_date','to_date','date'].includes(key))value=localDate(value);else if(typeof value==='boolean')value=value?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));else if(['stock','minimum','distance','quantity','per_100km','odometer'].includes(key))value=String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',',');else value=choiceText(value);}td.textContent=value??'–';tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);content.append(title,hint,wrap);regions.push({wrap,hint});
+          for(const row of rows){const tr=document.createElement('tr');for(const key of section.columns){const td=document.createElement('td');let value=row[key];if(value!==null&&value!==undefined){if(key.endsWith('_minor'))value=window.HouseholdReportValues.euroMinor(value);else if(['from_date','to_date','date'].includes(key))value=localDate(value);else if(typeof value==='boolean')value=value?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));else if(['stock','minimum','distance','quantity','per_100km','odometer'].includes(key))value=String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',(globalThis.HouseholdI18n?.language()==='en'?'.':','));else value=choiceText(value);}td.textContent=value??'–';tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);content.append(title,hint,wrap);regions.push({wrap,hint});
         }
 
         status.textContent=regions.length?(_householdText_app_js('Auswertung geladen.')):(_householdText_app_js('Noch keine auswertbaren Daten.'));

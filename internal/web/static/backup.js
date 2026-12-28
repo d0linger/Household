@@ -8,6 +8,8 @@
 
   let opener = null;
   let timer = 0;
+  // Each copy button keeps its original label and one pending reset.
+  const copied = new WeakMap();
   let inFlight = false;
   let pollAgain = false;
   let dirty = false;
@@ -37,14 +39,19 @@
     }
     const copy = event.target.closest('[data-copy]');
     if (!copy) return;
-    const label = copy.textContent;
+    // The latest click owns the label: an earlier copy that finishes later
+    // neither starts nor ends the reset of a newer one.
+    const previous = copied.get(copy), label = previous?.label ?? copy.textContent, entry = {label, timer: 0};
+    clearTimeout(previous?.timer);
+    copied.set(copy, entry);
     try {
       await navigator.clipboard.writeText(copy.dataset.copy);
-      copy.textContent = t('Kopiert');
+      if (copied.get(copy) === entry) copy.textContent = t('Kopiert');
     } catch {
-      copy.textContent = copy.dataset.copy.slice(0, 16) + '…';
+      if (copied.get(copy) === entry) copy.textContent = copy.dataset.copy.slice(0, 16) + '…';
     }
-    setTimeout(() => { copy.textContent = label; }, 2500);
+    if (copied.get(copy) !== entry) return;
+    entry.timer = setTimeout(() => { if (copied.get(copy) === entry) { copy.textContent = label; copied.delete(copy); } }, 2500);
   });
   dialog?.querySelectorAll('[data-restore-close]').forEach(button => button.addEventListener('click', () => dialog.close()));
   dialog?.addEventListener('close', () => opener?.focus());

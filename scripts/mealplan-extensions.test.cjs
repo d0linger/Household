@@ -40,10 +40,10 @@ test('all five weights are explicit bounded integers and unknown rule keys are n
  assert.deepEqual(H.rules(fields),{stock:0,urgency:100,effort:42,cost:12,repetition:1});for(const bad of ['101','-1','1.5','',null]){values.cost=bad;assert.throws(()=>H.rules(fields));}
 });
 function harness(fetcher,ask=async()=>false){
- const nodes=new Map(),node=()=>({hidden:true,disabled:false,textContent:'',events:{},addEventListener(name,fn){this.events[name]=fn;}}),root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);}},history={locks:[],refreshes:0,discards:0},state={dirty:false};let api,key=0;
+ const nodes=new Map(),node=()=>({hidden:true,disabled:false,textContent:'',events:{},addEventListener(name,fn){this.events[name]=fn;}}),root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);}},history={locks:[],refreshes:0,discards:0,applied:true},state={dirty:false};let api,key=0;
  const window={HouseholdPlanningLeftovers:{create(_,value){api=value;return{update(){},lock(){},dirty(){return state.dirty;},discard(){history.discards++;state.dirty=false;}};}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/planning-extensions.js'),'utf8'),{window,document:{querySelector(){return{content:'private-csrf-fixture'};}},fetch:fetcher,AbortController,TextEncoder,setTimeout,clearTimeout,crypto:{randomUUID(){return'bbbbbbbb-0000-4000-8000-'+String(++key).padStart(12,'0');}},URL,console});
- const hub=window.HouseholdPlanningExtensions.create(root,{lock(value){history.locks.push(value);},refresh:async()=>{history.refreshes++;},ask});hub.onWeek({plan:{version:3},days:['2026-10-26']});return{api,hub,nodes,history,state};
+ const hub=window.HouseholdPlanningExtensions.create(root,{lock(value){history.locks.push(value);},refresh:async()=>{history.refreshes++;return history.applied;},ask});hub.onWeek({plan:{version:3},days:['2026-10-26']});return{api,hub,nodes,history,state};
 }
 const response=(data,status=200)=>({ok:status>=200&&status<300,status,text:async()=>JSON.stringify(data)});
 test('response loss retains exact body and key, blocks new writes, and same-key retry confirms once',async()=>{
@@ -74,4 +74,62 @@ test('English planning mounts every controller because global controller names a
  const root={dataset:{generation:'1',writable:'true',id:'aaaaaaaa-0000-4000-8000-000000000001'},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{hidden:true,disabled:false,textContent:'',addEventListener(){}});return nodes.get(selector);}};
  context.HouseholdPlanningExtensions.create(root,{lock(){},refresh:async()=>{},ask:async()=>false});
  assert.deepEqual(created,['Leftovers','Budget','Calendar','Autoplan']);
+});
+test('cancelling a reservation review after a conflict moves focus to the enabled refresh, never to a disabled button',async()=>{
+ const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),lines=source.split('\n');
+ const freeze=lines.find(line=>line.startsWith(' function freeze(){')),perform=lines.find(line=>line.startsWith(' async function perform(retry=false){'));
+ const start=source.indexOf("$('#reservation-cancel').addEventListener('click',"),end=source.indexOf("$('#reservation-confirm').addEventListener(",start);
+ assert.ok(freeze&&perform&&start>=0&&end>start,'Reservation freeze, perform and cancel handler exist');
+ for(const [reviewAction,conflict,want] of [['reserve',true,'#reservation-refresh'],['reserve',false,'#reservation-review'],['release',false,'#reservation-release']]){
+  const elements=new Map(),calls=[];
+  const context={busy:false,uncertain:false,reviewing:true,needsRefresh:false,reviewAction,pending:null,writable:true,activeElement:null,problems:[],base:'/api/v1/planning/fixture',
+   current:{source:{generation:1,allowed:true,timezone:'Europe/Vienna'},reservation:{id:'dddddddd-0000-4000-8000-000000000001',version:3}},
+   makeBody:()=>({lines:['line']}),problem(message){context.problems.push(message);},crypto:{randomUUID:()=>'cccccccc-0000-4000-8000-000000000002'},document:{querySelector:()=>({content:'private-csrf-fixture'})},
+   api:async url=>{calls.push(url);throw Object.assign(Error('Stand geändert'),{status:409});},_householdText_reservations_js:text=>text};
+  // Focusing a disabled button does nothing in a browser, so focus would fall back to the page.
+  context.$=selector=>{if(!elements.has(selector))elements.set(selector,{selector,hidden:false,disabled:false,textContent:'',events:{},addEventListener(name,fn){this.events[name]=fn;},focus(){if(!this.disabled)context.activeElement=this;}});return elements.get(selector);};
+  vm.createContext(context);vm.runInContext([freeze,perform,source.slice(start,end),'this.perform=perform;'].join('\n'),context);
+  // The conflict is a real 409 answer to the confirmed review, handled by the shipped perform() and freeze().
+  if(conflict){await context.perform();assert.equal(calls.length,1);assert.equal(context.needsRefresh,true,'A 409 asks for the current state first');}
+  context.$('#reservation-cancel').events.click();
+  assert.equal(context.activeElement?.selector,want,reviewAction+(conflict?' after a 409':' without a conflict'));assert.equal(context.activeElement.disabled,false);
+ }
+});
+test('a refused same-key retry of an uncertain planning write keeps every write locked',async()=>{
+ const calls=[];const h=harness(async(url,options)=>{calls.push(options);if(calls.length===1)throw Error('response lost');return response({error:'Stand geändert'},409);});
+ await assert.rejects(h.api.mutate('/budget',{budget_minor:'0'}));assert.equal(h.hub.isPending(),true);
+ await h.nodes.get('#planning-extension-retry').events.click();
+ assert.equal(calls.length,2);assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
+ assert.equal(h.hub.isPending(),true);assert.equal(h.nodes.get('#planning-extension-retry').hidden,false);
+ assert.match(h.nodes.get('#planning-extension-notice').textContent,/Seite neu laden/);
+ await assert.rejects(h.api.mutate('/budget',{budget_minor:'1'}));assert.equal(calls.length,2);
+});
+test('a refused same-key retry of an uncertain reservation keeps the reservation locked',async()=>{
+ const lines=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8').split('\n');
+ const freeze=lines.find(line=>line.startsWith(' function freeze(){')),line=lines.find(line=>line.startsWith(' async function perform(retry=false){'));
+ assert.ok(freeze&&line,'Reservation freeze and perform exist');
+ const elements=new Map(),answers=[Object.assign(Error('response lost'),{}),Object.assign(Error('Stand geändert'),{status:409})],calls=[];
+ const context={busy:false,uncertain:false,reviewing:true,needsRefresh:false,reviewAction:'reserve',pending:null,writable:true,draft:['line'],base:'/api/v1/pantry/fixture',current:{source:{timezone:'Europe/Vienna',generation:1,allowed:true},reservation:null},problems:[],
+  $:selector=>{if(!elements.has(selector))elements.set(selector,{hidden:true,disabled:false,textContent:''});return elements.get(selector);},
+  problem(message){context.problems.push(message);},makeBody:()=>({lines:['line']}),crypto:{randomUUID:()=>'cccccccc-0000-4000-8000-000000000001'},document:{querySelector:()=>({content:'private-csrf-fixture'})},
+  api:async(url,options)=>{calls.push(options);throw answers.shift();},_householdText_reservations_js:text=>text};
+ vm.createContext(context);vm.runInContext([freeze,line,'this.perform=perform;'].join('\n'),context);
+ // The shipped freeze() decides the lock: every control that could start, change or abandon the reservation stays disabled, and only the unchanged retry stays available.
+ const controls=['editor-fields','reuse','release','confirm','cancel','adopt','refresh','retry'],disabled=()=>Object.fromEntries(controls.map(id=>[id,context.$('#reservation-'+id).disabled]));
+ const lock=Object.fromEntries(controls.map(id=>[id,id!=='retry']));
+ await context.perform();assert.equal(context.uncertain,true);assert.equal(context.$('#reservation-retry').hidden,false);assert.deepEqual(disabled(),lock);
+ await context.perform(true);
+ assert.equal(calls.length,2);assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
+ assert.equal(context.uncertain,true);assert.ok(context.pending,'The uncertain request stays pending');assert.equal(context.$('#reservation-retry').hidden,false);
+ assert.match(context.problems.at(-1),/Seite neu laden/);
+ assert.deepEqual(disabled(),lock,'The refused retry leaves every write control locked');
+ // A new confirmation cannot send a second request while the first outcome is unknown.
+ await context.perform();assert.equal(calls.length,2);
+});
+test('An extension step stops when its week refresh was superseded by a newer week load',async()=>{
+ // Found by review: budget, autoplan and leftovers read the refreshed week; a refresh that did not apply must not continue.
+ const h=harness(async()=>response({}));
+ await h.api.refresh();assert.equal(h.history.refreshes,1,'An applied refresh continues');
+ h.history.applied=undefined;
+ await assert.rejects(h.api.refresh(),/Die Woche wurde nicht neu geladen/);
 });

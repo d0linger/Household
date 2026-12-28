@@ -89,3 +89,20 @@ test('foreground lookup has a bounded deadline and one in-flight request',async(
  await f.handler.receive(f.event());assert.equal(f.reads.length,1);await pending;assert.equal(f.handled,0);assert.equal(f.reads[0].signal.aborted,true);
  release(reference());await Promise.resolve();assert.deepEqual(f.responses,[]);
 });
+test('history reload starts at the newest page and only "more" continues from the cursor',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/cooking.js'),'utf8'),line=source.split('\n').find(line=>line.trimStart().startsWith('async function loadHistory('));
+ assert.ok(line,'History loader exists');
+ const requests=[],texts=[],list={children:[],replaceChildren(){this.children=[];},append(node){this.children.push(node);}},more={hidden:true};
+ const page=(next,title)=>({items:[{id:title,title,cooked_on:'2026-12-01',actual_servings:'2',author:'Synthetic'}],next});
+ const answers=[page('cursor-1','First'),page('cursor-2','Second'),page('','Fresh')];
+ const context={historyCursor:'',api:async url=>{requests.push(url);return answers.shift();},$:selector=>({'#cooking-history':list,'#cooking-more':more})[selector],
+  document:{createElement:()=>({append(){}})},link:()=>({append(){}}),paragraph:text=>{texts.push(text);return {text};},_householdText_cooking_js:text=>text};
+ // The history rows use the shipped date and servings helpers, so the test loads them instead of stubbing them.
+ const helpers=source.split('\n').filter(text=>/^\s*(?:const civilDay=|function portions\()/.test(text));assert.equal(helpers.length,2,'History display helpers exist');
+ vm.createContext(context);vm.runInContext(helpers.join('\n')+'\n'+line+'\nthis.loadHistory=loadHistory;',context);
+ await context.loadHistory();await context.loadHistory(true);await context.loadHistory();
+ assert.deepEqual(requests,['/api/v1/cooking/history','/api/v1/cooking/history?before=cursor-1','/api/v1/cooking/history']);
+ assert.equal(list.children.length,1);assert.equal(more.hidden,true);
+ assert.ok(texts.some(text=>text.startsWith('2026-12-01 · 2 Portionen · Synthetic')),'A history row names its date, servings and author');
+});

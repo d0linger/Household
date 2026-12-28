@@ -107,3 +107,60 @@ func TestChoreHTTPFeedCapabilityHidesPrivateInstructionsAndInvalidatesCurrentIss
 		t.Fatal("stale issuer feed authorized", err)
 	}
 }
+
+func TestChoreHTTPSeriesNamesTheFixedAssignee(t *testing.T) {
+	f := newIntegrationFixture(t)
+	state := f.app.Store.States()["chores"]
+	if state.State != "enabled" {
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "chores", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+		state = f.app.Store.States()["chores"]
+	}
+	var day, want string
+	if err := f.owner.QueryRow(f.ctx, `SELECT (clock_timestamp() AT TIME ZONE 'Europe/Vienna')::date::text, display_name FROM core.users WHERE id=$1`, f.identity.UserID).Scan(&day, &want); err != nil {
+		t.Fatal(err)
+	}
+	if want == "" {
+		t.Fatal("fixture user has no display name")
+	}
+	read := func(t *testing.T, kind, assignee string) map[string]any {
+		t.Helper()
+		in := store.ChoreSeriesInput{ChoreCommand: store.ChoreCommand{Generation: state.Generation}, Title: "Named " + kind + " chore", Schedule: chores.Schedule{Kind: "once", StartsOn: day, Timezone: "Europe/Vienna"}, AssignmentKind: kind, AssigneeID: assignee}
+		preview, err := f.app.Store.PreviewChoreSeries(f.ctx, f.identity, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		normalized, err := json.Marshal(preview["normalized"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(normalized, &in); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := f.app.Store.SaveChoreSeries(f.ctx, f.identity, value.UUID(), value.UUID(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template, _ := saved["template"].(map[string]any)
+		response, raw, err := f.request(http.MethodGet, "/api/v1/chores/series/"+store.String(template["id"]), f.token, "", "", nil, map[string]string{"Accept": "application/json"})
+		if err != nil || response.StatusCode != 200 {
+			t.Fatalf("series read: %v %s", err, raw)
+		}
+		var series map[string]any
+		if err = json.Unmarshal(raw, &series); err != nil {
+			t.Fatal(err)
+		}
+		return series
+	}
+	t.Run("fixed person", func(t *testing.T) {
+		if got := read(t, "fixed", f.identity.MembershipID)["assignee_name"]; got != want {
+			t.Fatalf("assignee_name = %v, want %q", got, want)
+		}
+	})
+	t.Run("unassigned", func(t *testing.T) {
+		if name, ok := read(t, "unassigned", "")["assignee_name"]; ok {
+			t.Fatalf("unassigned series names %v", name)
+		}
+	})
+}

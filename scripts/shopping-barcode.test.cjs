@@ -38,6 +38,14 @@ test('one in-flight native decode fills only an exact draft then stops tracks',a
  assert.equal(f.stats().detects,1);assert.equal([...f.tasks.values()].filter(t=>t.delay===300).length,0);
  release([{rawValue:' 0012345678905 '}]);await settle();assert.deepEqual(f.code,['0012345678905']);assert.equal(f.stats().stopped,1);assert.equal(f.video.srcObject,null);assert.equal(f.tasks.size,0);
 });
+test('an unsupported code keeps the camera scanning until a valid code is in view',async()=>{
+ const link='https://id.example.invalid/01/04006381333931/'+'x'.repeat(70),frames=[[{rawValue:link}],[{rawValue:link}],[{rawValue:link},{rawValue:'4006381333931'}]];
+ const f=fixture({detect:()=>frames.shift()||[]});await f.control.start();await settle();
+ assert.deepEqual(f.code,[]);assert.equal(f.stats().stopped,0);assert.equal(f.messages.at(-1),'Code nicht unterstützt. Die Kamera sucht weiter nach einem Barcode.');
+ const poll=()=>{const task=[...f.tasks.entries()].find(([,task])=>task.delay===300);assert.ok(task,'scanning continues');f.tasks.delete(task[0]);task[1].fn();};
+ poll();await settle();assert.deepEqual(f.code,[]);assert.equal(f.messages.filter(m=>m.startsWith('Code nicht unterstützt')).length,1);
+ poll();await settle();assert.deepEqual(f.code,['4006381333931']);assert.equal(f.stats().stopped,1);assert.match(f.messages.at(-1),/^Code übernommen/);assert.equal(f.tasks.size,0);
+});
 test('empty frames schedule bounded serial polling and one minute stops the camera',async()=>{
  const f=fixture();await f.control.start();await settle();assert.equal(f.stats().detects,1);
  const expiry=[...f.tasks.values()].find(t=>t.delay===60000);assert.ok(expiry);expiry.fn();assert.equal(f.stats().stopped,1);assert.equal(f.tasks.size,0);assert.match(f.messages.at(-1),/Minute/);

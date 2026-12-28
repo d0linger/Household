@@ -71,7 +71,7 @@ func readPlanningLeftovers(ctx context.Context, tx pgx.Tx, id auth.Identity, pla
 		return nil, err
 	}
 	if len(sources) > 462 {
-		return nil, Invalid{"Resteübersicht auf höchstens42 Mahlzeiten mit zehn Komponenten und42 verknüpften Quellen begrenzen"}
+		return nil, Invalid{"Resteübersicht auf höchstens 42 Mahlzeiten mit zehn Komponenten und 42 verknüpften Quellen begrenzen"}
 	}
 	out["sources"] = sources
 	if len(ids) == 0 {
@@ -112,7 +112,7 @@ func readPlanningLeftovers(ctx context.Context, tx pgx.Tx, id auth.Identity, pla
 		return nil, err
 	}
 	if len(allocations) > 500 {
-		return nil, Invalid{"Mehr als500 verknüpfte Restemahlzeiten; Verknüpfungen zuerst aufteilen oder ausdrücklich lösen"}
+		return nil, Invalid{"Mehr als 500 verknüpfte Restemahlzeiten; Verknüpfungen zuerst aufteilen oder ausdrücklich lösen"}
 	}
 	out["allocations"] = allocations
 	return out, nil

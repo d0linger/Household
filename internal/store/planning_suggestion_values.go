@@ -168,7 +168,7 @@ func suggestionLotDateReasons(lot suggestionDateLot, plannedOn string) ([]sugges
 		}
 	}
 	if lot.AfterOpenDays != nil && (*lot.AfterOpenDays < 0 || *lot.AfterOpenDays > 3660) {
-		return nil, Invalid{"Öffnungshinweis von0 bis3660 Tagen erforderlich"}
+		return nil, Invalid{"Öffnungshinweis von 0 bis 3660 Tagen erforderlich"}
 	}
 	opening, err := pantryOpeningHint(lot.OpenedOn, lot.AfterOpenDays)
 	if err != nil {
@@ -199,7 +199,7 @@ type suggestionRank struct {
 
 func rankSuggestionPage(input []suggestionRank) ([]suggestionRank, error) {
 	if len(input) > suggestionPageLimit {
-		return nil, Invalid{"Höchstens20 Rezeptalternativen pro bewerteter Seite"}
+		return nil, Invalid{"Höchstens 20 Rezeptalternativen pro bewerteter Seite"}
 	}
 	class := map[string]int{"sufficient": 0, "shortage": 1, "incomplete": 2, "empty": 3}
 	seen := make(map[string]bool, len(input))

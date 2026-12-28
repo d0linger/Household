@@ -174,3 +174,47 @@ test('shopping browser failure evidence redacts text and releases its diagnostic
 test('shopping browser failure diagnostics cannot hang or replace the original failure',async()=>{
  for(const evaluate of [async()=>{throw Error('test-secret');},()=>new Promise(()=>{})]){const helper=browserDiagnostics(),result=await helper.read({evaluate});assert.equal(typeof result.unavailable,'string');assert.doesNotMatch(result.unavailable,/test-secret/);assert.equal(helper.timers.size,0);}
 });
+test('a filter typed while another offline action is busy still renders the filtered list afterwards',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ assert.ok(action&&handlers,'Offline action and filter handlers exist');
+ const elements=new Map(),renders=[];let release;
+ const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+  filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
+  $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
+ vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
+ const busyAction=context.action(()=>new Promise(resolve=>{release=resolve;}));assert.equal(context.busy,true);
+ context.$('so-filter').value='Milch';context.$('so-filter').events.input();assert.deepEqual(renders,[]);
+ release();await busyAction;await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);
+});
+test('a pending filter does not bring back the list after the action returned to the library',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const elements=new Map(),renders=[];let release;
+ const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+  filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
+  $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
+ vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
+ // The back action shows the library and hides the list view, as library() does.
+ const back=context.action(()=>new Promise(resolve=>{release=()=>{context.$('so-view').hidden=true;context.$('so-library').hidden=false;resolve();};}));
+ context.$('so-filter').value='Milch';context.$('so-filter').events.input();
+ release();await back;await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(renders,[],'The pending filter does not render the list over the library');
+ assert.equal(context.$('so-view').hidden,true);assert.equal(context.filterPending,false);assert.equal(context.busy,false);
+});
+test('a pending filter renders after a failed offline action without hiding that action error',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const elements=new Map(),renders=[],errors=[];let release;
+ const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
+  clearError(){context.errorShown=false;},fail(failure){context.errorShown=true;errors.push(failure.message);},
+  filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
+  $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
+ vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
+ const failing=context.action(()=>new Promise((resolve,reject)=>{release=()=>reject(Error('Speichern abgelehnt'));}));
+ context.$('so-filter').value='Milch';context.$('so-filter').events.input();
+ release();await failing;await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(errors,['Speichern abgelehnt']);assert.equal(context.errorShown,true,'The failed action keeps its error visible');
+ assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);assert.equal(context.$('so-save').disabled,false);
+});

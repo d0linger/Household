@@ -183,6 +183,18 @@ func (s *Store) ChoreSeries(ctx context.Context, id auth.Identity, templateID st
 			return nil, err
 		}
 	}
+	// The snapshot stores only the fixed membership; the editor shows that person by name.
+	if snapshot, ok := result["snapshot"].(map[string]any); ok && String(snapshot["assignee_id"]) != "" {
+		var name string
+		err = scope.tx.QueryRow(scope.ctx, `SELECT u.display_name FROM core.memberships member JOIN core.users u ON u.id=member.user_id
+ WHERE member.household_id=$1 AND member.id=$2`, id.HouseholdID, String(snapshot["assignee_id"])).Scan(&name)
+		switch {
+		case err == nil:
+			result["assignee_name"] = name
+		case !errors.Is(err, pgx.ErrNoRows):
+			return nil, choreStoreError(err)
+		}
+	}
 	result["generation"], result["can_write"] = scope.generation, id.CanWrite()
 	result["timezone"] = scope.timezone
 	return result, nil

@@ -20,7 +20,7 @@ func normalizePlanningParticipationPayload(in *PlanningInput) error {
 	p := in.Meal.Participation
 	review, err := mealportions.Normalize(mealportions.Input{Mode: p.Mode, Members: p.MembershipIDs, Guests: p.GuestCount, Servings: in.Meal.Servings})
 	if err != nil {
-		return Invalid{"Teilnehmer und Portionen prüfen: höchstens100 unterschiedliche Mitglieder und100 Gäste; positive exakte Portionen und ausdrücklich gewählter Modus erforderlich"}
+		return Invalid{"Teilnehmer und Portionen prüfen: höchstens 100 unterschiedliche Mitglieder und 100 Gäste; positive exakte Portionen und ausdrücklich gewählter Modus erforderlich"}
 	}
 	// Own the normalized payload before its durable request hash is calculated.
 	in.Meal.Participation = &PlanningParticipationInput{Mode: review.Mode, MembershipIDs: review.Members, GuestCount: review.Guests}

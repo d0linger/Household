@@ -45,7 +45,7 @@ func readSuggestionLots(ctx context.Context, tx pgx.Tx, id auth.Identity, produc
 		return nil, err
 	}
 	if dependencies > suggestionLotLimit {
-		return nil, Invalid{"Mehr als5000 aktive Reservierungspositionen; Rezeptauswahl eingrenzen"}
+		return nil, Invalid{"Mehr als 5000 aktive Reservierungspositionen; Rezeptauswahl eingrenzen"}
 	}
 	rows, err := tx.Query(ctx, `WITH claims AS (
  SELECT a.lot_id,sum(a.quantity) quantity FROM core.meal_reservation_allocations a
@@ -70,7 +70,7 @@ func readSuggestionLots(ctx context.Context, tx pgx.Tx, id auth.Identity, produc
 		}
 		result = append(result, lot)
 		if len(result) > suggestionLotLimit {
-			return nil, Invalid{"Mehr als5000 positive Chargen in der Auswahl; Produkte oder Rezepte eingrenzen"}
+			return nil, Invalid{"Mehr als 5000 positive Chargen in der Auswahl; Produkte oder Rezepte eingrenzen"}
 		}
 	}
 	return result, rows.Err()

@@ -2,6 +2,8 @@
 const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = globalThis.HouseholdI18n; if (i18n) return i18n.t(source, ...args); let index = 0; return args.length ? source.replace(/%%|%[sdv]/g, token => token === '%%' ? '%' : String(args[index++] ?? '')) : source; };
 
 (function(){
+ // A stored step timer in seconds reads as "35 Minuten" or "1 Minute 30 Sekunden"; raw seconds remain the fallback.
+ const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds),{exact:true});}catch{return String(seconds)+_householdText_recipe_workspace_js(" Sekunden");}};
  const recipeFields=['title','summary','base_servings','prep_minutes','cook_minutes','source_note','notes'];
  const ingredientFields=['section_name','name','quantity','unit_code','quantity_note','preparation_note','catalog_id'];
  const stepFields=['instruction','timer_seconds'];
@@ -12,6 +14,11 @@ const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = g
  const decimalKeys=new Set(['base_servings','quantity']),plainDecimal=value=>/^-?\d+\.\d+$/.test(value)?value.replace(/0+$/,'').replace(/\.$/,''):value;
  const fieldText=(record,name)=>decimalKeys.has(name)?plainDecimal(text(record[name])):text(record[name]);
  const shownDecimal=value=>plainDecimal(text(value));
+ // Display only: a stored amount reads "2,5" or "2.5" in the page language and a unit code in words.
+ // Form and command values keep plainDecimal, so these readouts never feed back into a saved value.
+ const amountText=value=>globalThis.HouseholdI18n?.quantity(value)??shownDecimal(value),unitText=code=>({piece:_householdText_recipe_workspace_js("Stück")})[code]||code;
+ // One serving reads in the singular, as the cooking views already show it.
+ const servingsText=value=>amountText(value)+(shownDecimal(value)==='1'?_householdText_recipe_workspace_js(" Portion"):_householdText_recipe_workspace_js(" Portionen"));
  const fields=(record,names)=>Object.fromEntries(names.map(name=>[name,fieldText(record,name)]));
  function modelFrom(bundle,uuid){return{data:fields(bundle.recipe,recipeFields),ingredients:bundle.ingredients.map(row=>({key:uuid(),id:row.id,data:fields(row,ingredientFields),catalogLabel:text(row.catalog_label)})),steps:bundle.steps.map(row=>({key:uuid(),id:row.id,data:fields(row,stepFields)})),tags:bundle.tags.map(row=>({id:row.id,name:row.name})),fingerprint:bundle.fingerprint,source_version_id:''};}
  function rebase(model,bundle){for(const name of ['ingredients','steps']){const ids=new Set(bundle[name].map(row=>row.id));for(const row of model[name])if(!ids.has(row.id))row.id='';}model.fingerprint=bundle.fingerprint;return model;}
@@ -102,7 +109,7 @@ const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = g
   const servings=shownDecimal(recipe.base_servings);
   if(servings && Number(servings)>0){
    const item=document.createElement('li');
-   item.textContent=HouseholdI18n.exactDecimal(servings)+' '+labels.base_servings;
+   item.textContent=HouseholdI18n.exactDecimal(servings)+' '+(servings==='1'?_householdText_recipe_workspace_js("Portion"):labels.base_servings);
    facts.append(item);
   }
   for(const key of ['prep_minutes','cook_minutes']){
@@ -115,8 +122,8 @@ const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = g
   const ingredients=$('#recipe-read-ingredients'),steps=$('#recipe-read-steps');
   ingredients.replaceChildren();steps.replaceChildren();
   for(const row of bundle.ingredients){
-   const item=document.createElement('li'),quantity=row.quantity==null?'':shownDecimal(row.quantity);
-   const unit={piece:_householdText_recipe_workspace_js("Stück")}[row.unit_code]||row.unit_code;
+   const item=document.createElement('li'),quantity=row.quantity==null?'':amountText(row.quantity);
+   const unit=unitText(row.unit_code);
    item.textContent=[quantity,unit,row.name].filter(Boolean).join(' ')+[row.section_name,row.quantity_note,row.preparation_note].filter(Boolean).map(note=>' · '+note).join('');
    ingredients.append(item);
   }
@@ -126,7 +133,7 @@ const _householdText_recipe_workspace_js = (source, ...args) => { const i18n = g
   }
   reading.hidden=false;
  }
- function summary(bundle){const container=document.createElement('div');const p=document.createElement('p');p.textContent=shownDecimal(bundle.recipe.base_servings)+_householdText_recipe_workspace_js(" Portionen · ")+text(bundle.recipe.summary);container.append(p);for(const[title,rows]of [[_householdText_recipe_workspace_js("Zutaten"),bundle.ingredients],[_householdText_recipe_workspace_js("Zubereitung"),bundle.steps]]){const h=document.createElement('h4');h.textContent=title;container.append(h);const list=document.createElement('ol');for(const row of rows){const li=document.createElement('li');li.textContent=row.name?[row.section_name,row.quantity==null?'':shownDecimal(row.quantity),row.unit_code,row.name,row.quantity_note,row.preparation_note].filter(Boolean).join(' · '):row.instruction+(row.timer_seconds?_householdText_recipe_workspace_js(" · Timer ")+row.timer_seconds+_householdText_recipe_workspace_js(" s"):'');list.append(li);}container.append(list);}const notes=document.createElement('p');notes.textContent=[bundle.recipe.source_note,bundle.recipe.notes,_householdText_recipe_workspace_js("Tags: ")+bundle.tags.map(t=>t.name).join(', ')].filter(Boolean).join('\n');container.append(notes);return container;}
+ function summary(bundle){const container=document.createElement('div');const p=document.createElement('p');p.textContent=servingsText(bundle.recipe.base_servings)+' · '+text(bundle.recipe.summary);container.append(p);for(const[title,rows]of [[_householdText_recipe_workspace_js("Zutaten"),bundle.ingredients],[_householdText_recipe_workspace_js("Zubereitung"),bundle.steps]]){const h=document.createElement('h4');h.textContent=title;container.append(h);const list=document.createElement('ol');for(const row of rows){const li=document.createElement('li');li.textContent=row.name?[row.section_name,row.quantity==null?'':amountText(row.quantity),unitText(row.unit_code),row.name,row.quantity_note,row.preparation_note].filter(Boolean).join(' · '):row.instruction+(row.timer_seconds?_householdText_recipe_workspace_js(" · Timer ")+timerText(row.timer_seconds):'');list.append(li);}container.append(list);}const notes=document.createElement('p');notes.textContent=[bundle.recipe.source_note,bundle.recipe.notes,_householdText_recipe_workspace_js("Tags: ")+bundle.tags.map(t=>t.name).join(', ')].filter(Boolean).join('\n');container.append(notes);return container;}
  function purgeDrafts(){try{for(const key of Object.keys(localStorage)){if(!key.startsWith(draftPrefix))continue;let draft;try{const raw=localStorage.getItem(key);if(new Blob([raw]).size<=524288)draft=JSON.parse(raw);}catch{}if(!validDraft(draft,owner,household,generation,Date.now()))localStorage.removeItem(key);}}catch{}}
  function savedDraft(){try{const raw=localStorage.getItem(draftKey);if(!raw||new Blob([raw]).size>524288)return null;const draft=JSON.parse(raw);return validDraft(draft,owner,household,generation,Date.now())?draft:null;}catch{return null;}}
  async function loadVersions(append=false){const result=await api('/api/v1/recipes/'+originalID+'/versions'+(versionCursor?'?before='+encodeURIComponent(versionCursor):''));const list=$('#recipe-version-list');if(!append)list.replaceChildren();for(const version of result.items){const li=document.createElement('li');li.append(button(_householdText_recipe_workspace_js("Stand ")+version.revision+' · '+new Date(version.created_at).toLocaleString((globalThis.HouseholdI18n?.locale() || 'de-AT')),async()=>{try{const bundle=await api('/api/v1/recipes/'+originalID+'/versions/'+version.id);selectedVersion={...version,bundle};$('#recipe-history-title').textContent=_householdText_recipe_workspace_js("Stand ")+version.revision+' · '+bundle.recipe.title;$('#recipe-history-content').replaceChildren(summary(bundle));$('#recipe-history-preview').hidden=false;$('#recipe-history-preview').focus();}catch(e){error(e.message);}}));list.append(li);}versionCursor=result.next;$('#recipe-more-versions').hidden=!versionCursor;$('#recipe-history').hidden=false;}

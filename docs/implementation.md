@@ -3460,6 +3460,181 @@ Validation:
 
 What changes for existing installations: no data or schema change. A relative `HOUSEHOLD_BACKUP_WORK` now stops the backup service at start; a relative `HOUSEHOLD_BACKUP_EXCHANGE` is still ignored in favour of the default folder, now with a warning in the backup service's log. Set an absolute path or remove the setting. Rollback: the previous image works with the same database.
 
+## Frontend integrity, batch 2 (2026-12-24)
+
+The remaining commits of the frontend audit branch (`fix/frontend-integrity`, da78980 to f20a561), after batch 1, and the German Go messages of G130.4 (e7a9807). Each fix ran its new unit or browser test before and after the change.
+
+Drafts, retries and races:
+
+- [x] The documents workspace tracks each form's draft on its own, so a save clears only its own form, and the deadline, rule, batch and scan editors are tracked too. Downloads, new-tab and modified clicks pass the navigation guard without a question (G040, G116.9c).
+- [x] The meters, finance and chores workspaces reload when the browser restores them from its back/forward cache, so state and access checks come from the server again (G045, G116.3, G116.8a).
+- [x] Only the answer for the newest planning week renders, and the refresh waits while a week loads (G046).
+- [x] The vehicle uploader settles on every answer before it checks the window context, so a stored file no longer stays "not confirmed" (G041).
+- [x] A confirmed documents retry always replaces the conflict panel. A definite refusal of a first attempt ends the request, while a request whose answer was lost stays pending even through a refused retry (G116.9b). The planning extensions and reservations keep such a request pending and locked as well and ask to reload and check the saved state (B-N01).
+- [x] An unreadable answer, such as an HTML error page of a proxy, shows a readable error in shopping, checkout and documents instead of a parse error (G116.9a, B-N03).
+- [x] An offline shopping filter typed during another action renders when that action ends, and the error of a failed action stays visible meanwhile (G044).
+- [x] A cooking history reload starts at the newest page (G116.14, latent). Finance "load more" buttons leave after their page has loaded, and focus moves to the next button or the list (G116.2). Backup copy buttons get their label back after repeated copies (G116.15). Cancelling a conflicted reservation review focuses the refresh button (G116.12).
+- [x] The share target keeps a file whose stored name is cut inside an emoji (G116.6), and image previews release their files (G116.16): at first once shown; since the local review of 27 December, when the image fails to load, with the preview or when the page goes away, so a shown preview can still be opened in a new tab.
+- [x] The barcode camera uses the first supported code in a frame and keeps looking past unsupported codes (G116.11).
+- [x] The saved chores series editor names the fixed person (G116.7b). The service worker checks the sender's origin for every message type (G048).
+
+Language and values:
+
+- [x] Stored values read naturally (F-N10): quantities without stored trailing zeros and with the page-language separator, durations in their two largest units, and one portion in the singular. This covers checkout (plan, change review, price sources and recorded amounts), cooking (session, history and finish review), the pantry comparison, meter costs, the reading editor, step timers and booking dates. Meter forms show the UTC offset choice only when the local time does not map to exactly one offset.
+- [x] English script pages use one money style ("€1,234.56"), page-language decimals and medium civil dates; German output is unchanged (G018, G116.19b, G116.19c). Server-rendered amounts are changed separately.
+- [x] German copy keeps a space between words and numbers, in the scripts and pages and in the 29 messages of the Go packages, and a localization test now checks every catalog source (G130.4). German copy counts one entry in the singular and uses German words where it said "Shopping" or "Tabellenpage", and reference fields name what is searched (F-N18). The desktop sidebar names the role in the page language (G116.19d).
+
+Not changed in this batch:
+
+- [ ] F-N12 is deferred: it touches about 33 pages and overlaps the redesign.
+- [ ] G116.17 is fixed only for the generic time fields (batch 1). `localDate` in `app.js` still shows dates and times of the record view, the offline queue review and the related and report tables in Europe/Vienna.
+- G047 and G116.20 are skipped as the audit advises; G130.1, G042, G116.5 and G130.3 were outside this batch.
+
+Validation:
+
+- [x] At f20a561: `npm test` (568 tests), `go test` of the web and i18n packages, gofmt, `go vet` with and without the integration tags, golangci-lint on the web, store and value packages (0 issues), `check-localization` (6749 messages) and the catalog build check (8900 translations) pass. `TestChoreHTTPSeriesNamesTheFixedAssignee` passed against isolated PostgreSQL 18 at 859acaf; the later commits change only scripts, templates, a service worker string and unit tests, and no integration test ran after them.
+- [x] Browser checks against servers built from the batch, with isolated PostgreSQL on 127.0.0.1:55438 and the app on 127.0.0.1:8104: meters workspace (122 checks), cooking (150), cooking stock (34), ingredient pantry (29), expense editor (44), recipe workspace (109), recipe expansion (61), meal plan extensions (95, with its English pass), daily pantry (36), shopping repurchase (7), pantry (27), barcode (10), reservations (41), backup (33), chores workspace (78), planning (44), shopping merge (13), finance workspace (302), shopping extensions (37), the main check (129) and, after f20a561, shopping checkout (38). The meters workspace check failed once in a bounded wait for its background projection and passed on the rerun.
+- [x] An English probe at 1440 and 390 pixels checked the module list count, the cooking history and the meter costs.
+- [x] For e7a9807: `npm test` (598 tests), the localization checks, `go vet` with and without the integration tags and the unit tests of the store, web, energy and i18n packages pass. The new catalog test listed exactly the 29 messages on the previous strings.
+- [ ] Not run in a browser: the fuel module check (it needs the Docker harness), documents processing (no `pdftoppm` or `tesseract` here), the localization check (it needs the notification fixture) and the English shopping offline, recipe insights and settings pages.
+
+## Frontend integrity, batch 2: review fixes (2026-12-25)
+
+Fixes from the review of the second frontend batch on `fix/frontend-integrity`, after merging the first batch's review fixes (e509dbd). Each item names the test that failed on the previous code. The documents tests run the whole shipped `documents-workspace.js` in a Node vm against a fake documents server with exact-version locks, version raises and Idempotency-Key replays (`scripts/documents-workspace-navigation.test.cjs`).
+
+Documents workspace:
+
+- [x] After a lost answer, the next command replaced the uncertain one under a new Idempotency-Key, so both could be applied. `send()` now refuses new commands while one is uncertain, as planning and reservations already do. A lost preview stores nothing and locks nothing. The pending command carries its success steps, so a confirmed repeat finishes like a first success, and a repeated scan request sends exactly the pages it sent first. On the previous code the three new tests failed: a second save went out under a new key, a lost preview kept the retry, and a repeated scan request sent the changed page list.
+- [x] A 2xx answer that could not be read counted as full success. A first 4xx that could not be read said "Unverändert wiederholen" with the retry hidden. An accepted command with an unreadable answer now stays pending with the retry offered, and its repeat loads the stored result. A refusal names its status, and a preview says that its answer could not be read. On the previous code the three new tests failed: a new document opened `/m/documents/workspace/review?from=library` without an id, a 422 said "Antwort unlesbar. Unverändert wiederholen.", and a preview failed with "rows is not iterable".
+- [x] While any form was dirty, a reload started by the user did nothing: "Auswahl leeren", a rule save and a rule apply returned silently. Every reload now asks before it discards drafts; if they are kept, it says that the view was not reloaded.
+  - "Auswahl leeren" asks before it closes a changed batch form, and it unticks the rows.
+  - A new rule editor replaces the open one, and a saved new rule closes its form, so it cannot insert again.
+  - A rule apply raises the selected versions of the documents it changed.
+
+  On the previous code the three new tests failed: nothing asked before clearing the selection or replacing the editor, and no notice said that the view was not reloaded. A probe of the reported sequences on the previous script found three defects. It stored the rule "Versicherung" twice. After a rule apply, the next preview sent version 3 and was refused with "Dokument wurde inzwischen geändert.". After "Auswahl leeren", the rows stayed ticked and the batch form stayed open.
+- [x] A deadline, scan or metadata draft kept through the discard question kept the old document version, so saving it was refused with 409. The workspace now adopts the version from each saved command's answer. A saved deadline form closes and a processed scan form resets. The notification editor saves on the document version. When processing raised the version meanwhile, the conflict panel offers to keep the drafts. Keeping them now rebases the review form on the stored state; see the follow-up review below. On the previous code the three new tests failed. A repeated scan request was refused with "Dokument wurde inzwischen geändert." instead of "Reihenfolge zuerst prüfen.". The keep button was missing, and the notification save was refused with 409. A probe of the reported trigger on the previous script sent a deadline with version 5 while the server had version 6, and no deadline was stored.
+
+Shopping:
+
+- [x] An aborted list load showed "Liste konnte nicht geladen werden." and doubled the poll delay, because the body read turned the AbortError into an unreadable answer. The read now rethrows an AbortError. A new test runs the real `load()`; on the previous code it announced the load error and raised the delay to 30 seconds.
+- [x] Checkout showed stored values raw:
+  - the planned quantity;
+  - the best-before and use-by dates;
+  - the pack size;
+  - the reviewed base amount;
+  - the purchase date of a completed checkout.
+
+  They now use the page-language quantity and civil-date helpers. The new localization test failed on the previous code with "Plan: 2.500000 Stück" and "Mindesthaltbar bis: 2026-12-24".
+
+Recipes and cooking:
+
+- [x] Recipe readouts showed stored amounts raw and named one serving "1 Portionen":
+  - the cooking source panel;
+  - the open cooking sessions ("1.000000 Portionen · Schritt 1 von 3");
+  - the version summary, which also showed the unit code "piece";
+  - the reading view, which showed German amounts with a decimal point and "1 Portionen", also in its server-rendered facts.
+
+  Display-only helpers now show amounts, units and servings in the page language, with one serving in the singular. Form and command values are unchanged. On the previous code the new localization test failed on every one of these readouts in German and in English. `TestRecipeFactsNameOneServingInTheSingular` failed for "1" and for "1.000000".
+
+Durations:
+
+- [x] `HouseholdI18n.duration` keeps only the two largest units, but the meters contract promised covered, estimated and total time without hidden extrapolation. The meters snapshot therefore hid remainders ("2 Tage" for 176399 seconds). It showed coverage only as a floored percentage and did not show the period length. `duration()` now has an opt-in exact form that names every non-zero unit, and the default output is unchanged.
+  - The meters readouts use the exact form.
+  - The period row names its exact length.
+  - The floored percentage stands next to the exact covered time.
+  - `docs/meters-module-contract.md` now describes exactly this.
+
+  The cooking step timer button starts exactly the stored duration, so it uses the exact form too: 5430 seconds read "1 Stunde 30 Minuten 30 Sekunden". On the previous code the new localization test failed at the exact option. With only the option added, it failed at the meters snapshot, and with the meters fixed it failed at the button label ("1 Stunde 30 Minuten").
+
+Tests:
+
+- [x] The reservation cancel-focus test used a stand-in `freeze()` and a preset `needsRefresh`, and the refused-retry test used a no-op `freeze()`. Both tests now load the shipped `freeze()` and `perform()`, and the conflict is a 409 answer to the confirmed review. Four mutations of `reservations.js` passed the old tests and fail the new ones:
+  - the review button is no longer disabled after a conflict;
+  - refresh is disabled as well;
+  - confirm stays enabled while the outcome is uncertain;
+  - a 409 no longer asks for a refresh.
+
+Validation on this branch:
+
+- [x] Each fix ran its new tests before and after the change, and `npm test` after it: 572, 575, 578, 581, 582, 583, 584, 585 and 585 tests pass. `check-localization` is clear after every catalog change, and `TestRecipeFactsNameOneServingInTheSingular` passes in `go test ./internal/web`.
+- [x] Browser checks against a server built from fb57a50, with isolated test PostgreSQL on 127.0.0.1:55439 and the app on 127.0.0.1:8105 (a scratch preload pointed the checks' port guard at 8105; b940552 changes only a browser check):
+  - The shopping checkout (38 checks), cooking (150) and meters workspace (122) checks passed with no errors and no external requests.
+  - The recipe workspace check expected the raw "125.000001" in the history preview, which finding 6 now shows as "125,000001" on this German page. b940552 updates that expectation, and the check then passed 109 checks on a fresh fixture.
+- [ ] The complete documents workspace browser check did not pass here. It stopped at "Actual local PDF processing failed", because this machine has no `pdfinfo` and the local extract job failed. A scratch copy of the check passed 123 checks, including the deadline, download, batch, rule, link and duplicate flows. That copy skips only the two PDF preview assertions and searches by title instead of the extracted text.
+- The documents notifications, documents navigation and warm-midnight browser checks were run afterwards against the owned fixture. The results are in the follow-up review below.
+
+Recorded and not changed here:
+- The documents `get()` helper still turns an unreadable 2xx answer into `{error}`.
+- A preview whose answer was lost or cannot be read offers no retry; it is simply created again.
+- Edits typed after an uncertain attempt are replaced by the follow-up of the confirmed original command.
+- `cooking-stock.js` shows actual servings raw ("1.000000 tatsächliche Portionen"), and its browser check pins that text.
+- The step timer labels in the recipe views keep the two-unit duration form.
+
+Follow-up review of e509dbd..577ca89 (589daec, 8c6eb8b, 859b014, cccef2f, 7d649e7 and e82fc08):
+
+- [x] Keeping drafts after a conflict could silently overwrite another member's newer values. The keep button adopted the shown version for the whole page. The review form still held the values it was built from, and its save sends the whole metadata, so a kept title edit sent the old document type, total and review state back over another member's newer ones. Every command on the shown state also passed the exact lock again, so "Als aktuelle Version festlegen" could replace a newer current file version.
+  - Keeping now rebases the review form on the stored state. Every control that still shows the value it was built from takes the stored value, type fields included, and the user's edits stay. The announcement names each edit that replaces a value changed in the meantime, and each edited field that the stored document type does not offer.
+  - Only the drafts save on the kept version: the review form, the deadline and notification editors and the scan form. Commands on the shown state keep its version, so the exact lock refuses them until the current state is loaded.
+  - Deadline edits still carry their exact `deadline_version`, and notifications their deadline and settings versions. New deadlines, links, tasks and scans only insert, and archive sends the direction its button names.
+  - The harness's fake save now replaces type, review state and fields, as `documentSave` does. On 577ca89 the four new tests failed; the save after keep carried type "other", no review and no total.
+- [x] A real-browser probe of the keep path found that the rebase compared each control's value with the raw record. A browser shows some stored values normalised: a textarea reports CRLF as LF and a text input drops line breaks. The store keeps notes, issuer, category and field texts verbatim, so a value stored by another client made an untouched control count as an edit. On 589daec the probe replaced another member's newer notes, issuer and reference with the untouched old values, and named each as the user's own edit. Since 8c6eb8b, values are compared as their controls show them.
+  - The harness's fake textarea and text input now normalise like a browser.
+  - The new test failed on 589daec.
+  - The same probe now keeps the other member's values.
+- [x] A kept type change dropped another member's newer field values without notice. The kept form shows the fields of the kept type, and the save sends only those. A field of the stored type that another member had changed in the meantime had neither a control nor a notice. Since cccef2f, keeping names each such field whose stored value differs from the base.
+  - The new test failed on 899306f. A second test names nothing when the other member left those fields unchanged.
+  - In the real browser, a type change in the select followed by keep named "Gesamtbetrag in Cent" on 7d649e7 and nothing on 899306f.
+- [x] The review form's own save did not advance the base of a kept draft. After a successful save the page navigates. With another draft open, the browser asks before leaving, and the page stays if the user stays. A later conflict and keep then took the saved values for unsaved edits, so a value that another member had set back was overwritten without notice. Since 7d649e7, the values as sent, read at submit time, become the base.
+  - The new test failed on 899306f and on cccef2f.
+  - In the real browser, the leave question appeared and the page stayed. After keep, the form showed the other member's title on 7d649e7. On 899306f it showed the user's already saved title, unnamed.
+- [x] That fix advanced the base but left the drafts of fields of other types. After a type change and the user's own save, a later keep took them for edits. A value that the save had dropped came back, either named as an own edit over another member's newer value or unnamed when that member had left the field empty. Since e82fc08 those drafts end with the save, as a reload would end them.
+  - Both new tests failed on 7d649e7.
+  - In the real browser, the user saved a change to warranty, and the other member then set invoice again with a new total. After keep, the form showed that total and named nothing.
+- [x] Running the documents notifications browser check found a regression from the first batch (ed0afe5). Since then, a definite refusal ends the pending command. As a result, "Eingaben verwerfen" in the notification editor no longer closed the refusal of its own refused save, and the check stopped after "Stale save cannot overwrite newer settings".
+  - The check passed 121 checks on dd2bd25 and on e70b3f8, and stopped at that step on ed0afe5 and on 8c6eb8b.
+  - Since 859b014 the workspace remembers the last definite refusal until the next command or reload. The discard closes only its own save's refusal.
+  - The new test failed on 8c6eb8b. A second test keeps a refused review save visible.
+- [x] Browser checks against a server built from e82fc08 on localhost:8101, with isolated test PostgreSQL on 127.0.0.1:55439. A scratch preload pointed the fixture identity in `validateLocal` (container name, label and port 55434) at that database. Every other fixture guard, and the checks themselves, ran unchanged:
+  - documents notifications: 121 checks, 16 axe scans and 32 captures passed, and the runner's `validateReport` accepted the report;
+  - documents navigation: 42 checks, 2 axe scans and 2 captures passed.
+- [ ] Warm-midnight did not pass. 539 checks passed, but "Admin modules occupy the expected columns at 390" failed in German and in English, and dd2bd25 fails the same way. The assertion is stale:
+  - b981926 wrote it for a grid, and d76dfc6 then made the modules page a `display: block` list of rows.
+  - The check counts the tokens of the unresolved `grid-template-columns` string: 3 at 1440 by coincidence, 2 at 390.
+  - A scratch copy that records the layout instead, run on 859b014, found one visual column of 9 cards at both widths. It passed its 556 checks, including the 18 admin-modules checks that the failure skipped. The later commits change no style.
+- [ ] Rerun on e82fc08, the complete documents workspace check again stopped at "Actual local PDF processing failed". This machine has no `pdfinfo`, `pdftoppm` or `tesseract`, and both local jobs ended as `local_processing_failed`. The scratch copy passed 123 checks again.
+- [x] After merging the follow-ups (#62) and `dev` at `a6b8aa5`, the complete documents workspace browser check passed against the app running from this branch's `ocr` image, which has poppler and Tesseract: 124 checks, including the local PDF job, the safe PDF preview and text, the preview in the review UI and the full-text search for extracted text, with no page errors and no external requests. #62 fixes the stale warm-midnight assertion; CI's notification suite runs that check on this branch. The quick validation passed (28 localization tests, 645 npm tests, lint 0 issues, unit tests on Windows and Linux).
+- [x] A local CodeRabbit deep review of this merge (100 files) found five valid issues, all fixed with tests that fail on the earlier code:
+  - Documents: when a command's outcome was uncertain, its editor stayed editable, but a confirmed retry sends the original request and its success closes the editor or leaves the page, so a change typed in between was lost (metadata, batch, deadline, scan, rule and notification editors). The open editors are now frozen while the outcome is uncertain and released once it is known; new commands stay refused as before. Discarding the notification draft whose own outcome is open stays possible, as before. The uncertain-save test checks the frozen and released editor across two uncertain retries; a new notification test checks its frozen draft, the usable discard and the closing retry, and fails when the notification editor is not frozen.
+  - Shopping offline: a filter typed while the back action ran brought the list back over the library. The pending filter now renders only while the list view is still shown.
+  - Planning: an older week request that stalled held back the automatic refresh after a newer one had finished. Only the newest request holds it back now.
+  - Share: the image preview's object URL was released when the image loaded, which broke opening the preview in a new tab. It is released when the image fails, with the preview, or when the page goes away.
+  - The shopping checkout browser check rejects six-decimal tails with either decimal separator.
+- [x] A second local review found three more valid issues, all fixed:
+  - Documents: the retry button stayed usable while a retry ran, so a second retry could finish the same command twice and clear the pending state of a newer command. A retry now waits for the running request, and only the request's own success clears the pending state. A new test fails without the guard.
+  - Documents: closed editors stayed registered until a later uncertain outcome. They are now dropped at every freeze or release, also after a normal reload.
+  - The planning test now checks that the newest week is the one that renders, not only that one renders.
+- [x] A third local review raised three issues; two were valid and are fixed:
+  - Documents: keeping a draft on the stored state while a save was uncertain rebuilt the type's fields enabled, so an edit typed there could be lost by the confirmed retry. Rebuilt fields now stay frozen. A new test fails without the fix.
+  - Documents: after a rule apply whose reload the user declined to protect a draft, the kept selection list still held the old versions, so selecting a changed document again sent its old version and the next preview was refused. The raised versions are now remembered for both document lists. The rule apply test now reselects the changed document and fails without the fix.
+  - Not changed: the finance workspace reloads a page restored from the back/forward cache, which drops a draft. The reload was added on 24 December so that state and access checks come from the server again; a restored draft could otherwise be saved on stale state or after access was withdrawn, and finance drafts are deliberately not kept in the browser. Where the browser supports it, leaving with unsaved input asks first. A code comment now says so.
+- [x] A fourth local review found three more valid issues, all fixed:
+  - Documents: editors stayed editable while a command was still on its way, so a change typed before a slow answer arrived was lost when the success closed the editor (deadline, metadata and rule editors alike). The freeze now starts when a command is sent and ends when its outcome is known, or stays while it is uncertain. A new test holds a deadline save and fails without the freeze.
+  - Documents: discarding a notification draft while its retry ran let the retry's late success clear the dirty flag of a newer draft. Discarding now waits for the running request, and only the open draft clears the flag. The uncertain notification test now checks the discard during a running retry.
+  - Fuel: a definite rejection of an upload left the previous file's success status and links. The status is now cleared, and the chosen file stays selected. The upload test now starts from an earlier success and fails without the fix.
+- [x] A fifth local review found two more valid issues, both fixed, and writing their tests showed a third:
+  - Documents: a confirmed retry replaced the draft's baseline with the values it had sent, even when the user had meanwhile kept the draft on a newer stored state. A later conflict then took another member's earlier value for an own edit. The success keeps a baseline that a later rebase set. A new test fails without the fix.
+  - Documents (found by that test): keeping a draft while a save was uncertain hid the retry, so the frozen editors could only be released by reloading the page. The retry stays offered while the outcome is open.
+  - Share: a page kept for the back/forward cache released its preview's object URL, so the returning page could no longer open the preview. The URL is now released only when the page goes away for good. The share preview test now checks a cached page and fails without the fix.
+- [x] A sixth local review found two more valid issues, both fixed:
+  - Documents: keeping a draft on the stored state while a save was uncertain kept raising new cases, the latest being a confirmed retry that marked the rebased draft saved and left the page although the kept edit was never saved on the new version. The cause is the rebase itself: a confirmed retry finishes on the draft it was sent from. While a command's outcome is open, the stored state can still be compared, but the draft is no longer rebased on it; the user settles the outcome first. This replaces the two earlier tests of rebasing during an uncertain save with one that expects no rebase, the frozen draft and the release after the confirmed retry; it fails when the rebase is offered.
+  - Backup page: two copy clicks whose clipboard writes overlapped both installed a reset, and the earlier one restored the label too soon. The latest click now owns the label and its reset. A new test overlaps two writes and fails without the fix.
+- [x] A seventh local review found one more valid issue, fixed: a keep button shown before a save started could still rebase the draft while that save ran, because the check ran only when the panel was drawn. The button now checks for a running or uncertain command when it is used. A new test starts a held save under a shown keep button and fails without the check.
+- [x] An eighth local review raised two minor issues:
+  - Documents: a Ctrl/Cmd or other modified click on a section link was taken over to scroll the page, so it could not open a new tab. Modified clicks, downloads and new-tab links are now excluded before the section-link handling. This was older than this branch; the section-link test now checks a modified click and fails without the fix.
+  - Not changed: the English fragment for "“ enthält → " omits "contains" because the English sentence carries it in the first fragment ("If text contains “…” → type").
+- [x] The ninth local CodeRabbit review on b20b309 found nothing in 101 files. On b20b309, `npm test` passed (653 tests) and the documents browser check passed on a rebuilt OCR image against an isolated test database (124 checks, no console errors, no external requests). Gemini did not run.
+- [x] `npm test`: 589, 590, 592, 594, 595 and 597 tests pass after the six fixes, and `check-localization` is clear.
+
 ## Dependency audit and pgx 5.14.1 (2026-12-28)
 
 Branch `build/pgx-5.14.1`, from `dev` a6b35e1. `docs/dependencies.md` ("Dependency audit and pgx security update on 28 December 2026" and "Alpine 3.25 and restic 0.20") records the audit, the advisories and the restic check.
@@ -3471,3 +3646,65 @@ Branch `build/pgx-5.14.1`, from `dev` a6b35e1. `docs/dependencies.md` ("Dependen
 - [ ] Not met: the backup rehearsal as a CI job, which the 23 December note required for Alpine 3.25. It still runs manually.
 
 What changes for existing installations: no data or schema change. A database URL with `sslmode=verify-ca` and no `sslrootcert` now also checks the server's host name.
+
+## Frontend integrity, batch 2: integration evidence after merging `dev` (2026-12-28)
+
+`dev` was merged twice: PR #63 (backup locks) at 60c5691, then PR #64 (pgx 5.14.1) at 54eb178. Only `docs/implementation.md` conflicted, and both sides were kept.
+
+A full serial local run of the store, web and energy integration packages did not finish. On 60c5691 the store package hit its 100-minute limit, and the energy native-plan test failed when its fixture cleanup hit a context deadline. That run shared the host with other test runs. Run alone on 54eb178, it showed why: the isolated fixture rebuilds the schema for every test, about 60 seconds each, so a serial run of all three packages takes hours. Before it was stopped, 13 store tests had passed and none had failed. CI runs these packages in 16 parallel shards.
+
+Batch 2's Go changes are message spacing in the store and web packages, plus one new query that names the fixed assignee of a chores series. The integration tests that reach that query ran alone on 54eb178 against an isolated PostgreSQL 18, and all seven passed:
+
+- the four store tests that call `ChoreSeries`;
+- the three `TestChoreHTTP` web tests, including the new `TestChoreHTTPSeriesNamesTheFixedAssignee`.
+
+## Frontend integrity, batch 2: first PR review (2026-12-28)
+
+CodeRabbit's review of PR #66 on c5fd2df named six issues. All are fixed, and each has a unit test that failed on the previous code:
+
+- **Documents, version after a metadata save:** a save answers with the document itself, not under `document`, so drafts kept on the page stayed on the old version and the next draft save was refused. The retry now reads both shapes. Test: a metadata save whose page change is cancelled moves the kept drafts to the saved version.
+- **Documents, archive:** archiving discarded unsaved drafts without asking, also after a confirmed retry. It now asks first ("Ungespeicherte Angaben verwerfen?") and archives only if the user agrees. Test: archiving asks before it discards drafts.
+- **Documents, notification receipt:** a confirmed repeat replays the first answer, and another editor may have changed the settings since. After a repeat, the summary now shows the settings read afterwards. If that read fails, the summary says "Fristhinweise gespeichert. Aktuellen Stand neu laden." instead of naming a state. The test fixture now reads the server's deadline, and two tests cover the changed settings and the failed read.
+- **Planning, superseded first load:** when the user changed the week while the first week was loading, the start-up code went on and opened a linked meal without a week. `loadWeek` now reports whether its week was applied, and start-up stops otherwise. Test: `planning.test.cjs` runs the shipped functions with a superseded first answer.
+- **Recipe timers:** the recipe workspace, import review and offline copy now show stored timers exactly, as cooking does. 3601 seconds reads "1 Stunde 1 Sekunde", not "1 Stunde".
+- **Spacing check:** a technical token such as CSV excused its whole message, which hid six more glued German messages: two CSV limits in the store and three upload limits in the finance workspace. The energy CSV profile message was also hidden. The check now removes each token before it scans, and the six messages are spaced, with their catalog keys.
+
+A local CodeRabbit review of this fix (6cec3cb against c5fd2df, 17 files) found one more gap: removing a clock time also hid a missing space before or after it, as in "Beginn09:00 Uhr". A time now becomes a digit before the scan, so both cases are flagged. The previous check accepted them. No shipped message has that gap.
+
+`npm test`, the localization checks, `go test ./internal/web ./internal/store` and the planning browser check (44 checks against the task-owned review server) passed. The documents notifications browser suite needs its private browser handoff, and CI's notification browser job runs it; it was not run locally.
+
+## Frontend integrity, batch 2: second PR review (2026-12-28)
+
+CodeRabbit's review of 5d9e578 found three issues in the first review's fixes. All three are fixed:
+
+- **Documents:** after a confirmed repeat of a deadline-notice save, a settings answer that is not readable now counts as unknown, like a failed read. An example is a 200 whose body is not JSON. Before, the summary showed the notice as switched off and unassigned. Now it says "Fristhinweise gespeichert. Aktuellen Stand neu laden."
+- **Planning refresh:** a refresh that a newer one supersedes now leaves the conflict review to that newer load. Before, an older refresh that failed after being superseded cleared the review and reported success without loading a week.
+- **Planning startup:** the first week that applies now replaces the startup loading message, even when it superseded the first request. The meal link still opens only from the first request.
+
+Each fix has a unit test in `documents-workspace-navigation.test.cjs` or `planning.test.cjs`, and each test failed with only its fix reverted. `npm test` passed (661 tests), as did the localization check and `go test ./internal/web`. The planning browser check passed against a task-owned server: 44 checks and 4 axe scans.
+
+## Frontend integrity, batch 2: third PR review (2026-12-28)
+
+CodeRabbit on GitHub reviewed 4f49480 at 16:11Z. It reported the review as failed, because GitHub did not confirm that its comments were published, but its summary lists three findings. All three were checked against the code and are fixed:
+
+- **Planning, a refresh superseded by a week change:** the previous fix let a superseded refresh return without its conflict review. Week navigation never ran that review, so editing stayed locked until the next refresh. A refresh now asks for the review (`reviewWanted`), and `completeReview()` runs it after the next load that applies, whether that load came from the refresh, the week form or the previous/next buttons. A failed refresh keeps the request too, so the next week that loads completes it (found by the local CodeRabbit review of the first version of this fix). Completing the review repaints the locks with `setBusy(busy)`, not `setBusy(false)`, so a write that started during the load keeps its lock (also found by the local review). A successful write retires the request together with the conflict it answered, so it cannot later compare an unrelated draft (found by the local review as well). The rule for the request is now: it lives until a load applies and completes it, or a successful write retires it.
+- **Planning, a failed startup load:** the loading status stayed while the error region showed the failure. The initializer now clears the status when no week has been shown yet.
+- **Documents test fixture:** the mock accepted reminders without a responsible person, which the server refuses (`saveDocumentNotificationSettings`: "Zuständige Person für Fristhinweise auswählen", HTTP 422). The mock now refuses them the same way and records the chosen member's name. Every notification test selects a member, and a new test checks the refusal.
+
+Checks: the five new planning tests each failed with only their fix reverted, and passed with it. The superseded-refresh test now also loads `completeReview`. `npm test` passed (667 tests), and so did the localization check. Quick validation passed with 0 lint issues, and the planning browser check passed (44 checks, 4 axe scans) on 4a80b0a, before the last one-line change.
+
+## Frontend integrity, batch 2: fourth PR review (2026-12-28)
+
+CodeRabbit on GitHub reviewed 995f095 at 17:20Z and named two issues. Both are valid, and both follow from the newest-load-only rule that this batch added to the week load:
+
+- **Planning extensions, a superseded refresh:** budget rebasing, autoplan and leftovers await the host's week refresh and then read the refreshed week. A refresh that a newer week load superseded now returns without applying, so budget rebasing could restore week A's captured values into week B's form. CodeRabbit named only budget rebasing; autoplan and leftovers use the same call. The fix is in the shared extension API rather than in each caller: `refresh()` throws "Die Woche wurde nicht neu geladen. Vorgang mit der angezeigten Woche neu starten." when the load did not apply, either because a newer week load superseded it or because notifications hold the week. The three callers run the refresh inside a `try`, so they stop and show that message.
+
+Every consumer of the week load's three outcomes (applied, not applied, failed) was checked:
+
+- **A confirmed write (`perform`):** it treats the POST as final whatever the reload did. Clearing the operation and the review there is correct.
+- **The refresh button, the week form, previous/next and the initializer:** they act only on a load that applied.
+- **The automatic refresh:** it ignores the outcome and reports a failure.
+- **The extension hub after an accepted change:** it calls the host refresh directly and shows a notice on failure. A load that did not apply leaves the newest week shown.
+- **Planning, the conflict comparison:** `completeReview()` unlocks editing before the comparison request returns, so a reply could arrive after the draft was saved, closed or replaced. Closing made it throw on `draft.participants`; switching meals showed the comparison for the wrong meal. A comparison now belongs to the draft it was requested for, and a reply or failure for any other draft is dropped.
+
+Checks: each new test (one in `mealplan-extensions.test.cjs`, one in `planning.test.cjs` covering both the reply and the failure) failed with only its fix reverted. On 24c691e, quick validation passed with 0 lint issues and the planning browser check passed (44 checks, 4 axe scans). The meal-plan extensions browser check needs isolated credentials that the local review server does not provide. CI runs it in the browser suite (`scripts/browser-suite.cjs`), together with the documents workspace check. After the error text change, `npm test` (669 tests) and the localization check passed.

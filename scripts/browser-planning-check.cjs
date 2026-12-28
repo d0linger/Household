@@ -27,6 +27,13 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.getByRole('link',{name:'← Zur Wochenplanung',exact:true}).click();
   await page.locator('#planning-days > section').nth(6).waitFor();
   must(page.url()===planningURL,'Plan details return to the same working week');
+  // A late answer for an earlier week choice never replaces the newest one.
+  const lateWeek=url=>url.pathname==='/api/v1/planning/'+fixture.plan&&url.searchParams.get('week')==='2026-10-29';let lateOnce=true;
+  await page.route(lateWeek,async route=>{if(lateOnce){lateOnce=false;await new Promise(resolve=>setTimeout(resolve,1500));}await route.continue();});
+  const lateFinished=page.waitForEvent('requestfinished',{predicate:request=>lateWeek(new URL(request.url()))});await page.locator('#planning-next').click();
+  const newest=page.waitForResponse(response=>new URL(response.url()).searchParams.get('week')==='2026-10-22');await page.locator('#planning-week-form [name=week]').fill('2026-10-22');await page.getByRole('button',{name:'Woche anzeigen',exact:true}).click();
+  await newest;await lateFinished;await page.waitForTimeout(500);await page.unroute(lateWeek);
+  must(new URL(page.url()).searchParams.get('week')==='2026-10-22'&&await page.locator('#planning-week-form [name=week]').inputValue()==='2026-10-22','A late answer for an earlier week choice never replaces the newest one');
   must(!await page.locator('.planning-tools').evaluate(node=>node.open),'Preparation tools start collapsed');
   await page.locator('.planning-tools summary').focus();await page.keyboard.press('Enter');
   must(await page.locator('[data-open-planning=budget]').isVisible(),'Preparation tools open with the keyboard');

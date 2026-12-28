@@ -18,6 +18,7 @@
   " Gewählte Werte bleiben gesperrt.": " Selected values remain locked.",
   "CSV-Import": "CSV import",
   "Bei PDFs wird nur die erste Seite erkannt. Weitere Seiten bitte einzeln als Bild erfassen. Prüfe alle übernommenen Angaben am Original.": "Only the first page of PDFs is recognized. Capture additional pages individually as images. Check all extracted details against the original.",
+  " Eintrag auf dieser Seite · ": " entry on this page · ",
   " Einträge auf dieser Seite · ": " entries on this page · ",
   " in ": " in ",
   "Aktuellen berechtigten Eintrag auswählen.": "Select a currently accessible entry.",
