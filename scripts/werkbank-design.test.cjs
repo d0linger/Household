@@ -165,6 +165,9 @@ test('links, buttons and summaries keep 44px minimum targets in CSS', () => {
   }
   assert.deepEqual(small, []);
   assert.doesNotMatch(read('internal/web/static/today.css'), /\.today-list a\{min-height:39px\}/);
+  // Short labels such as "Stock" stay 44px wide too.
+  assert.match(read('internal/web/static/app.css'), /\.back-link,\.text-action \{min-height:44px;min-width:44px;/);
+  assert.match(read('internal/web/static/workspace-navigation.css'), /\.workspace-context a,\.workspace-actions a \{ min-height:44px; min-width:44px;/);
 });
 
 // Item 3: one pending-state pattern (F-N04).

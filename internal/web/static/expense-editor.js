@@ -117,7 +117,10 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     $('expense-lines-empty').hidden=state.lines.length!==0;$('expense-removed').hidden=state.removed.length===0;$('expense-removed-lines').replaceChildren();
     state.removed.forEach((line,index)=>{
       const item=node('li',`${line.label} · ${line.amount_eur||_householdText_expense_editor_js("Teilbetrag offen")}`), undo=button(_householdText_expense_editor_js("Entfernung zurücknehmen"),()=>{
-        if(!canEdit()||state.lines.length>=100)return;state.removed.splice(index,1);state.lines.splice(Math.min(line.index,state.lines.length),0,line);dirty();renderLines(`expense-line-${line.key}-amount`);
+        if(!canEdit()||state.lines.length>=100)return;state.removed.splice(index,1);
+        // A line that followed the total comes back following its current value; with other lines it keeps its own amount.
+        if(line.derived&&state.lines.length===0){const minor=values.euroMinor(controls.amount_eur.value);line.amount_eur=minor!==null&&minor!==0n?values.minorText(String(minor)):'';}else line.derived=false;
+        state.lines.splice(Math.min(line.index,state.lines.length),0,line);dirty();renderLines(`expense-line-${line.key}-amount`);
       });undo.disabled=state.lines.length>=100;item.append(undo);$('expense-removed-lines').append(item);
     });
     updateTotals();if(focusID)$(focusID)?.focus();

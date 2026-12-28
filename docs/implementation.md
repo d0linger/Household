@@ -3701,3 +3701,18 @@ Gemini did not run: its CLI needs a browser sign-in. The local CodeRabbit review
 - **Shopping conflict panel:** writes for different items overlap since W8, but they shared one conflict panel. The panel now belongs to the item whose write was refused. Another item's confirmed write leaves it open, and a newer conflict supersedes a comparison that is still loading.
 
 The two browser checks (`shopping-conflict-owner` and the 401 step in `today-unsent-beyond`) ran locally with `shopping-conflict` against a task-owned review server on 8101 and its own PostgreSQL container: 27 checks and 3 axe scans passed. Against the unfixed scripts, both checks failed.
+
+The second local CodeRabbit round on 701cdaf found four more issues. All four are fixed:
+
+- **44px link targets:** the Werkbank browser check took a link 24px wide as meeting the 44px target. It now requires 44px in both directions. That stricter check found one link short of it: "Stock" at 42px in the English pantry workspace navigation. Back links, text actions and workspace navigation and action links now have a 44px minimum width, which the design test pins.
+- **Fuel amount derivation:** a new operation, another record or a lock resets the form, but the derived amount kept its old calculation. The note now recalculates on every reset of the form, and when the defaults set the fuel unit.
+- **Cooking finish repeat:** a repeat of an unclear finish that failed with a 5xx error used to clear the unclear state, though the first request could still have committed. Such a repeat now keeps the review slip and the lock, and says that the first submission is still unclear. A definite refusal still releases the lock as before.
+- **Expense undo:** undoing the removal of a line that followed the total brought back its old amount. Restored as the only line, it now takes the current total and keeps following it. Next to other lines, it keeps its own amount.
+
+Browser checks ran locally against the task-owned review server:
+
+- `browser-werkbank-check`: 461 checks and 56 axe scans.
+- Flows sections `fuel-capture` and `expense-single`: 54 checks and 5 axe scans.
+- `browser-cooking-check`: 199 checks and 20 accessibility scans.
+
+All passed. Run against the unfixed scripts, each of the three new behavior checks failed.

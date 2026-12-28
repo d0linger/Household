@@ -93,7 +93,7 @@ async function checkTokens(page, locale, fixture) {
         const alone = [...document.querySelectorAll('main a[href]:not([class])')].filter(node => node.parentElement?.children.length === 1 && node.parentElement.textContent.trim() === node.textContent.trim() && !node.closest('nav, h1, h2, h3, table'));
         const small = [...new Set([...document.querySelectorAll('main a.text-action, main a.back-link, main .workspace-object-context a, main .workspace-actions a, main .workspace-context a, main summary, #today-refresh, .today-shortcuts a'), ...alone])]
           .filter(visible).map(node => ({text: node.textContent.trim().slice(0, 40), height: node.getBoundingClientRect().height, width: node.getBoundingClientRect().width}))
-          .filter(row => row.height < 43.5 || row.width < 24);
+          .filter(row => row.height < 43.5 || row.width < 43.5);
         const admin = document.body.dataset.admin === 'true';
         return {admin, size: style ? parseFloat(style.fontSize) : 0, lineHeight: style ? parseFloat(style.lineHeight) / parseFloat(style.fontSize) : 0, kickers: document.querySelectorAll('.eyebrow,.editorial-kicker,.shell-kicker').length, texts, small};
       });

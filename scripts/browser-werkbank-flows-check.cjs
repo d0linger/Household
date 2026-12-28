@@ -487,6 +487,9 @@ async function checkFuelCapture(page) {
   must(history.some(row => Number(row.odometer) === Number(reading)), 'The fill-up is in the history: ' + JSON.stringify(history.slice(0, 2).map(row => row.odometer)));
   await shot(page, 'fuel-saved-desktop-de');
   await page.locator('#fm-new-operation').click();
+  // Found by review: the reset of a new operation clears the inputs, and the derived amount follows them.
+  await page.waitForFunction(() => { const form = document.querySelector('form[data-action="fillup.save"]'), note = form?.querySelector('[data-fm-derive]'); return Boolean(note) && !note.textContent.includes('63,81') && !form.elements.namedItem('total_minor').placeholder.includes('63,81'); });
+  must(true, 'A new operation clears the derived amount with the inputs');
   // 390, English: the same capture in English with a dot separator.
   await setLocale(page, 'en');
   await page.setViewportSize(phone);
@@ -634,6 +637,11 @@ async function checkExpenseSingle(page) {
       must(await line.inputValue() === amount('50,00'), 'The line follows a changed total (' + label + ')');
       if (de) await shot(page, 'expense-single-line-desktop-de');
       await axe(page, 'expense editor single line, ' + label);
+      // Found by review: undoing the removal of the following line brings it back with the current total.
+      await row.getByRole('button', {name: (de ? 'Entfernen' : 'Remove') + (de ? ' · Zeile 1' : ' · Row 1'), exact: true}).click();
+      await page.locator('#expense-amount').fill(amount('55,00'));
+      await page.locator('#expense-removed-lines').getByRole('button', {name: de ? 'Entfernung zurücknehmen' : 'Undo removal', exact: true}).click();
+      must(await line.inputValue() === amount('55,00') && await row.locator('[id$="-follow"]').isVisible(), 'An undone removal of the following line takes the current total (' + label + ')');
       await line.fill(amount('20,00'));
       await page.locator('#expense-amount').fill(amount('60,00'));
       must(await line.inputValue() === amount('20,00') && await row.locator('[id$="-follow"]').count() === 0, 'An edited line keeps its own amount (' + label + ')');

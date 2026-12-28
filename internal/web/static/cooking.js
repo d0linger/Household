@@ -128,7 +128,11 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
     try{
       let result;
       try{result=await api(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':sent.key},body:sent.body});}
-      catch(e){if(globalThis.HouseholdPending?.outcome(e)==='unclear')return false;needsRefresh=true;unclearFinish=null;error(e.message+_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten."));return true;}
+      catch(e){
+        // Only a definite answer settles the first finish: a repeat that failed or went unanswered leaves it unclear.
+        const outcome=globalThis.HouseholdPending?.outcome(e);if(outcome==='unclear')return false;
+        if(outcome==='failed'){error(e.message+_householdText_cooking_js(" Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal."));return false;}
+        needsRefresh=true;unclearFinish=null;error(e.message+_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten."));return true;}
       unclearFinish=null;pending=null;progressDirty=false;if(result.state!=='active')finishTouched=false;
       try{await loadSession();}catch{finishReloadFailed();}
       return true;

@@ -315,7 +315,9 @@ function fuelWorkspaceUnsaved(pending,receipt,uploadUncertain,dirtyForms){
  // Two of quantity, unit price and amount: the third is shown with its rounding and left empty for the server.
  function attachDerivation(form){
   const names=['quantity','unit_price','total_minor'];if(!names.every(name=>form.elements.namedItem(name)))return;
-  let note=form.querySelector('[data-fm-derive]');if(!note){note=node('p',undefined,'fm-derive');note.classList.add('fine','full');note.dataset.fmDerive='true';note.id='fm-'+form.dataset.action.replaceAll('.','-')+'-derive';const total=form.elements.namedItem('total_minor');(total.closest('.fm-field')||total.closest('label')).after(note);}
+  let note=form.querySelector('[data-fm-derive]');if(!note){note=node('p',undefined,'fm-derive');note.classList.add('fine','full');note.dataset.fmDerive='true';note.id='fm-'+form.dataset.action.replaceAll('.','-')+'-derive';const total=form.elements.namedItem('total_minor');(total.closest('.fm-field')||total.closest('label')).after(note);
+   // Every reset (new operation, another record, a lock) clears the inputs, so the note follows once the values are back to their defaults.
+   form.addEventListener('reset',()=>queueMicrotask(()=>updateDerivation(form)));}
   for(const name of names)describedBy(form.elements.namedItem(name),note.id,true);updateDerivation(form);
  }
  function updateDerivation(form){
@@ -432,7 +434,7 @@ function fuelWorkspaceUnsaved(pending,receipt,uploadUncertain,dirtyForms){
   await run(async()=>{const vehicleID=V.validateUUID(defaults.default_vehicle_id),vehicle=await json('/api/v1/m/fuel/vehicles/'+vehicleID);if(vehicle.archived_at)fail(_householdText_fuel_module_js("Das Vorgabefahrzeug ist archiviert. Aktuelles Fahrzeug neu auswählen."));if(vehicle.fuel_type==='electric'){if(state.form.dataset.dirty&&!await globalThis.HouseholdConfirm({title:_householdText_fuel_module_js("Zum Ladebereich wechseln?"),body:_householdText_fuel_module_js("Eingaben in der Schnellerfassung werden nicht übertragen."),confirm:_householdText_fuel_module_js("Wechseln")}))return;location.assign('/m/fuel/workspace/charging?vehicle='+vehicleID);return;}
    let selected=[...$('#fm-vehicle').options].find(o=>o.value===vehicleID);if(!selected){selected=node('option',vehicle.name);selected.value=vehicleID;$('#fm-vehicle').append(selected);}$('#fm-vehicle').value=vehicleID;activeQuery=filterQuery();page=0;pages=[''];await load(activeQuery);dirty=false;
    const station=state.form.elements.namedItem('station');if(defaults.default_station)station.value=defaults.default_station;
-   state.form.elements.namedItem('fuel_type').value=vehicle.fuel_type;state.form.elements.namedItem('quantity_unit').value=V.unit(vehicle.fuel_type)||'';
+   state.form.elements.namedItem('fuel_type').value=vehicle.fuel_type;state.form.elements.namedItem('quantity_unit').value=V.unit(vehicle.fuel_type)||'';updateDerivation(state.form);
    if(defaults.default_series_id){const series=await json('/api/v1/m/fuel/odometer_series/'+V.validateUUID(defaults.default_series_id)),day=state.form.elements.namedItem('occurred_on').value,input=state.form.elements.namedItem('odometer_series_id');if(series.vehicle_id!==vehicleID||series.started_on>day||series.ended_on&&series.ended_on<day){input.value='';fail(_householdText_fuel_module_js("Vorgabereihe passt nicht zum Fahrzeug und gewählten Buchungstag. Reihe ausdrücklich auswählen."));}let option=[...input.options].find(o=>o.value===series.id);if(!option){option=node('option',series.reason||_householdText_fuel_module_js("Geprüfte Vorgabereihe"));option.value=series.id;input.append(option);}input.value=series.id;input.dataset.referenceState='ready';input.disabled=false;}
    state.details.open=true;state.form.dataset.dirty='true';$('#fm-status').textContent=_householdText_fuel_module_js("Aktuell berechtigte Vorgaben eingesetzt. Datum, Fahrzeug und Reihe vor der Vorschau prüfen.");
   });
