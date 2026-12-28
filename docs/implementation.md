@@ -3976,3 +3976,7 @@ Checks:
 - The full suite on 32f0032 passed: quick validation (0 lint issues) and the Werkbank browser check (462 checks, 56 axe scans). All flows sections passed except one step. `shopping-undo` failed once: the undo button's bounding box was empty between two separate reads. The section then passed three times in a row. The likely cause is a list refresh replacing the row between the reads. The check now reads the text and size in one step that waits for the element.
 
 Convergence: the local review rounds on this branch found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4 and 3 defects. Since the ownership sweep, Today and fuel have produced findings in every round, each in code from the previous round. The Werkbank therefore does not yet meet the "no more findings" bar.
+
+## Frontend integrity, batch 2: fifth PR review (2026-12-28)
+
+This note lives on the Werkbank branch, because a commit to `fix/frontend-integrity` would restart its CI. CodeRabbit on GitHub reviewed batch 2's head 62e7cef at 18:27Z. It left no inline comments and one trivial architecture note: if a meal link's startup load is superseded by the user's own week change, and that newer load fails, the linked meal stays unopened. That is deliberate, and a planning unit test covers it ("A newer week load supersedes the first one"). Once the user has moved to another week, opening a meal from the week they left would act against their choice. Reopening the link recovers it, and no data is lost. No code change.
