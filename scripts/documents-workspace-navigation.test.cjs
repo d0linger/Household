@@ -186,6 +186,8 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
   const target=new URL(url,'https://household.invalid'),view=target.pathname.split('/').pop(),wanted=target.searchParams.get('id');
   if(options.method!=='POST'){
    if(server.failNextRead&&server.failNextRead===view){server.failNextRead='';throw new TypeError('Failed to fetch');}
+   // A 200 whose body is not JSON, as from a broken proxy.
+   if(server.malformedNextRead&&server.malformedNextRead===view){server.malformedNextRead='';return {ok:true,status:200,json:async()=>{throw new SyntaxError('Unexpected token <');}};}
    const d=server.docs.get(wanted),owner=[...server.docs.values()].find(item=>item.deadlines.some(row=>row.id===wanted)),deadline=owner?.deadlines.find(row=>row.id===wanted);
    const data={context:{generation:7,can_write:true,views:[],module_states:[],available_inputs:{}},
     library:{items:[...server.docs.values()].map(item=>({...documentRecord(item),processing_failed:false,next_deadline:null,snippet:''})),next_cursor:''},
@@ -590,6 +592,15 @@ test('A confirmed repeat of a notification save shows the current settings, not 
  await ui.press('doc-retry');
  assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
  assert.match(ui.text,/Fristhinweise: Aus · Keine Zuständigkeit/,'The summary shows the current settings');
+});
+test('An unreadable settings answer after a confirmed repeat counts as unknown, not as switched off',async()=>{
+ const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};
+ const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5,{deadlines:[deadline]})]});await ui.settle();
+ await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');
+ server.next.push({lost:'after'});await ui.click('Fristhinweise speichern');
+ server.malformedNextRead='notification-settings';await ui.press('doc-retry');
+ assert.equal(ui.buttons('Fristhinweise speichern').length,0,'The confirmed repeat closes the draft');
+ assert.match(ui.text,/Fristhinweise gespeichert\. Aktuellen Stand neu laden\./);assert.doesNotMatch(ui.text,/Fristhinweise: Aus/);
 });
 test('When the current settings cannot be read after a confirmed repeat, the summary says so instead of guessing',async()=>{
  const deadline={id:'deadline-a',version:2,kind:'warranty',due_on:'2027-05-01',label:'Garantie',source:'Kaufbeleg',remind_days:7,cancelled_at:null,notification_enabled:false};

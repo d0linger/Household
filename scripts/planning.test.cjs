@@ -51,7 +51,7 @@ test('a stalled older week request does not hold back the automatic refresh afte
  const answers=[],rendered=[];
  const context={pid:'00000000-0000-4000-8000-000000000001',notificationLocked:false,notifications:null,extensions:null,draft:null,start:'2026-12-21',week:null,
   api:()=>new Promise(resolve=>answers.push(resolve)),renderWeek:()=>rendered.push(context.week.days[0]),
-  location:{href:'http://localhost/m/planning'},URL,history:{replaceState(){}},encodeURIComponent};
+  location:{href:'http://localhost/m/planning'},URL,history:{replaceState(){}},encodeURIComponent,status(){},_householdText_planning_js:text=>text};
  const vm=require('node:vm');vm.createContext(context);
  vm.runInContext(declaration+'\n'+loader+'\nthis.loadWeek=loadWeek;this.loading=()=>weekLoading;',context);
  const older=context.loadWeek('2026-12-14'),newer=context.loadWeek('2026-12-28');
@@ -67,10 +67,10 @@ test('A superseded first week load stops the initializer, so a meal link never o
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n');
  const load=lines.find(line=>line.trimStart().startsWith('async function loadWeek(')),init=lines.find(line=>line.trimStart().startsWith('(async()=>{try{')&&line.includes('loadWeek(start)'));
  assert.ok(load&&init,'planning.js has the week load and the initializer');
- const answers=[],opened=[],errors=[];
+ const answers=[],opened=[],errors=[],statuses=[];
  const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,week:null,start:'2026-12-21',pid:'plan-1',URL,
   api:url=>new Promise(resolve=>answers.push({url,resolve})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
-  root:{dataset:{meal:'meal-1'}},status(){},error:message=>errors.push(message),_householdText_planning_js:text=>text});
+  root:{dataset:{meal:'meal-1'}},weekShown:false,status:text=>statuses.push(text),error:message=>errors.push(message),_householdText_planning_js:text=>text});
  context.openMeal=async()=>{opened.push(context.week);};
  const settle=async()=>{for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));};
  vm.runInContext(load+'\n'+init,context);
@@ -80,4 +80,23 @@ test('A superseded first week load stops the initializer, so a meal link never o
  assert.equal(answers.length,2,'The superseded initializer requests no meal');assert.deepEqual(opened,[]);
  answers[1].resolve(week('2026-12-28'));await user;await settle();
  assert.equal(context.start,'2026-12-28');assert.deepEqual(opened,[]);assert.deepEqual(errors,[]);
+ assert.deepEqual(statuses,['Sieben Tage, gemeinsame Mahlzeiten und unabhängig bestätigte Rezeptstände.'],'The replacement week ends the startup loading message');
+});
+test('A refresh that a newer one supersedes leaves the conflict review to that newer load',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/planning.js'),'utf8').split('\n');
+ const load=lines.find(line=>line.trimStart().startsWith('async function loadWeek(')),handler=lines.find(line=>line.trimStart().startsWith("$('#planning-refresh').addEventListener('click',"));
+ assert.ok(load&&handler,'planning.js has the week load and the refresh handler');
+ const answers=[],statuses=[],errors=[];let click=null;
+ const context=vm.createContext({notificationLocked:false,notifications:null,extensions:null,weekTicket:0,weekLoading:false,weekShown:true,week:null,start:'2026-12-21',pid:'plan-1',URL,
+  busy:false,uncertain:false,needsReview:true,setBusy(){},async reviewCurrent(){},
+  api:url=>new Promise((resolve,reject)=>answers.push({url,resolve,reject})),renderWeek(){},history:{replaceState(){}},location:{href:'https://household.invalid/m/planning/plan-1'},
+  $:()=>({addEventListener:(type,handler)=>{click=handler;}}),status:text=>statuses.push(text),error:message=>errors.push(message),_householdText_planning_js:text=>text});
+ const settle=async()=>{for(let turn=0;turn<20;turn++)await new Promise(resolve=>setImmediate(resolve));};
+ vm.runInContext(load+'\n'+handler,context);
+ const first=click(),second=click();
+ answers[0].reject(new Error('Netzwerk weg'));await first;await settle();
+ assert.equal(context.needsReview,true,'A superseded failed refresh keeps the conflict review');assert.deepEqual(statuses,[]);assert.deepEqual(errors,[]);
+ answers[1].reject(new Error('Netzwerk weg'));await second;await settle();
+ assert.equal(context.needsReview,true,'A failed newest refresh keeps it as well');assert.deepEqual(errors,['Netzwerk weg']);assert.deepEqual(statuses,[]);
 });

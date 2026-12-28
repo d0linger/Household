@@ -193,10 +193,11 @@ const _householdText_documents_workspace_js = (source, ...args) => { const i18n 
       // A confirmed repeat replays the first receipt, and another editor may have changed the settings since:
       // the summary then shows the current settings, not the earlier submission.
       let now={enabled:on,responsible,members:response.members};
-      if(repeated){let fresh;try{fresh=await get('notification-settings',{id:deadline.id});}
-       // The write is confirmed, but without a current read no state can be named: the summary says so.
-       catch{const summary=host.querySelector('[data-deadline-notification-summary]'),text=_householdText_documents_workspace_js("Fristhinweise gespeichert. Aktuellen Stand neu laden.");if(summary)summary.textContent=text;say(text);close();return;}
-       now={enabled:Boolean(fresh.settings?.enabled),responsible:fresh.settings?.responsible_member_id||'',members:Array.isArray(fresh.members)?fresh.members:[]};}
+      if(repeated){let fresh=null;try{fresh=await get('notification-settings',{id:deadline.id});}catch{}
+       // The write is confirmed, but without a readable current state (a failed read, or an answer that is not the
+       // settings) no state can be named: the summary says so.
+       if(typeof fresh?.settings?.enabled!=='boolean'||!Array.isArray(fresh.members)){const summary=host.querySelector('[data-deadline-notification-summary]'),text=_householdText_documents_workspace_js("Fristhinweise gespeichert. Aktuellen Stand neu laden.");if(summary)summary.textContent=text;say(text);close();return;}
+       now={enabled:fresh.settings.enabled,responsible:fresh.settings.responsible_member_id||'',members:fresh.members};}
       const member=now.members.find(m=>m.id===now.responsible);
       deadline.notification_enabled=now.enabled;deadline.notification_responsible_name=member?.name;
       deadline.notification_responsible_username=member?.username;

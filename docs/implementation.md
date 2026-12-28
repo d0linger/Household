@@ -3672,3 +3672,13 @@ CodeRabbit's review of PR #66 on c5fd2df named six issues. All are fixed, and ea
 A local CodeRabbit review of this fix (6cec3cb against c5fd2df, 17 files) found one more gap: removing a clock time also hid a missing space before or after it, as in "Beginn09:00 Uhr". A time now becomes a digit before the scan, so both cases are flagged. The previous check accepted them. No shipped message has that gap.
 
 `npm test`, the localization checks, `go test ./internal/web ./internal/store` and the planning browser check (44 checks against the task-owned review server) passed. The documents notifications browser suite needs its private browser handoff, and CI's notification browser job runs it; it was not run locally.
+
+## Frontend integrity, batch 2: second PR review (2026-12-28)
+
+CodeRabbit's review of 5d9e578 found three issues in the first review's fixes. All three are fixed:
+
+- **Documents:** after a confirmed repeat of a deadline-notice save, a settings answer that is not readable now counts as unknown, like a failed read. An example is a 200 whose body is not JSON. Before, the summary showed the notice as switched off and unassigned. Now it says "Fristhinweise gespeichert. Aktuellen Stand neu laden."
+- **Planning refresh:** a refresh that a newer one supersedes now leaves the conflict review to that newer load. Before, an older refresh that failed after being superseded cleared the review and reported success without loading a week.
+- **Planning startup:** the first week that applies now replaces the startup loading message, even when it superseded the first request. The meal link still opens only from the first request.
+
+Each fix has a unit test in `documents-workspace-navigation.test.cjs` or `planning.test.cjs`, and each test failed with only its fix reverted. `npm test` passed (661 tests), as did the localization check and `go test ./internal/web`. The planning browser check passed against a task-owned server: 44 checks and 4 axe scans.
