@@ -2,6 +2,9 @@
 // Pure tests for the implemented Pantry module; browser execution is separate.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
 const D=require('../internal/web/static/pantry-device.js');
 const {total}=require('../internal/web/static/pantry-leftovers.js');
 const {gtin,sourceURL}=require('../internal/web/static/pantry-food-facts.js');
@@ -223,4 +226,13 @@ test('camera cancellation closes all late tracks while permission or playback wa
 test('camera hit is one inert code draft and insecure mode never requests media',async()=>{
  const f=cameraFixture({detect:async()=>[{rawValue:'000012345'}]});await f.control.start();await settle();assert.deepEqual(f.hits,['000012345']);assert.equal(f.stops,2);assert.equal(f.tasks.size,0);
  const unsupported=cameraFixture({secure:false});await unsupported.control.start();assert.equal(unsupported.requests,0);
+});
+test('Discarding old scan drafts stops when the device locked while the question was open',async()=>{
+ // Found by review: the binding question is asynchronous; a lock (hide() raises localRevision) must end the discard.
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/pantry-scans.js'),'utf8'),start="$('#ps-discard-old').addEventListener('click',()=>void work(",first=source.indexOf(start);
+ assert.ok(first>=0);const body=source.slice(first+start.length,source.indexOf('await loadLocal();}',first)+'await loadLocal();}'.length);
+ let activated=0;const environment={scope:'scope-a',lease:null,localRevision:3,_householdText_pantry_scans_js:text=>text,$:()=>({hidden:false}),loadLocal:async()=>{},
+  D:{activate:async()=>{activated++;return {};}},HouseholdConfirm:()=>{environment.localRevision++;return Promise.resolve(true);}};
+ await vm.runInNewContext('('+body+')',environment)();
+ assert.equal(activated,0,'The stale scope is not reactivated');
 });

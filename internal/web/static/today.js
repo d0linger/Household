@@ -108,7 +108,10 @@ const _householdText_today_js=(source,...args)=>{
     write.resolve();if(held.get(write.id)!==write)return;
     const visible=document.visibilityState==='visible';
     // While Today is hidden its sections are empty; nothing naming a task is written then.
-    if(status>=200&&status<300){held.delete(write.id);if(visible){announce(tr('%s ist erledigt.',write.title),false);load({quiet:true});}return;}
+    if(status>=200&&status<300){held.delete(write.id);
+      // The saved row reads as done at once: a refresh that fails while another completion is held keeps the rows as they are.
+      const li=taskRow(write.id),box=li?.querySelector('.today-task-control');if(box){const focused=box.contains(document.activeElement);box.replaceChildren(note(tr('Erledigt')));if(focused)li.querySelector('a')?.focus();}
+      if(visible){announce(tr('%s ist erledigt.',write.title),false);load({quiet:true});}return;}
     const outcome=globalThis.HouseholdPending?.outcome({status})??(status===0||status===502||status===504?'unclear':status>=500?'failed':null);
     // A completion that was once unclear stays unclear through a failed resend: it may already be saved.
     if(outcome==='unclear')write.unclear=true;
@@ -119,7 +122,9 @@ const _householdText_today_js=(source,...args)=>{
     held.delete(write.id);
     // An ended session reloads nothing: the row reads open again, and the sign-in link shows in its notice.
     if(status===401){repaint(write);error.hidden=false;$('today-login').hidden=false;}
-    announce(status===409?tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'):status===401?tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'):tr('Nicht gespeichert.')+(typeof data?.error==='string'&&data.error?' '+data.error.slice(0,300):''),true,'refused');
+    // A refused resend of a completion that was once unclear proves nothing about the first send: it may be saved.
+    if(write.unclear)announce(status===401?tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Melde dich erneut an und prüfe dann die Aufgabe.'):tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Öffne die Aufgabe, um den aktuellen Stand zu sehen.'),true,'refused');
+    else announce(status===409?tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'):status===401?tr('Nicht gespeichert. Melde dich erneut an und erledige die Aufgabe dann noch einmal.'):tr('Nicht gespeichert.')+(typeof data?.error==='string'&&data.error?' '+data.error.slice(0,300):''),true,'refused');
     if(visible&&status!==401)load({quiet:true});
   }
   function flush(){for(const write of held.values())if(write.state==='waiting')send(write);}

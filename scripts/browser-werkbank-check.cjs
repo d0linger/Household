@@ -21,6 +21,9 @@ const viewports = {desktop: {width: 1440, height: 900}, laptop: {width: 1280, he
 const glyphs = /^[\u2190\u2192\u2197\u21bb\uff0b\u2713\u00d7]$/;
 
 async function axe(page, name) {
+  // Colour transitions (0.15 s) must finish first: a half-faded button reads as a contrast failure. Endless animations
+  // such as spinners are ignored.
+  await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getTiming().iterations === Infinity), null, {timeout: 5000});
   const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   report.accessibility.push({name, violations: result.violations.map(v => ({id: v.id, nodes: v.nodes.map(n => n.target)}))});
   must(result.violations.length === 0, 'No axe violations: ' + name + (result.violations.length ? ' ' + JSON.stringify(result.violations.map(v => [v.id, v.nodes.map(n => n.target)])) : ''));

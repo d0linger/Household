@@ -63,3 +63,24 @@ test('Finance downloads, new tabs and modified clicks keep the inputs without a 
  click(anchor(other));await new Promise(setImmediate);
  assert.deepEqual({confirmations,prevented,dirty:S.dirty,assigned,errors},{confirmations:1,prevented:1,dirty:false,assigned:[other],errors:[]},'A confirmed plain navigation discards the inputs, then navigates');
 });
+// Found by review: binding questions are asynchronous, so a denial, or an unclear operation, can arrive while one is open.
+const asyncQuestionSource=()=>fs.readFileSync(path.join(__dirname,'../internal/web/static/finance-workspace.js'),'utf8');
+const asyncQuestionPart=(source,start,end,environment)=>{const first=source.indexOf(start),last=source.indexOf(end,first);assert.ok(first>=0&&last>first,'Source part exists: '+start);return vm.runInNewContext('('+source.slice(first,last+end.length).trim()+')',environment);};
+test('Finance ends an action whose discard question outlived the access it was asked under',async()=>{
+ const S={view:{generation:1},denied:false,epoch:4,dirty:true,pending:null};
+ const environment={S,fail:message=>{throw Error(message);},_householdText_finance_workspace_js:text=>text,
+  HouseholdConfirm:()=>{S.epoch++;S.denied=true;S.view=null;return Promise.resolve(true);}};
+ const openAction=asyncQuestionPart(asyncQuestionSource(),'async function openAction(resource,action,row={}){','\n }\n',environment);
+ assert.equal(await openAction('goals','archive',{id:'00000000-0000-4000-8000-000000000002',name:'Privates Sparziel',access_version:3}),undefined);
+ assert.equal(S.dirty,true,'Nothing after the question ran');
+});
+test('Finance keeps an operation that became unclear while the discard question was open',async()=>{
+ const source=asyncQuestionSource(),S={dirty:true,pending:{stage:'review'}};
+ const environment={S,fail:message=>{throw Error(message);},_householdText_finance_workspace_js:text=>text,revokeImages(){},$:()=>({hidden:false}),refreshed:0,
+  refresh:async()=>{environment.refreshed++;},HouseholdConfirm:()=>{S.pending={unknown:true};return Promise.resolve(true);}};
+ const closeEditor=asyncQuestionPart(source,'async function closeEditor(){',"$('review').hidden=true;}",environment);
+ await assert.rejects(closeEditor(),/Ungeklärten Vorgang nicht verwerfen/);assert.equal(S.pending?.unknown,true);
+ S.pending={stage:'conflict'};
+ const discard=asyncQuestionPart(source,'async()=>{if(S.pending?.unknown)fail(_householdText_finance_workspace_js("Ungeklärter Vorgang bleibt gesperrt."))','await refresh({force:true});}',environment);
+ await assert.rejects(discard(),/Ungeklärter Vorgang bleibt gesperrt/);assert.equal(S.pending?.unknown,true);assert.equal(environment.refreshed,0);
+});

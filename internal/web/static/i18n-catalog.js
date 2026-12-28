@@ -3156,6 +3156,8 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Eine Charge darf pro Bewertung nur einmal gezählt werden": "A batch may only be counted once per assessment",
   "Eine CSV-Datei wird nur im aktuellen Browserformular und als privater serverseitiger Prüfauftrag verwendet. Die Übernahme erzeugt geprüfte Datensätze; sie verbindet sich nicht mit einer Bank.": "A CSV file is used only in the current browser form and as a private server-side review job. Applying it creates reviewed records; it does not connect to a bank.",
   "Eine Erinnerung gehört zu dieser Buchung. Sie bucht und überweist kein Geld.": "A reminder belongs to this entry. It does not book or transfer money.",
+  "Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Melde dich erneut an und prüfe dann die Aufgabe.": "A completion is unconfirmed and may already be saved. Sign in again, then check the task.",
+  "Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Öffne die Aufgabe, um den aktuellen Stand zu sehen.": "A completion is unconfirmed and may already be saved. Open the task to see its current state.",
   "Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.": "A completion is not confirmed and may already be saved. Once the overview loads again, you can send it again.",
   "Eine Erledigung wurde nicht gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.": "A completion was not saved. Once the overview loads again, you can send it again.",
   "Eine erste Volltankung als Startpunkt fehlt.": "The first full refuelling needed as a starting point is missing.",

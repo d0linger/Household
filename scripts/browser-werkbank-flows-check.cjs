@@ -21,6 +21,9 @@ const must = (condition, message) => { if (!condition) throw Error(message); rep
 const desktop = {width: 1440, height: 900}, phone = {width: 390, height: 844};
 
 async function axe(page, name) {
+  // Colour transitions (0.15 s) must finish first: a half-faded button reads as a contrast failure. Endless animations
+  // such as spinners are ignored.
+  await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getTiming().iterations === Infinity), null, {timeout: 5000});
   const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   report.accessibility.push({name, violations: result.violations.map(v => ({id: v.id, nodes: v.nodes.map(n => n.target)}))});
   must(result.violations.length === 0, 'No axe violations: ' + name + (result.violations.length ? ' ' + JSON.stringify(result.violations.map(v => [v.id, v.nodes.map(n => n.target)])) : ''));
@@ -1219,6 +1222,16 @@ async function checkFuelCounterFollows(page) {
   await counter.selectOption(old);
   await form.locator('[name=occurred_on]').fill('2026-12-21');
   must(await holds(old), 'A counter the user chose stays through a date change: ' + await counter.inputValue());
+  // Found by review: a counter missing from narrowed choices (as after a reference search) gets its option back when the
+  // automatic rule picks it. The narrowing is simulated by removing the option.
+  await page.reload();
+  await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+  await form.locator('[name=occurred_on]').fill('2026-12-20');
+  await choose(third);
+  must(await holds(current), 'The automatic counter is the current one: ' + await counter.inputValue());
+  await counter.evaluate((el, id) => [...el.options].find(option => option.value === id)?.remove(), old);
+  await form.locator('[name=occurred_on]').fill('2026-11-15');
+  must(await holds(old) && await counter.evaluate((el, id) => [...el.options].some(option => option.value === id && option.selected), old), 'A counter missing from narrowed choices comes back when the date needs it: ' + await counter.inputValue());
   // Found by review: defaults that switch the vehicle re-derive the automatic counter, as a user's vehicle change does.
   const settings = data => page.evaluate(async data => {
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
@@ -1447,6 +1460,7 @@ async function checkTodayUnsentBeyond(page) {
     // the task gained an open required step offers "Abarbeiten" instead of a direct completion.
     const seventh = ids[6];
     await hold(seventh);
+    const heldAt = Date.now();
     let releaseLoad;
     stall = new Promise(resolve => { releaseLoad = resolve; });
     required[seventh] = 1;
@@ -1456,10 +1470,12 @@ async function checkTodayUnsentBeyond(page) {
     stall = null;
     releaseLoad();
     await ready();
+    // Today ignores an undo within 400 ms of the hold (the second click of a double click), so wait past that guard.
+    await page.waitForTimeout(Math.max(0, 600 - (Date.now() - heldAt)));
     await undo(seventh).click();
     const after = page.locator('#today-tasks li', {hasText: title(seventh)});
     await after.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
-    must(await after.locator('.today-task-verb').count() === 1 && (await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing');
+    must(await after.locator('.today-task-verb').count() === 1 && (await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing: ' + JSON.stringify({row: await after.innerText().catch(() => 'gone'), html: await after.evaluate(el => el.className + ' ' + (el.dataset.task || '')).catch(() => ''), sent: sends.filter(send => send.id === seventh).length, held: await undo(seventh).count()}));
     // Found by review: a failed refresh, or one whose tasks part fails, keeps a waiting completion's row and "Rückgängig".
     required[seventh] = 0;
     await page.locator('#today-refresh').click();
@@ -1511,6 +1527,38 @@ async function checkTodayUnsentBeyond(page) {
     must(await resendNinth.count() === 1, 'A refresh whose tasks part fails keeps an unsent completion and its "Erneut versuchen"');
     await resendNinth.click();
     must(await resendNinth.waitFor({state: 'detached', timeout: 15000}).then(() => true, () => false), 'The kept retry sends the completion: ' + JSON.stringify(sends.filter(send => send.id === ninth).length) + ' ' + await row(ninth).innerText().catch(() => 'row gone'));
+    // Found by review: a saved completion reads as done at once, even when the refresh after it fails while another
+    // completion is still held.
+    const savedRow = crypto.randomUUID(), heldRow = crypto.randomUUID();
+    ids.push(savedRow, heldRow);
+    open = [savedRow, heldRow, ...open];
+    await page.locator('#today-refresh').click();
+    await ready();
+    answers.length = 0;
+    answers.push(200, 503);
+    await hold(savedRow);
+    await hold(heldRow);
+    breakLoad = 'http';
+    await page.waitForFunction(() => document.querySelector('#today-error') && !document.querySelector('#today-error').hidden, null, {timeout: 20000});
+    await ready();
+    const doneText = await row(savedRow).innerText().catch(() => 'row gone');
+    must(doneText.includes('Erledigt') && !doneText.includes('Wird gespeichert'), 'A saved completion reads as done although the refresh after it failed: ' + doneText);
+    await page.waitForFunction(id => (document.querySelector('#today-tasks li[data-task="' + id + '"]')?.textContent || '').includes('Nicht gespeichert'), heldRow, {timeout: 15000});
+    // Found by review: a refused resend of a once unclear completion does not call it unsaved.
+    const unclearRow = crypto.randomUUID();
+    ids.push(unclearRow);
+    open = [unclearRow, ...open.filter(id => id !== savedRow)];
+    await page.locator('#today-refresh').click();
+    await ready();
+    answers.length = 0;
+    answers.push(0, 401);
+    await hold(unclearRow);
+    const resendUnclear = row(unclearRow).getByRole('button', {name: 'Erneut senden: ' + title(unclearRow), exact: true});
+    await resendUnclear.waitFor({timeout: 15000});
+    await resendUnclear.click();
+    await page.waitForFunction(() => document.querySelector('#today-task-status')?.dataset.kind === 'refused', null, {timeout: 10000});
+    const refusedText = await notice();
+    must(refusedText.startsWith('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Melde dich erneut an'), 'A refused resend of an unclear completion says it may be saved: ' + refusedText);
     await page.locator('#today-refresh').click();
     await ready();
   } finally {

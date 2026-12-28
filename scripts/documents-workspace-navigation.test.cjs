@@ -317,6 +317,16 @@ test('A rule editor replaces the open one, and a saved new rule cannot insert ag
  assert.equal(server.inserts.rules,1);assert.equal(ui.buttons('Regel speichern').length,0,'The saved form is gone, so it cannot insert again');
  assert.equal(ui.status,'Vorgang gespeichert. Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.');assert.ok(ui.field('change_issuer').checked,'The other draft stays');
 });
+test('A rule editor asked for while a save runs stays closed once that save has reloaded the rules',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'rules',docs:[reviewedDocument('document-a',3)],rules:[electricityRule]});await ui.settle();
+ await ui.click('Regel bearbeiten');ui.type('rule_name','Strom und Gas');
+ let save;server.next.push({hold:new Promise(resolve=>{save=resolve;})});await ui.click('Regel speichern');
+ let reply;ui.answer(new Promise(resolve=>{reply=resolve;}));await ui.click('Regel bearbeiten');
+ assert.deepEqual(ui.asked,['Ungespeicherte Angaben verwerfen?'],'The open draft asks first');
+ save();await ui.settle();
+ reply(true);await ui.settle();
+ assert.equal(ui.buttons('Regel speichern').length,0,'No editor with the values from before the save opens');
+});
 test('A rule apply raises the versions of changed documents in the selection, also when a draft keeps the view',async()=>{
  const {ui,server}=documentsWorkspace({pane:'rules',docs:[reviewedDocument('document-a',3),reviewedDocument('document-b',8,{title:'Kaufvertrag'})],rules:[electricityRule]});await ui.settle();
  ui.check('rule_select_document-a');ui.check('rule_select_document-b');

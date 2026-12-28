@@ -3891,3 +3891,31 @@ This branch merges `fix/frontend-integrity` at 4f49480, the head of PR #66 to `d
 - **This record:** both sides' sections are kept.
 
 After the merge, no native `confirm()` is left in the scripts. The only `confirm(` calls are cooking.js's own dialog helper. The rebuilt i18n catalog matched the merged one. `npm test` passed (705 tests), as did the localization check and `go test ./internal/web ./internal/i18n`.
+
+## Werkbank redesign: review round 10 and the asynchronous questions (2026-12-28)
+
+The review base moved off 60c5691 to 4f49480, the head of batch 2, which this branch merged in 1b9fc0c. The local CodeRabbit review of 1b9fc0c against that base found four defects, all introduced by the Werkbank:
+
+- **Today, a saved completion while another is held:** a success removed the write but left the row at "Wird gespeichert …" when the refresh after it failed. The row now reads "Erledigt" at once.
+- **Today, a refused resend of an unclear completion:** it said "Nicht gespeichert", although the first send may have been saved. It now says the completion is unconfirmed and may already be saved, with a sign-in hint for 401.
+- **Fuel, the automatic counter:** a reference search can narrow the counter list, and the automatic rule could then select a counter without an option, leaving the field empty but marked ready. The counter gets its option back before it is selected.
+- **Finance, a denial while the discard question is open:** see below.
+
+The finance finding shows a class of defect. Native `confirm()` blocked all scripts; the shared dialog (`HouseholdConfirm`) is asynchronous, so timers, running requests and focus or lock events can change state while it is open. A read-only audit covered all 42 question sites in 11 files: 35 re-check what they need, or act only on state that cannot change meanwhile. Seven needed a guard, and all seven now re-check after the answer:
+
+- **Finance `openAction`:** it ends if the access epoch changed, access was denied or the view is gone, and it re-checks for an unclear operation.
+- **Finance, "Diesen Prüfentwurf weiterbearbeiten":** it ends if the epoch changed, access was denied or the receipt view is gone.
+- **Finance `closeEditor` and "discard conflict":** they re-check for an operation that became unclear while the question was open.
+- **Documents, rule editor:** it ends if the open editor was removed meanwhile, because a save finished and reloaded the rules. Before, it reopened the editor with the values from before the save.
+- **Pantry scans, discarding old drafts:** it ends if the device locked meanwhile (`hide()` raises `localRevision`). Before, it reactivated the device for the stale scope.
+
+The audit also noted that the documents `keepDrafts` question can repeat while an upload reloads the view. That carries no data risk and is unchanged.
+
+Checks:
+
+- Every fix except the receipt-draft guard has a check: unit tests for finance (three), pantry scans and the documents rule editor, and browser checks for Today (two) and fuel. Each failed with only its fix reverted and passed with it. The receipt-draft guard has no test; it is the same check as `openAction` and was reviewed by reading only.
+- Two intermittent check failures were traced and fixed in the checks:
+  - Today's double-click guard ignores an undo within 400 ms of the hold, and the stalled-refresh step could click about 350 ms after it. The step now waits past the guard, and its failure message now includes the row state.
+  - axe could read a button midway through its 0.15 s colour transition as a contrast failure. Both Werkbank checks now let finite animations finish before each scan.
+- After the fixes, these passed: `npm test` (709 tests), the localization check, quick validation (0 lint issues), the finance workspace browser check (302 checks, 16 axe scans), and the Werkbank browser check (462 checks, 56 axe scans; one earlier run timed out once and passed on rerun). The flows sections that changed passed (`today-unsent-beyond` 26 checks, repeated six times; `fuel-counter-follows` 25 checks; `chores-series` twice).
+- Not passed here: the documents workspace browser check stops with "Actual local PDF processing failed" on this branch and on batch 2's head alike, because the review server lacks the local PDF tooling. The pantry extensions check needs disposable credentials that the review server does not provide. CI runs both.
