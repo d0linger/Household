@@ -3737,3 +3737,12 @@ They ran against the task-owned review server:
 - `browser-shopping-checkout-check`: 46 checks.
 
 All passed. These new checks were not run against the unfixed scripts.
+
+The fourth local round on 1aefc55 found three issues. Two were real and are fixed:
+
+- **Today, refresh during a hold:** a refresh cleared the rows while a completion waited in its 10-second window, so a slow load could send it while "Rückgängig" was gone. While a completion waits, a refresh now loads quietly and keeps the rows.
+- **Today, undo after changed facts:** an undo always offered "Erledigt", even when a refresh meanwhile gave the task an open required step. The row now follows the current facts and leads to "Abarbeiten" or "Ansehen".
+
+The third finding, that the fuel amount labels name EUR beside a currency choice, does not hold. Every currency-bearing fuel action replaces those labels at load time with "Betrag in der angegebenen Währung" and "Preis je Einheit in der angegebenen Währung · optional". `fuel-capture` now checks that.
+
+The flows sections `today-unsent-beyond` and `fuel-capture` passed against the review server: 50 checks and 4 axe scans. Against the unfixed Today script, the refresh check failed.

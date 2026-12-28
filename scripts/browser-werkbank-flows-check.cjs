@@ -428,6 +428,8 @@ async function checkFuelCapture(page) {
   must((await form.innerText()).includes('Kilometerzähler') && !(await form.innerText()).includes('Kilometerstandsreihe'), 'The counter is called "Kilometerzähler"');
   const currency = form.locator('[name=currency_code]');
   must(await currency.evaluate(el => el.tagName) === 'SELECT' && await currency.inputValue() === 'EUR', 'Currency is a choice that defaults to EUR');
+  // Checked after review: with a currency choice, the amount and unit price labels name no fixed currency.
+  must((await form.innerText()).includes('Betrag in der angegebenen Währung') && (await form.innerText()).includes('Preis je Einheit in der angegebenen Währung') && !/(Betrag|Preis je Einheit) in EUR/.test(await form.innerText()), 'Amount labels follow the chosen currency instead of naming EUR');
   await form.locator('[name=fuel_type]').selectOption('diesel');
   await form.locator('[name=quantity_unit]').selectOption('l');
   await form.locator('[name=quantity]').fill('38,46');
@@ -1061,11 +1063,13 @@ async function checkFuelCounterFollows(page) {
 // so an unsent one can still be resent; an unsent one leaves only when its chore is no longer open.
 async function checkTodayUnsentBeyond(page) {
   const ids = Array.from({length: 9}, () => crypto.randomUUID()), title = id => 'Werkbank Reihe ' + (ids.indexOf(id) + 1);
-  let open = ids.slice(0, 8), done = [];
+  let open = ids.slice(0, 8), done = [], stall = null;
+  const required = {};
   const shape = async route => {
     const response = await route.fetch();
     const json = await response.json();
-    json.tasks = {state: 'ready', more: open.length > 6, generation: 7, items: open.slice(0, 6).map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: '', version: 3, required_open: 0, prerequisites_met: true}))};
+    if (stall) await stall;
+    json.tasks = {state: 'ready', more: open.length > 6, generation: 7, items: open.slice(0, 6).map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: '', version: 3, required_open: required[id] ?? 0, prerequisites_met: true}))};
     json.completed = {state: 'ready', more: false, items: done.map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: 'Erledigt', read: true}))};
     await route.fulfill({response, json});
   };
@@ -1160,6 +1164,23 @@ async function checkTodayUnsentBeyond(page) {
     await failedResend;
     await resend.waitFor();
     must((await row(sixth).locator('.today-task-note').textContent()) === 'Nicht bestätigt. Vielleicht schon gespeichert.', 'A failed resend of an unconfirmed completion stays unconfirmed with "Erneut senden"');
+    // Found by review: a refresh during the hold window keeps "Rückgängig" while the overview loads, and an undo after
+    // the task gained an open required step offers "Abarbeiten" instead of a direct completion.
+    const seventh = ids[6];
+    await hold(seventh);
+    let releaseLoad;
+    stall = new Promise(resolve => { releaseLoad = resolve; });
+    required[seventh] = 1;
+    await page.locator('#today-refresh').click();
+    await page.waitForTimeout(300);
+    must(await undo(seventh).count() === 1, 'A refresh during the hold window keeps "Rückgängig" while the overview loads');
+    stall = null;
+    releaseLoad();
+    await ready();
+    await undo(seventh).click();
+    const after = page.locator('#today-tasks li', {hasText: title(seventh)});
+    await after.locator('.today-task-verb').waitFor();
+    must((await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing');
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);

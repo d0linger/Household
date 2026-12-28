@@ -66,6 +66,13 @@ const _householdText_today_js=(source,...args)=>{
     const write=held.get(item.id),old=li.querySelector('.today-task-control'),box=document.createElement('span'),focused=Boolean(old&&old.contains(document.activeElement));
     // Struck through only while the completion is pending; an unsaved one reads as open again.
     box.className='today-task-control';li.classList.toggle('today-task-held',Boolean(write)&&(write.state==='waiting'||write.state==='sending'));
+    // Facts that changed while a completion was held decide the row once it is undone: it may now lead to the work.
+    const action=taskAction(item,generation,canWrite);
+    if(!write&&action!=='complete'){
+      old?.remove();li.classList.remove('today-task-direct');delete li.dataset.task;rows.delete(li);
+      const a=li.querySelector('a');if(a&&!a.querySelector('.today-task-verb')){a.querySelector('.today-task-chevron')?.remove();const verb=document.createElement('span');verb.className='today-task-verb';verb.textContent=action==='work'?tr('Abarbeiten'):tr('Ansehen');a.append(verb);}
+      if(focused)a?.focus();return box;
+    }
     if(!write)box.append(control(tr('Erledigt'),tr('%s als erledigt markieren',item.title),()=>hold(item,generation)));
     else if(write.state==='waiting')box.append(control(tr('Rückgängig'),tr('%s: Erledigung rückgängig machen',item.title),()=>undo(write)));
     else if(write.state==='sending')box.append(note(tr('Wird gespeichert …')));
@@ -154,7 +161,7 @@ const _householdText_today_js=(source,...args)=>{
     const action=taskAction(item,generation,canWrite);
     if(action!=='complete'&&!held.has(item.id)){const verb=document.createElement('span');verb.className='today-task-verb';verb.textContent=action==='work'?tr('Abarbeiten'):tr('Ansehen');a.append(text,verb);li.append(a);return;}
     li.dataset.task=item.id;li.classList.add('today-task-direct');rows.set(li,{item,generation});
-    a.append(text,globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span'));li.append(a);paintTask(li,item,generation);
+    const chevron=globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span');chevron.classList.add('today-task-chevron');a.append(text,chevron);li.append(a);paintTask(li,item,generation);
   }
   function renderSection(name,value,completed){
     const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name);target.replaceChildren();target.setAttribute('aria-busy','false');
@@ -196,7 +203,8 @@ const _householdText_today_js=(source,...args)=>{
   // A quiet load settles a saved completion: sections stay until fresh data replaces
   // them, and the general status keeps quiet unless a part is missing.
   async function load(options){
-    const quiet=options?.quiet===true;
+    // A completion waiting in its window keeps its row and "Rückgängig" through a refresh, so that load is quiet too.
+    const quiet=options?.quiet===true||[...held.values()].some(write=>write.state==='waiting');
     if(active)active.abort();const controller=new AbortController();active=controller;const request=++sequence;
     refresh.disabled=true;error.hidden=true;$('today-login').hidden=true;
     if(!quiet){clearSections(tr('Wird geladen …'));for(const name of Object.keys(descriptions))$('today-'+name).setAttribute('aria-busy','true');status.textContent=tr('Deine Übersicht wird geladen …');
