@@ -141,8 +141,9 @@ const _householdText_today_js=(source,...args)=>{
     $('today-completed-list').replaceChildren();$('today-completed').hidden=true;$('today-completed-summary').textContent=tr('Heute erledigt');
     const shop=$('today-shop-link');if(shop){shop.href='/m/shopping/lists';tileLabel(shop,tr('Einkaufslisten'));}
   }
-  // A waiting completion keeps its row and "Rückgängig": a failed read spares the tasks section then.
-  const waiting=()=>[...held.values()].some(write=>write.state==='waiting');
+  // A held completion owns its row until it settles (saved, refused, undone, signed out, or its task gone): whatever its
+  // state, a read that fails spares the tasks section, and a refresh while one is held stays quiet.
+  const holding=()=>held.size>0;
   function clearSections(message,keepTasks=false){
     status.classList.remove('sr-only');resetChrome();
     // Announcements name tasks and go with the sections; a visible refusal or unsent notice names none and stays.
@@ -172,7 +173,7 @@ const _householdText_today_js=(source,...args)=>{
     const chevron=globalThis.HouseholdIcon?globalThis.HouseholdIcon('chevron-right'):document.createElement('span');chevron.classList.add('today-task-chevron');a.append(text,chevron);li.append(a);paintTask(li,item,generation);
   }
   function renderSection(name,value,completed){
-    const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name),keep=name==='tasks'&&model.state==='error'&&waiting();
+    const settings=descriptions[name],model=sectionModel(value,settings.limit),target=$('today-'+name),keep=name==='tasks'&&model.state==='error'&&holding();
     if(keep)target.querySelector('.today-partial')?.remove();else target.replaceChildren();target.setAttribute('aria-busy','false');
     if(model.state==='error'){const message=paragraph(tr('Dieser Bereich konnte nicht geladen werden. Aktualisiere die Übersicht, um es erneut zu versuchen.'),'today-empty');message.classList.add('today-partial');target.append(message);return false;}
     const beyond=name==='tasks'?dropSettled(model,completed):[];
@@ -212,8 +213,8 @@ const _householdText_today_js=(source,...args)=>{
   // A quiet load settles a saved completion: sections stay until fresh data replaces
   // them, and the general status keeps quiet unless a part is missing.
   async function load(options){
-    // A completion waiting in its window keeps its row and "Rückgängig" through a refresh, so that load is quiet too.
-    const quiet=options?.quiet===true||waiting();let denied=false;
+    // A held completion keeps its row and control through a refresh, so that load is quiet too.
+    const quiet=options?.quiet===true||holding();let denied=false;
     if(active)active.abort();const controller=new AbortController();active=controller;const request=++sequence;
     refresh.disabled=true;error.hidden=true;$('today-login').hidden=true;
     if(!quiet){clearSections(tr('Wird geladen …'));for(const name of Object.keys(descriptions))$('today-'+name).setAttribute('aria-busy','true');status.textContent=tr('Deine Übersicht wird geladen …');
@@ -238,7 +239,7 @@ const _householdText_today_js=(source,...args)=>{
         // The saved row has left the open list: focus moves to a link there, never to another chore's action.
         (li?(focusControl&&li.querySelector('.today-task-control button'))||li.querySelector('a'):$('today-tasks').querySelector('a')||root.querySelector('.today-tasks .tile-link'))?.focus();}
       else if(focusHref!==null&&!root.contains(document.activeElement))[...root.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===focusHref)?.focus();
-    }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'),!denied&&waiting());$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
+    }catch{if(request!==sequence)return;clearSections(tr('Keine aktuellen Daten geladen.'),!denied&&holding());$('today-date').textContent=tr('Der Haushaltstag ist gerade nicht verfügbar.');error.hidden=false;status.textContent=tr('Die Übersicht konnte nicht aktualisiert werden.');}
     finally{clearTimeout(timer);if(request===sequence){refresh.disabled=false;active=null;}}
   }
   function pause(){flush();sequence++;if(active)active.abort();active=null;refresh.disabled=false;clearSections(tr('Die Übersicht wird beim Zurückkehren neu geladen.'));status.textContent='';$('today-date').textContent='';error.hidden=true;}

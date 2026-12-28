@@ -251,8 +251,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     // A quick add, merge or status change is in flight: say so instead of dropping the tap.
     if(busy){announce(_householdText_shopping_js("Zuerst laufende Änderungen abwarten."));return;}
     if(!navigator.onLine){announce(_householdText_shopping_js("Offline nicht möglich. Abhaken braucht eine Verbindung."));return;}
-    // An unresolved write goes out again unchanged, with the same key, never as a second change.
-    const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name};
+    // An unresolved write goes out again unchanged, with the same key, never as a second change. It keeps the row as
+    // sent, so a later conflict compares the state the user saw, not a row a reload brought since.
+    const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name,row:{...row}};
     write.state='saving';writes.set(row.id,write);
     const startedFocus=document.activeElement,fromPanel=conflict.contains(startedFocus)||message.contains(startedFocus);
     stopLoad();
@@ -271,14 +272,15 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(conflictOwner===row.id)closeConflict();render();settledAt.set(row.id,performance.now());
       // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
-      announce(write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
+      // A newer household state stays on screen, so the answer for the older version does not claim its own result.
+      announce(newer?_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."):write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
       // One quiet reconciliation once the last write has settled (progress, estimate, order).
       if(!saving())void load(false,true,true);
     }catch(error){
       // A write that was once unclear stays unclear through a failed resend: it may already be saved.
       const outcome=globalThis.HouseholdPending?.outcome(error);if(outcome==='unclear')write.unclear=true;
       if(outcome){const shown=write.unclear?'unclear':outcome;write.state=shown;render();announce(write.name+': '+HouseholdPending.label(shown));}
-      else{writes.delete(row.id);render();if(error.status===409)await showConflict(row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
+      else{writes.delete(row.id);render();if(error.status===409)await showConflict(write.row||row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
     }
     finally{if(resetRequested&&!saving())void load();schedule();}
   }

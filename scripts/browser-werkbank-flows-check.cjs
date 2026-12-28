@@ -1044,7 +1044,8 @@ async function checkShoppingStaleRow(page) {
 // write that was once unclear stays unclear when its resend fails with a server error.
 async function checkShoppingWriteOrder(page) {
   const suffix = Date.now().toString(36), eggs = 'Eier ' + suffix, flour = 'Mehl ' + suffix;
-  const fixture = await shoppingList(page, 'Werkbank Reihenfolge ' + suffix, [{name: eggs}, {name: flour}]);
+  const milk = 'Milch ' + suffix, oat = 'Hafermilch ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Reihenfolge ' + suffix, [{name: eggs}, {name: flour}, {name: milk}]);
   const {check, row, open} = shoppingPage(page, fixture);
   const reloaded = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items');
   const other = (id, checked) => page.evaluate(async ({id, checked, generation}) => {
@@ -1075,6 +1076,9 @@ async function checkShoppingWriteOrder(page) {
   await page.waitForFunction(() => !document.querySelector('#shopping-items .is-pending'));
   await page.waitForTimeout(500);
   must(await check(eggs).getAttribute('aria-pressed') === 'false', 'A late answer for an older version leaves the newer reopened row open');
+  // Found by review: that answer does not announce the older result as the item's state.
+  const said = (await page.locator('#shopping-message').innerText()).trim();
+  must(said === 'Änderungen im Haushalt wurden übernommen.', 'A late answer for an older version announces the newer household state, not its own result: ' + said);
   await page.unroute(url(fixture.items[eggs]), late);
   // An answer lost after the save leaves the row unconfirmed; a resend that fails with 503 keeps it so.
   const lost = route => route.abort('failed');
@@ -1087,6 +1091,26 @@ async function checkShoppingWriteOrder(page) {
   await resend.click();
   await page.waitForFunction(id => document.querySelector('[data-shopping-retry="' + id + '"]') && !document.querySelector('#shopping-items .is-pending'), fixture.items[flour]);
   must((await row(flour).innerText()).includes('Nicht bestätigt. Vielleicht schon gespeichert.') && !(await row(flour).innerText()).includes('Nicht gespeichert.'), 'A failed resend of an unconfirmed write stays unconfirmed: ' + (await row(flour).innerText()).replace(/\s+/g, ' '));
+  // Found by review: a conflict after a reload compares the item as the write sent it with the current one.
+  const refuseOnce = route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})});
+  await page.route(url(fixture.items[milk]), refuseOnce, {times: 1});
+  await check(milk).click();
+  const again = page.locator('[data-shopping-retry="' + fixture.items[milk] + '"]');
+  await again.waitFor();
+  await page.evaluate(async ({id, name}) => {
+    const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json()), item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
+    const response = await fetch('/api/v1/m/shopping/items/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {name}, version: item.version, generation: boot.states.shopping.generation})});
+    if (!response.ok) throw Error(await response.text());
+  }, {id: fixture.items[milk], name: oat});
+  const renamed = reloaded();
+  await page.locator('#shopping-refresh').click();
+  await (await renamed).finished();
+  await page.waitForFunction(name => (document.querySelector('#shopping-items')?.textContent || '').includes(name), oat);
+  await page.locator('[data-shopping-retry="' + fixture.items[milk] + '"]').click();
+  const panel = page.locator('#shopping-conflict:not([hidden]) .shopping-compare');
+  const compared = await panel.waitFor({timeout: 10000}).then(() => true, () => false);
+  const cells = compared ? await panel.locator('tbody tr', {hasText: 'Artikel'}).locator('td').allInnerTexts() : [];
+  must(cells[0] === milk && cells[1] === oat, 'A conflict after a reload compares the item as sent with the current one: ' + JSON.stringify(cells));
 }
 
 // Review of 12954f4, finding 8: choosing a vehicle gives a new entry that vehicle's counter even when other fields
@@ -1186,6 +1210,43 @@ async function checkFuelCounterFollows(page) {
     must(Boolean(fresh) && await form.locator('[name=occurred_on]').inputValue() !== '' && await counter.inputValue() === '', 'On the first load two counters that both cover today leave the counter open: ' + await counter.inputValue());
   } finally {
     await page.unroute(capture, boundary);
+  }
+  // Found by review: a default counter that the defaults applied stays through a later refresh of the options.
+  let other = '', own = null, served = 0;
+  const twoCounters = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    own = own || (json.options?.series || []).find(row => row.id === first.counter) || null;
+    if (own) {
+      other = other || crypto.randomUUID();
+      json.options.series = [...json.options.series.filter(row => row.id !== first.counter), {...own, current_selection: true}, {...own, id: other, current_selection: false, reason: 'Werkbank Vorgabezähler'}];
+      json.options.defaults = {...(json.options.defaults || {}), default_vehicle_id: first.vehicle, default_series_id: other};
+      if (json.options.settings) json.options.settings = {...json.options.settings, default_vehicle_id: first.vehicle, default_series_id: other};
+    }
+    await route.fulfill({response, json});
+    served++;
+  };
+  const seriesURL = url => other && url.pathname === '/api/v1/m/fuel/odometer_series/' + other;
+  const seriesRead = route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({...own, id: other, vehicle_id: first.vehicle, ended_on: null, current_selection: false, reason: 'Werkbank Vorgabezähler'})});
+  await page.route(capture, twoCounters);
+  await page.route(seriesURL, seriesRead);
+  try {
+    await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + first.vehicle);
+    await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+    must(await holds(first.counter), 'The current counter is chosen automatically: ' + await counter.inputValue());
+    await page.locator('#fm-apply-defaults').click();
+    must(await holds(other), 'Defaults put in their own counter: ' + await counter.inputValue() + ' / ' + await page.locator('#fm-error').innerText().catch(() => ''));
+    // Returning to the window reloads the selection and refreshes the form options.
+    const before = served;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    for (let tries = 0; tries < 150 && served <= before; tries++) await page.waitForTimeout(100);
+    const refreshed = served > before && await page.waitForFunction(() => document.querySelector('#fm-summary')?.getAttribute('aria-busy') !== 'true' && /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 15000}).then(() => true, () => false);
+    must(refreshed, 'Returning to the window reloads the options: ' + served + ' / ' + before);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    must(await counter.inputValue() === other, 'A default counter stays through a refresh of the options: ' + await counter.inputValue());
+  } finally {
+    await page.unroute(capture, twoCounters);
+    await page.unroute(seriesURL, seriesRead);
   }
 }
 
@@ -1341,6 +1402,29 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     await page.waitForTimeout(10500);
     must(!sends.some(send => send.id === seventh) && await row(seventh).count() === 0 && (await notice()).startsWith('Eine Aufgabe wurde inzwischen geändert'), 'A refresh showing a waiting completion\'s task done elsewhere cancels it and says so: ' + await notice());
+    // Found by review: an unsent completion keeps its row and its retry through a refresh that fails, whole or in part.
+    const ninth = crypto.randomUUID();
+    ids.push(ninth);
+    open = [ninth, ...open];
+    await page.locator('#today-refresh').click();
+    await ready();
+    answers.length = 0;
+    answers.push(503);
+    await hold(ninth);
+    const resendNinth = row(ninth).getByRole('button', {name: 'Erneut versuchen: ' + title(ninth), exact: true});
+    await resendNinth.waitFor({timeout: 15000});
+    breakLoad = 'http';
+    await page.locator('#today-refresh').click();
+    await page.locator('#today-error:not([hidden])').waitFor();
+    await ready();
+    must(await resendNinth.count() === 1, 'A failed refresh keeps an unsent completion and its "Erneut versuchen"');
+    breakLoad = 'tasks';
+    await page.locator('#today-refresh').click();
+    await page.locator('#today-tasks .today-partial').waitFor();
+    await ready();
+    must(await resendNinth.count() === 1, 'A refresh whose tasks part fails keeps an unsent completion and its "Erneut versuchen"');
+    await resendNinth.click();
+    must(await resendNinth.waitFor({state: 'detached', timeout: 15000}).then(() => true, () => false), 'The kept retry sends the completion: ' + JSON.stringify(sends.filter(send => send.id === ninth).length) + ' ' + await row(ninth).innerText().catch(() => 'row gone'));
     await page.locator('#today-refresh').click();
     await ready();
   } finally {

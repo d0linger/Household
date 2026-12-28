@@ -3764,7 +3764,7 @@ Each fix has a browser check:
 
 All passed against the review server. The flows sections ran 41 checks and 4 axe scans. Against the unfixed scripts, the first new check of each section failed. The second Today check, a failed tasks part, was verified later with only its own change reverted, and it fails too.
 
-The sixth local round on 8b696d4 found seven issues. Five that W8 introduced are fixed:
+The sixth local round on 8b696d4 found seven issues. The six that W8 introduced are fixed. Fixing the defaults one also exposed an older fault, the second item:
 
 - **Fuel, automatic counter:** one rule now picks a new entry's counter: the vehicle's counter that covers the entry date. It runs when the options load, when the user or the defaults change the vehicle, and when the date changes. A counter the user chose stays.
 - **Fuel, defaults vehicle:** the defaults path also had an older fault. A running request disables the filter fieldset, and `FormData` skips disabled fields, so the view loaded for the default vehicle named no vehicle. `filterQuery` now reads the filter as if enabled.
@@ -3799,3 +3799,17 @@ New checks:
 - `fuel-counter-follows`: on the first load, two counters that both cover today leave the counter open.
 
 All four sections passed, and each check failed with only its own fix reverted.
+
+The eighth local round on b2094cf found four more issues. Three sat on code that earlier rounds had added. So instead of a ninth round, each state machine got one written rule, applied in one place:
+
+- **Today:** a held completion owns its row until it settles: saved, refused, undone, signed out, or its task gone. A failed or partial refresh now keeps the row and its retry for unsent completions too, not only for waiting ones.
+- **Shopping:** a write keeps the row as it sent it. A conflict compares that row with the current one, not a row a reload brought since. An answer for an older version that a newer household state supersedes announces that state instead of its own result.
+- **Fuel:** one owner decides a new entry's counter: the user, the defaults, the automatic rule, or none. Only an automatic choice, or an empty one nobody owns, is re-derived. A form reset clears the owner. A counter the defaults put in therefore stays through a later refresh.
+
+New checks:
+
+- `today-unsent-beyond`: a failed and a partial refresh keep "Erneut versuchen";
+- `shopping-write-order`: the announcement for the superseded answer, and a conflict after a reload that compares the name as sent;
+- `fuel-counter-follows`: a default counter stays after a window focus reloads the options.
+
+The four sections passed: 78 checks and 5 axe scans. Each check failed with only its own change reverted; the Today partial-refresh check got a run of its own.
