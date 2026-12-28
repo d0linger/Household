@@ -3813,3 +3813,24 @@ New checks:
 - `fuel-counter-follows`: a default counter stays after a window focus reloads the options.
 
 The four sections passed: 78 checks and 5 axe scans. Each check failed with only its own change reverted; the Today partial-refresh check got a run of its own.
+
+One more local round measured the sweep on cfe77f5. It found five issues, all W8's, and all are fixed:
+
+- **Delete question:** two presses before the asynchronous question opens now ask once. Cancelling leaves no second question.
+- **Flows runner:** it now accepts only its own section names, so a name such as `toString` no longer passes without running any section.
+- **Shopping:** the undo window follows the row that stays on screen. A late answer whose newer version is still checked keeps "Rückgängig".
+- **Fuel counter:** a counter that the automatic rule picks after its predecessor left the refreshed options is marked ready, so the form accepts it.
+- **Fuel timestamps:** instants read in the household zone, which the page names. An unknown zone keeps the ISO text.
+
+New checks:
+
+- `browser-werkbank-check.cjs`: two quick presses on delete;
+- `shopping-write-order`: the undo window kept;
+- `fuel-counter-follows`: a replacement counter that is ready;
+- a new `fuel-instant-zone` section, which reads a capture job's time on a device in another zone.
+
+The runner check was run directly: before the fix, `HOUSEHOLD_WERKBANK_FLOWS=toString` went on to sign in, and now it stops with "Unknown Werkbank flow section".
+
+All sections passed, and the full Werkbank browser check passed: 462 checks and 56 axe scans. Each browser check failed with only its own fix reverted.
+
+This round still found defects in the shopping and fuel state, so the sweep has not yet converged there. The round that counts as clean runs after `dev`, with batch 2, is merged into this branch.

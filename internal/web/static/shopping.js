@@ -268,7 +268,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         const updated={...current,checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version};records[index]=updated;
         if(page&&Boolean(current.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
       }
-      if(write.checked&&Boolean(result.checked_at)&&!newer)pin(row.id);else unpin(row.id);
+      // The undo window follows the row that stays on screen: a newer version that is still checked keeps it.
+      const shown=newer?current:result;
+      if(write.checked&&Boolean(shown.checked_at))pin(row.id);else unpin(row.id);
       if(conflictOwner===row.id)closeConflict();render();settledAt.set(row.id,performance.now());
       // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});

@@ -179,6 +179,13 @@ async function checkConfirmations(page, fixture) {
     must(await page.evaluate(() => document.activeElement?.matches('[data-delete]')), 'Focus returns to the delete button: ' + label);
   }
   await page.setViewportSize(viewports.desktop);
+  // Found by review: two presses before the question opens ask once; cancelling it leaves no second question.
+  await page.evaluate(() => { const button = document.querySelector('[data-delete]'); button.click(); button.click(); });
+  await page.locator('#confirm-dialog[open]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#confirm-dialog[open]').waitFor({state: 'hidden'});
+  await page.waitForTimeout(500);
+  must(await page.locator('#confirm-dialog[open]').count() === 0, 'Two quick presses on delete ask once, and cancelling leaves no second question');
   // A confirmed deletion keeps focus on its button while the request runs and after it fails.
   let releaseDelete;
   const deleteHeld = new Promise(resolve => { releaseDelete = resolve; });

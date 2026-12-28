@@ -562,10 +562,12 @@ addEventListener('resize', () => {
   // A running deletion marks its button busy without disabling it (HouseholdPending.busy), so focus
   // stays on the button during the request and after a failure; repeated presses are ignored here.
   all('[data-delete]').forEach(button => button.addEventListener('click',async () => {
-    const running=()=>button.disabled||button.getAttribute('aria-busy')==='true';
+    // The question is asynchronous: a second press while it is open asks nothing more.
+    const running=()=>button.disabled||button.getAttribute('aria-busy')==='true'||button.dataset.asking==='true';
     if(running())return;
     const name=recordName(button.dataset.name);
-    const confirmed=await window.HouseholdConfirm({title:name?_householdText_app_js('„%s“ löschen?',name):_householdText_app_js('Eintrag löschen?'),body:_householdText_app_js('Verknüpfte Daten können betroffen sein. Dieser Vorgang kann nicht rückgängig gemacht werden.'),confirm:_householdText_app_js('Löschen')});
+    button.dataset.asking='true';
+    const confirmed=await window.HouseholdConfirm({title:name?_householdText_app_js('„%s“ löschen?',name):_householdText_app_js('Eintrag löschen?'),body:_householdText_app_js('Verknüpfte Daten können betroffen sein. Dieser Vorgang kann nicht rückgängig gemacht werden.'),confirm:_householdText_app_js('Löschen')}).finally(()=>{delete button.dataset.asking;});
     if(!confirmed||running())return;
     window.HouseholdPending.busy(button,true);
     try{await request(button.dataset.delete,'DELETE',{data:{},version:Number(button.dataset.version),generation:Number(button.dataset.generation)},crypto.randomUUID());location.assign(button.dataset.return);}

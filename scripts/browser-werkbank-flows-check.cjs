@@ -579,6 +579,40 @@ async function checkFuelRecoveredCapture(page) {
   }
 }
 
+// Found by review: instants in the fuel tables read in the household's zone, which the page names, not the device's.
+async function checkFuelInstantZone(page) {
+  const {rows, created} = await fuelVehicle(page);
+  const vehicle = created ? created.vehicle : rows[0].id;
+  await page.goto(base + '/');
+  const household = await page.evaluate(() => fetch('/api/v1/core/today').then(response => response.json()).then(data => String(data.timezone || '')));
+  const elsewhere = household === 'America/New_York' ? 'Asia/Tokyo' : 'America/New_York', instant = '2026-12-28T12:00:00Z';
+  const clock = zone => new Intl.DateTimeFormat('de-AT', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone}).format(new Date(instant));
+  must(clock(household) !== clock(elsewhere), 'The two zones show different times: ' + household + ' / ' + elsewhere);
+  const context = await page.context().browser().newContext({viewport: desktop, colorScheme: 'light', serviceWorkers: 'block', timezoneId: elsewhere, storageState: await page.context().storageState()});
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort(); }
+    return route.continue();
+  });
+  const view = await context.newPage();
+  view.on('pageerror', error => report.errors.push(String(error)));
+  const job = {id: crypto.randomUUID(), vehicle_id: vehicle, odometer_series_id: null, kind: 'fillup', state: 'review', attachment_id: null, version: '1', error_code: null, warnings: [], created_at: instant, expires_at: '2026-12-29T12:00:00Z'};
+  await view.route(url => url.pathname === '/api/v1/fuel/module' && url.searchParams.get('pane') === 'capture', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (response.ok() && !new URL(route.request().url()).searchParams.get('job')) data.records = [job, ...(data.records || [])];
+    return route.fulfill({response, body: JSON.stringify(data)});
+  });
+  try {
+    await view.goto(base + '/m/fuel/workspace/capture?vehicle=' + vehicle);
+    await fuelCaptureReady(view, vehicle);
+    const text = await view.locator('#fm-records tbody tr').first().innerText();
+    must(text.includes(clock(household)) && !text.includes(clock(elsewhere)), 'A capture job\'s time reads in the household zone on a device elsewhere (' + household + ', ' + elsewhere + '): ' + text.replace(/\s+/g, ' '));
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkFuelSuggestions(page) {
   // No local OCR on this host: the capture job and its proposal are stubbed with the server's shape
   // (store/fuel_module_read.go capture_jobs projection + suggestions); nothing is saved in this section.
@@ -1044,8 +1078,8 @@ async function checkShoppingStaleRow(page) {
 // write that was once unclear stays unclear when its resend fails with a server error.
 async function checkShoppingWriteOrder(page) {
   const suffix = Date.now().toString(36), eggs = 'Eier ' + suffix, flour = 'Mehl ' + suffix;
-  const milk = 'Milch ' + suffix, oat = 'Hafermilch ' + suffix;
-  const fixture = await shoppingList(page, 'Werkbank Reihenfolge ' + suffix, [{name: eggs}, {name: flour}, {name: milk}]);
+  const milk = 'Milch ' + suffix, oat = 'Hafermilch ' + suffix, butter = 'Butter ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Reihenfolge ' + suffix, [{name: eggs}, {name: flour}, {name: milk}, {name: butter}]);
   const {check, row, open} = shoppingPage(page, fixture);
   const reloaded = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items');
   const other = (id, checked) => page.evaluate(async ({id, checked, generation}) => {
@@ -1111,6 +1145,29 @@ async function checkShoppingWriteOrder(page) {
   const compared = await panel.waitFor({timeout: 10000}).then(() => true, () => false);
   const cells = compared ? await panel.locator('tbody tr', {hasText: 'Artikel'}).locator('td').allInnerTexts() : [];
   must(cells[0] === milk && cells[1] === oat, 'A conflict after a reload compares the item as sent with the current one: ' + JSON.stringify(cells));
+  // Found by review: a late answer whose item a newer, still checked version shows keeps the undo window.
+  let releaseButter, savedButter, firstButter = true;
+  const heldButter = new Promise(resolve => { releaseButter = resolve; }), butterOnServer = new Promise(resolve => { savedButter = resolve; });
+  const lateButter = async route => { if (!firstButter) return route.continue(); firstButter = false; const answer = await route.fetch(); savedButter(); await heldButter; await route.fulfill({response: answer}).catch(() => {}); };
+  await page.route(url(fixture.items[butter]), lateButter);
+  await check(butter).click();
+  await butterOnServer;
+  await page.evaluate(async ({id}) => {
+    const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json()), item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
+    const response = await fetch('/api/v1/m/shopping/items/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {note: 'Werkbank neuere Notiz'}, version: item.version, generation: boot.states.shopping.generation})});
+    if (!response.ok) throw Error(await response.text());
+  }, {id: fixture.items[butter]});
+  const noted = reloaded();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await (await noted).finished();
+  await page.waitForFunction(() => (document.querySelector('#shopping-items')?.textContent || '').includes('Werkbank neuere Notiz'));
+  const butterAnswered = page.waitForResponse(response => response.url().endsWith('/' + fixture.items[butter] + '/actions/check') && response.request().method() === 'POST');
+  releaseButter();
+  await butterAnswered;
+  await page.waitForFunction(() => !document.querySelector('#shopping-items .is-pending'));
+  const undoKept = await page.locator('[data-shopping-undo="' + fixture.items[butter] + '"]').waitFor({timeout: 5000}).then(() => true, () => false);
+  must(undoKept, 'A late answer whose newer version is still checked keeps "Rückgängig"');
+  await page.unroute(url(fixture.items[butter]), lateButter);
 }
 
 // Review of 12954f4, finding 8: choosing a vehicle gives a new entry that vehicle's counter even when other fields
@@ -1210,6 +1267,35 @@ async function checkFuelCounterFollows(page) {
     must(Boolean(fresh) && await form.locator('[name=occurred_on]').inputValue() !== '' && await counter.inputValue() === '', 'On the first load two counters that both cover today leave the counter open: ' + await counter.inputValue());
   } finally {
     await page.unroute(capture, boundary);
+  }
+  // Found by review: when the automatic counter leaves the refreshed options, the counter that replaces it is ready.
+  let replacement = '', swap = false, delivered = 0;
+  const swapping = async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const own = (json.options?.series || []).find(row => row.id === first.counter);
+    if (swap && own) {
+      replacement = replacement || crypto.randomUUID();
+      json.options.series = [...json.options.series.filter(row => row.id !== first.counter), {...own, id: replacement, current_selection: false}];
+    }
+    await route.fulfill({response, json});
+    delivered++;
+  };
+  await page.route(capture, swapping);
+  try {
+    await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + first.vehicle);
+    await page.waitForFunction(() => /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 30000});
+    must(await holds(first.counter), 'The vehicle\'s counter is chosen automatically: ' + await counter.inputValue());
+    swap = true;
+    const before = delivered;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    for (let tries = 0; tries < 150 && delivered <= before; tries++) await page.waitForTimeout(100);
+    await page.waitForFunction(() => document.querySelector('#fm-summary')?.getAttribute('aria-busy') !== 'true' && /(Eintr|entr)/i.test(document.querySelector('#fm-status')?.textContent || ''), null, {timeout: 15000}).catch(() => {});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const state = await counter.evaluate(el => el.value + ' ' + el.dataset.referenceState);
+    must(delivered > before && state === replacement + ' ready', 'A counter replacing one that left the options is chosen and ready: ' + state);
+  } finally {
+    await page.unroute(capture, swapping);
   }
   // Found by review: a default counter that the defaults applied stays through a later refresh of the options.
   let other = '', own = null, served = 0;
@@ -1449,6 +1535,7 @@ const sections = {
   'today-unsent-beyond': checkTodayUnsentBeyond,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
+  'fuel-instant-zone': checkFuelInstantZone,
   'fuel-recovered-capture': checkFuelRecoveredCapture,
   'chores-series': checkChoresSeries,
   'expense-single': checkExpenseSingle,
@@ -1460,7 +1547,7 @@ const sections = {
 (async () => {
   const wanted = (process.env.HOUSEHOLD_WERKBANK_FLOWS || Object.keys(sections).join(',')).split(',').map(name => name.trim()).filter(Boolean);
   if (!wanted.length) throw Error('HOUSEHOLD_WERKBANK_FLOWS names no section');
-  for (const name of wanted) if (!sections[name]) throw Error('Unknown Werkbank flow section: ' + name);
+  for (const name of wanted) if (!Object.hasOwn(sections, name)) throw Error('Unknown Werkbank flow section: ' + name);
   await fsp.mkdir(output, {recursive: true});
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
   try {
