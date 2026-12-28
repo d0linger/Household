@@ -3,7 +3,7 @@ const _householdText_recipe_import_review_js = (source, ...args) => { const i18n
 
 (function(){
  // A stored step timer in seconds reads as "35 Minuten" or "1 Minute 30 Sekunden"; raw seconds remain the fallback.
- const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds));}catch{return String(seconds)+_householdText_recipe_import_review_js(" Sekunden");}};
+ const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds),{exact:true});}catch{return String(seconds)+_householdText_recipe_import_review_js(" Sekunden");}};
  const root=document.getElementById('recipe-import-review');if(!root)return;
  const $=id=>document.getElementById(id),text=value=>value==null?'':String(value),node=(tag,value)=>{const el=document.createElement(tag);if(value!==undefined)el.textContent=text(value);return el;};
  function quantity(value){const raw=text(value);if(!/^-?\d+(?:\.\d+)?$/.test(raw))return raw;const parts=raw.split('.'),fraction=(parts[1]||'').replace(/0+$/,'');return parts[0]+(fraction?','+fraction:'');}

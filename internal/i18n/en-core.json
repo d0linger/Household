@@ -124,7 +124,7 @@
   "Bitte erneut anmelden.": "Please sign in again.",
   "Buchung enthält mehr als 100 Kategoriezeilen. Einzelverwaltung oder Export verwenden; keine gekürzte Bearbeitungsbasis wird angeboten.": "The transaction contains more than 100 category lines. Use individual management or export; no truncated editing basis is provided.",
   "Buchung mit Finanzdetails im Finanzarbeitsbereich gemeinsam bearbeiten": "Edit a transaction with financial details together in the finance workspace",
-  "CSV-Profil prüfen: measured_at,value,kind,unit_code und bei Intervallmengen interval_started_at; höchstens1000Zeilen/512KiB": "Check the CSV profile: measured_at,value,kind,unit_code and interval_started_at for interval quantities; no more than 1,000 rows/512 KiB",
+  "CSV-Profil prüfen: measured_at,value,kind,unit_code und bei Intervallmengen interval_started_at; höchstens 1000 Zeilen/512 KiB": "Check the CSV profile: measured_at,value,kind,unit_code and interval_started_at for interval quantities; no more than 1,000 rows/512 KiB",
   "DE": "DE",
   "Darstellung angewendet. Dieses Gerät konnte die Darstellung nicht dauerhaft speichern.": "Appearance applied. This device could not save the appearance permanently.",
   "Darstellung angewendet. Dieses Gerät konnte sie nicht dauerhaft speichern.": "Appearance applied. This device could not save it permanently.",

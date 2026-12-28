@@ -146,8 +146,16 @@ test('English money, decimals and civil dates follow the page language while Ger
  // Generic record and finance input values use the page-language separator instead of a fixed comma.
  for(const file of ['app.js','finance-workspace.js'])assert.doesNotMatch(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),/replace\('\.',','\)|toString\(\)\+','\+/,file+' fixes the decimal comma');
 });
-// German copy keeps a space between a word and a number; technical tokens are exceptions.
-const gluesNumber=source=>/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source)&&!/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|[0-9]{2}:[0-9]{2}|%[sdv]|\b[A-Z]{2,}[0-9]/.test(source);
+// German copy keeps a space between a word and a number. Technical tokens are exceptions: each is removed before the
+// scan, so a token excuses only itself and never the rest of its message.
+const technical=/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|%[sdv]|\b[A-Z]{2,}[0-9]+/g;
+// A clock time stays a number, so a missing space before or after it still shows.
+const gluesNumber=source=>/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source.replace(/[0-9]{2}:[0-9]{2}/g,'0').replace(technical,' '));
+test('a technical token excuses only itself from the spacing check',()=>{
+ assert.equal(gluesNumber('CSV-Datei größer als 1 MiB'),false);assert.equal(gluesNumber('CSV-Datei größer als1 MiB'),true);
+ assert.equal(gluesNumber('Datei größer als1 MiB'),true);assert.equal(gluesNumber('Zeitzone UTC um 09:00 Uhr'),false);
+ assert.equal(gluesNumber('Beginn09:00 Uhr'),true);assert.equal(gluesNumber('Beginn 09:00Uhr'),true);assert.equal(gluesNumber('Beginn 09:00 Uhr'),false);
+});
 test('German page and script copy keeps a space between words and numbers',()=>{
  const {used}=audit(),glued=[];
  for(const [file,values] of Object.entries(used))for(const source of values)if(gluesNumber(source))glued.push(file+': '+source);
@@ -175,6 +183,7 @@ test('step timers, cooking history and booking views show durations, servings an
  for(const file of ['cooking.js','recipe-workspace.js','recipe-import-review.js','recipe-offline.js']){
   const de=pick('de-AT',file,'const timerText=','timerText'),en=pick('en-GB',file,'const timerText=','timerText'),bare=pick('de-AT',file,'const timerText=','timerText',false);
   assert.equal(de(2100),'35 Minuten');assert.equal(de('90'),'1 Minute 30 Sekunden');assert.equal(en(2100),'35 minutes');assert.equal(en('90'),'1 minute 30 seconds');
+  assert.equal(de(3601),'1 Stunde 1 Sekunde',file+' shows a stored timer exactly');
   assert.equal(de('12.5'),'12.5 Sekunden','A value that is not whole seconds stays visible as stored');assert.equal(bare(90),'90 Sekunden','Without the shared formatter the seconds stay readable');
   assert.doesNotMatch(shipped(file),/timer_seconds(?:\|\|0)?\)?\+_householdText_[a-z_]+_js\(" (?:Sekunden|s)"\)/,file+' no longer appends raw seconds');
  }

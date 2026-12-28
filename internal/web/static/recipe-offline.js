@@ -3,7 +3,7 @@ const _householdText_recipe_offline_js = (source, ...args) => { const i18n = glo
 
 (function(root){
  // A stored step timer in seconds reads as "35 Minuten" or "1 Minute 30 Sekunden"; raw seconds remain the fallback.
- const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds));}catch{return String(seconds)+_householdText_recipe_offline_js(" Sekunden");}};
+ const timerText=seconds=>{try{return globalThis.HouseholdI18n.duration(Number(seconds),{exact:true});}catch{return String(seconds)+_householdText_recipe_offline_js(" Sekunden");}};
  const DB='household-recipe-readcopies',VIEW_DB='household-recipe-views',DENIED='household-recipe-device-denied',AUTHORIZED='household-recipe-device-authorized',EVENT='household-recipe-device-event';
  const panel=document.getElementById('recipe-offline'),$=id=>document.getElementById(id),UUID=/^[0-9a-f-]{36}$/i,LIMIT={recipes:20,bytes:5*1048576,days:30,images:2,imageBytes:204800};
  const encode=new TextEncoder(),text=value=>value==null?'':String(value),plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value),bytes=value=>encode.encode(JSON.stringify(value)).length;

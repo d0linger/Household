@@ -16,5 +16,6 @@
   "Fristhinweise gehen nur an die ausdrücklich zugewiesene Person. Bestätigte Erinnerung und Haushaltszeitzone bleiben maßgeblich; verstrichene Hinweise werden nicht nachgeholt.": "Deadline notifications go only to the explicitly assigned person. The confirmed reminder and household timezone apply; elapsed notifications are not replayed.",
   "Verarbeitungsfehler gehen nur an die anfragende Person, Importfehler nur an den weiterhin berechtigten Administrator des Eingangs. Wiederholte Fehler desselben Vorgangs erzeugen keine neue Meldung.": "Processing failures go only to the requester, and import failures only to the input's still-authorized administrator. Repeated failures in the same episode do not create another notification.",
   "Dokumenttitel, Dateinamen, Postfächer und Inhalte werden nicht übertragen. Konto und jedes Gerät brauchen eine eigene Freigabe.": "Document titles, filenames, mailboxes and contents are not transmitted. Your account and each device need separate permission.",
-  "Bestätigte Dokumentfristen prüfen": "Review confirmed document deadlines"
+  "Bestätigte Dokumentfristen prüfen": "Review confirmed document deadlines",
+  "Fristhinweise gespeichert. Aktuellen Stand neu laden.": "Deadline notices saved. Reload to see the current settings."
 }

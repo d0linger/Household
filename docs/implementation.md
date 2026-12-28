@@ -3834,3 +3834,60 @@ The runner check was run directly: before the fix, `HOUSEHOLD_WERKBANK_FLOWS=toS
 All sections passed, and the full Werkbank browser check passed: 462 checks and 56 axe scans. Each browser check failed with only its own fix reverted.
 
 This round still found defects in the shopping and fuel state, so the sweep has not yet converged there. The round that counts as clean runs after `dev`, with batch 2, is merged into this branch.
+
+## Dependency audit and pgx 5.14.1 (2026-12-28)
+
+Branch `build/pgx-5.14.1`, from `dev` a6b35e1. `docs/dependencies.md` ("Dependency audit and pgx security update on 28 December 2026" and "Alpine 3.25 and restic 0.20") records the audit, the advisories and the restic check.
+
+- [x] `github.com/jackc/pgx/v5` 5.13.0 → 5.14.1, with `github.com/jackc/puddle/v2` 2.2.3 → 2.2.4. The four pgx advisories: three are not reachable from Household (simple protocol, `CopyFrom`). The `verify-ca` host-name check is noted in operations.md.
+- [x] The builder image moves to `golang:1.27.5-alpine3.25`, pinned to the digest Docker Hub lists for the tag (`sha256:8a75a689…`). The runtime image is unchanged.
+- [x] Audit: Go modules (`go list -m -u`), npm (`npm outdated`, `npm audit`), the external GitHub Actions and the CI tool pins (golangci-lint, gosec, govulncheck, Trivy) against their latest releases, the image digests against Docker Hub, open PRs and Dependabot alerts. Nothing else needed an update. govulncheck 1.11.0 reports no vulnerability on `dev` or on this branch.
+- [x] The restic cross-version check (0.18.1 ↔ 0.20.0) passed in both directions with Household's restic arguments and file-by-file restore comparisons, on task-owned volumes that were removed afterwards. A first run printed empty snapshot IDs, because its lookup did not parse restic's JSON. The run was repeated with restic's `--path` filter, and only that repeat is cited.
+- [ ] Not met: the backup rehearsal as a CI job, which the 23 December note required for Alpine 3.25. It still runs manually.
+
+What changes for existing installations: no data or schema change. A database URL with `sslmode=verify-ca` and no `sslrootcert` now also checks the server's host name.
+
+## Frontend integrity, batch 2: integration evidence after merging `dev` (2026-12-28)
+
+`dev` was merged twice: PR #63 (backup locks) at 60c5691, then PR #64 (pgx 5.14.1) at 54eb178. Only `docs/implementation.md` conflicted, and both sides were kept.
+
+A full serial local run of the store, web and energy integration packages did not finish. On 60c5691 the store package hit its 100-minute limit, and the energy native-plan test failed when its fixture cleanup hit a context deadline. That run shared the host with other test runs. Run alone on 54eb178, it showed why: the isolated fixture rebuilds the schema for every test, about 60 seconds each, so a serial run of all three packages takes hours. Before it was stopped, 13 store tests had passed and none had failed. CI runs these packages in 16 parallel shards.
+
+Batch 2's Go changes are message spacing in the store and web packages, plus one new query that names the fixed assignee of a chores series. The integration tests that reach that query ran alone on 54eb178 against an isolated PostgreSQL 18, and all seven passed:
+
+- the four store tests that call `ChoreSeries`;
+- the three `TestChoreHTTP` web tests, including the new `TestChoreHTTPSeriesNamesTheFixedAssignee`.
+
+## Frontend integrity, batch 2: first PR review (2026-12-28)
+
+CodeRabbit's review of PR #66 on c5fd2df named six issues. All are fixed, and each has a unit test that failed on the previous code:
+
+- **Documents, version after a metadata save:** a save answers with the document itself, not under `document`, so drafts kept on the page stayed on the old version and the next draft save was refused. The retry now reads both shapes. Test: a metadata save whose page change is cancelled moves the kept drafts to the saved version.
+- **Documents, archive:** archiving discarded unsaved drafts without asking, also after a confirmed retry. It now asks first ("Ungespeicherte Angaben verwerfen?") and archives only if the user agrees. Test: archiving asks before it discards drafts.
+- **Documents, notification receipt:** a confirmed repeat replays the first answer, and another editor may have changed the settings since. After a repeat, the summary now shows the settings read afterwards. If that read fails, the summary says "Fristhinweise gespeichert. Aktuellen Stand neu laden." instead of naming a state. The test fixture now reads the server's deadline, and two tests cover the changed settings and the failed read.
+- **Planning, superseded first load:** when the user changed the week while the first week was loading, the start-up code went on and opened a linked meal without a week. `loadWeek` now reports whether its week was applied, and start-up stops otherwise. Test: `planning.test.cjs` runs the shipped functions with a superseded first answer.
+- **Recipe timers:** the recipe workspace, import review and offline copy now show stored timers exactly, as cooking does. 3601 seconds reads "1 Stunde 1 Sekunde", not "1 Stunde".
+- **Spacing check:** a technical token such as CSV excused its whole message, which hid six more glued German messages: two CSV limits in the store and three upload limits in the finance workspace. The energy CSV profile message was also hidden. The check now removes each token before it scans, and the six messages are spaced, with their catalog keys.
+
+A local CodeRabbit review of this fix (6cec3cb against c5fd2df, 17 files) found one more gap: removing a clock time also hid a missing space before or after it, as in "Beginn09:00 Uhr". A time now becomes a digit before the scan, so both cases are flagged. The previous check accepted them. No shipped message has that gap.
+
+`npm test`, the localization checks, `go test ./internal/web ./internal/store` and the planning browser check (44 checks against the task-owned review server) passed. The documents notifications browser suite needs its private browser handoff, and CI's notification browser job runs it; it was not run locally.
+
+## Frontend integrity, batch 2: second PR review (2026-12-28)
+
+CodeRabbit's review of 5d9e578 found three issues in the first review's fixes. All three are fixed:
+
+- **Documents:** after a confirmed repeat of a deadline-notice save, a settings answer that is not readable now counts as unknown, like a failed read. An example is a 200 whose body is not JSON. Before, the summary showed the notice as switched off and unassigned. Now it says "Fristhinweise gespeichert. Aktuellen Stand neu laden."
+- **Planning refresh:** a refresh that a newer one supersedes now leaves the conflict review to that newer load. Before, an older refresh that failed after being superseded cleared the review and reported success without loading a week.
+- **Planning startup:** the first week that applies now replaces the startup loading message, even when it superseded the first request. The meal link still opens only from the first request.
+
+Each fix has a unit test in `documents-workspace-navigation.test.cjs` or `planning.test.cjs`, and each test failed with only its fix reverted. `npm test` passed (661 tests), as did the localization check and `go test ./internal/web`. The planning browser check passed against a task-owned server: 44 checks and 4 axe scans.
+
+## Werkbank redesign merged with frontend integrity batch 2 (2026-12-28)
+
+This branch merges `fix/frontend-integrity` at 4f49480, the head of PR #66 to `dev`, so that the Werkbank review continues on the combined code. Two conflicts were resolved by hand:
+
+- **Documents archive:** the Werkbank keeps its own archive question and adds batch 2's question for unsaved drafts. Both are shared dialogs (`HouseholdConfirm`), not native `confirm()`. A confirmed archive clears both draft flags, as in batch 2. Batch 2's unit test now expects the Werkbank's title "Dokument archivieren?".
+- **This record:** both sides' sections are kept.
+
+After the merge, no native `confirm()` is left in the scripts. The only `confirm(` calls are cooking.js's own dialog helper. The rebuilt i18n catalog matched the merged one. `npm test` passed (705 tests), as did the localization check and `go test ./internal/web ./internal/i18n`.
