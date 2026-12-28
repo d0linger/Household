@@ -111,7 +111,7 @@ async function checkModuleOrder(target, context) {
       for (const theme of ['light','dark','pink-light','pink-dark']) {
         await target.evaluate(theme => window.HouseholdTheme.apply(theme,{persist:true}), theme);
         await target.setViewportSize({width:locale==='de'?320:1440,height:locale==='de'?844:1000});
-        const scan = await new AxeBuilder({page:target}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+        const scan = await new AxeBuilder({page:target}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
         report.accessibility.push({label:'module-order/'+locale+'/'+theme, violations:scan.violations});
         must(scan.violations.length===0, 'Ordering page accessibility: '+locale+'/'+theme);
         must(await target.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1), 'Ordering rows fit localized narrow/desktop layout: '+locale+'/'+theme);
@@ -168,8 +168,10 @@ async function checkModuleOrder(target, context) {
         const label = locale + '/' + theme + '/' + viewport.width;
         const opener = await page.locator('.navigation-trigger').evaluate(node => {const rect = node.getBoundingClientRect(), tools = document.querySelector('.header-tools').getBoundingClientRect(); return {left:rect.left,right:rect.right,top:rect.top,width:rect.width,height:rect.height,toolsRight:tools.right};});
         must(opener.right <= viewport.width + 1 && opener.width >= 44 && opener.height >= 44 && opener.top < 32 && (viewport.width <= 760 || opener.left >= opener.toolsRight), 'Menu stays at the top-right edge: ' + label);
-        const controls = await page.locator('.header-tools .appearance-trigger,.header-tools .language-control button').evaluateAll(nodes => nodes.map(node => {const r = node.getBoundingClientRect(), css = getComputedStyle(node); return {width: r.width, height: r.height, right: r.right, background: css.backgroundColor, border: css.borderTopWidth};}));
-        must(controls.length === 2 && controls.every(c => c.width >= 44 && c.height >= 44 && c.right <= viewport.width + 1 && c.background === 'rgba(0, 0, 0, 0)' && c.border === '0px'), 'Quiet tools retain usable targets: ' + label);
+        // Appearance moved into the account tray (F-N26); the header keeps search, messages and language.
+        must(await page.locator('.header-tools .appearance-trigger').count() === 0, 'Header has no second appearance control: ' + label);
+        const controls = await page.locator('.header-tools .language-control button').evaluateAll(nodes => nodes.map(node => {const r = node.getBoundingClientRect(), css = getComputedStyle(node); return {width: r.width, height: r.height, right: r.right, background: css.backgroundColor, border: css.borderTopWidth};}));
+        must(controls.length === 1 && controls.every(c => c.width >= 44 && c.height >= 44 && c.right <= viewport.width + 1 && c.background === 'rgba(0, 0, 0, 0)' && c.border === '0px'), 'Quiet tools retain usable targets: ' + label);
         must(await page.locator('.language-control button').innerText() === (locale === 'en' ? 'DE' : 'EN'), 'Compact language label: ' + label);
         await open();
         const geometry = await page.locator('#more-dialog').evaluate(dialog => {const r = dialog.getBoundingClientRect(), content = dialog.querySelector('.tray-content'), footer = dialog.querySelector('.tray-session').getBoundingClientRect(); return {right: r.right, top: r.top, height: r.height, width: r.width, footer: footer.bottom, content: content.clientHeight, overflow: document.documentElement.scrollWidth > innerWidth + 1, bodyOverflow: getComputedStyle(document.body).overflow};});
@@ -186,7 +188,7 @@ async function checkModuleOrder(target, context) {
       }
       await page.setViewportSize({width: locale === 'en' ? 1440 : 390, height: locale === 'en' ? 1000 : 844});
       await open();
-      const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+      const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
       report.accessibility.push({label: locale + '/' + theme, violations: result.violations});
       must(result.violations.length === 0, 'Drawer accessibility: ' + locale + '/' + theme);
       const file = locale + '-' + theme + '.png';

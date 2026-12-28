@@ -29,7 +29,7 @@ test('an unreadable checkout or list answer never surfaces a raw parse error',as
 test('an aborted list read stays silent, while an unreadable list answer still says so',async()=>{
  const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping.js'),'utf8');
- const start=source.indexOf('  async function load(reset=false,quiet=false) {'),end=source.indexOf('  async function showConflict(');assert.ok(start>0&&end>start,'List load exists');
+ const start=source.search(/  async function load\(reset=false,quiet=false[,)]/),end=source.indexOf('  async function showConflict(');assert.ok(start>0&&end>start,'List load exists');
  const run=async body=>{
   const said=[],button=()=>({disabled:false,hidden:false});
   const context={busy:false,resetRequested:false,cursor:'',history:[],controller:null,revision:0,loading:false,refresh:button(),more:button(),previous:button(),filter:{value:''},listID:'list-1',generation:3,page:null,records:[],nextCursor:'',previousSignature:'',delay:15000,

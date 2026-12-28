@@ -21,10 +21,10 @@ test('Only anchors within the exact current document can bypass discard navigati
  assert.equal(sameDocumentAnchor('#doc-tool-details',current),true);
  for(const href of ['https://other.invalid/m/documents/workspace/review?id=one&from=inbox#doc-tool-details','?id=two#doc-tool-details','/settings#doc-tool-details','/m/documents/manage',current,'javascript:alert(1)'])assert.equal(sameDocumentAnchor(href,current),false);
 });
-test('Actual document click guard preserves both drafts during keyboard tools and cancelled navigation',()=>{
+test('Actual document click guard preserves both drafts during keyboard tools and cancelled navigation',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.includes("root.addEventListener('click',"));
- let handler,confirmations=0,focused=0,scrolled=0,prevented=0;const current='https://household.invalid/m/documents/workspace/review?id=one&from=inbox';
- const S={dirty:true,notificationDirty:true},environment={S,URL,location:{href:current},sameDocumentAnchor,root:{addEventListener:(type,callback)=>{handler=callback;}},document:{getElementById:id=>id==='doc-tool-details'?{focus(){focused++;},scrollIntoView(){scrolled++;}}:null},confirm:()=>{confirmations++;return false;},_householdText_documents_workspace_js:text=>text};
+ let handler,confirmations=0,focused=0,scrolled=0,prevented=0;const assigned=[],current='https://household.invalid/m/documents/workspace/review?id=one&from=inbox';
+ const S={dirty:true,notificationDirty:true},environment={S,URL,location:{href:current,assign:url=>assigned.push(url)},sameDocumentAnchor,root:{addEventListener:(type,callback)=>{handler=callback;}},document:{getElementById:id=>id==='doc-tool-details'?{focus(){focused++;},scrollIntoView(){scrolled++;}}:null},HouseholdConfirm:()=>{confirmations++;return Promise.resolve(false);},_householdText_documents_workspace_js:text=>text};
  vm.runInNewContext(line,environment);
  handler({button:0,target:{closest:()=>({href:current+'#doc-tool-details',hasAttribute:()=>false})},preventDefault(){prevented++;}});
  assert.equal(focused,1);assert.equal(scrolled,1);assert.equal(confirmations,0);assert.equal(prevented,1);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
@@ -32,22 +32,25 @@ test('Actual document click guard preserves both drafts during keyboard tools an
  handler({button:0,ctrlKey:true,target:{closest:()=>({href:current+'#doc-tool-details',hasAttribute:()=>false})},preventDefault(){prevented++;}});
  assert.equal(focused,1);assert.equal(prevented,1);
  handler({button:0,target:{closest:()=>({href:'https://household.invalid/m/documents/manage',hasAttribute:()=>false})},preventDefault(){prevented++;}});
- assert.equal(confirmations,1);assert.equal(prevented,2);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
+ // The shared in-page question answers asynchronously; navigation waits for it.
+ await new Promise(setImmediate);
+ assert.equal(confirmations,1);assert.equal(prevented,2);assert.deepEqual(assigned,[]);assert.equal(S.dirty,true);assert.equal(S.notificationDirty,true);
 });
-test('Downloads, new tabs and modified clicks keep both drafts without a discard question',()=>{
+test('Downloads, new tabs and modified clicks keep both drafts without a discard question',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),line=source.split('\n').find(line=>line.includes("root.addEventListener('click',"));
- let handler,confirmations=0,prevented=0;const current='https://household.invalid/m/documents/workspace/review?id=one&from=inbox';
- const S={dirty:true,notificationDirty:true},environment={S,URL,location:{href:current},sameDocumentAnchor,root:{addEventListener:(type,callback)=>{handler=callback;}},document:{getElementById:()=>null},confirm:()=>{confirmations++;return true;},_householdText_documents_workspace_js:text=>text};
+ let handler,confirmations=0,prevented=0;const assigned=[],current='https://household.invalid/m/documents/workspace/review?id=one&from=inbox';
+ const S={dirty:true,notificationDirty:true},environment={S,URL,location:{href:current,assign:url=>assigned.push(url)},sameDocumentAnchor,root:{addEventListener:(type,callback)=>{handler=callback;}},document:{getElementById:()=>null},HouseholdConfirm:()=>{confirmations++;return Promise.resolve(true);},_householdText_documents_workspace_js:text=>text};
  vm.runInNewContext(line,environment);
  const anchor=(href,{download=false,target=''}={})=>({href,target,hasAttribute:name=>name==='download'&&download});
  const click=(a,modifiers={})=>handler({button:0,ctrlKey:false,metaKey:false,shiftKey:false,altKey:false,...modifiers,target:{closest:()=>a},preventDefault(){prevented++;}});
  const original='https://household.invalid/attachments/00000000-0000-4000-8000-000000000001',other='https://household.invalid/m/documents/workspace/library';
  for(const [name,a,modifiers] of [['original download',anchor(original,{download:true})],['archive download',anchor('https://household.invalid/api/v1/documents/export.zip?ids=one',{download:true})],['new tab target',anchor(other,{target:'_blank'})],['control click',anchor(other),{ctrlKey:true}],['command click',anchor(other),{metaKey:true}],['shift click',anchor(other),{shiftKey:true}],['alt click',anchor(other),{altKey:true}],['middle button',anchor(other),{button:1}]]){
   click(a,modifiers);
-  assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty},{confirmations:0,prevented:0,dirty:true,notificationDirty:true},name);
+  assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty,assigned},{confirmations:0,prevented:0,dirty:true,notificationDirty:true,assigned:[]},name);
  }
  click(anchor(other));
- assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty},{confirmations:1,prevented:0,dirty:false,notificationDirty:false},'A confirmed plain navigation still discards the drafts');
+ await new Promise(setImmediate);
+ assert.deepEqual({confirmations,prevented,dirty:S.dirty,notificationDirty:S.notificationDirty,assigned},{confirmations:1,prevented:1,dirty:false,notificationDirty:false,assigned:[other]},'A confirmed plain navigation discards the drafts, then navigates');
 });
 test('Every documents JSON read tolerates a non-JSON proxy page',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),reads=[...source.matchAll(/\.json\(\)(\.catch)?/g)];
@@ -99,6 +102,8 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
  class Text{constructor(value){this.parentNode=null;this.data=String(value);}get textContent(){return this.data;}set textContent(value){this.data=String(value);}}
  class Element{
   constructor(tag){Object.assign(this,{localName:tag,parentNode:null,childNodes:[],dataset:{},attributes:new Map(),listeners:{},hidden:false,className:'',id:'',name:'',type:tag==='button'?'submit':tag==='input'?'text':'',checked:false,disabled:false,selected:false,own:''});}
+  // classList over className, as in a browser: the status line toggles its screen-reader-only class.
+  get classList(){const element=this,names=()=>element.className.split(/\s+/).filter(Boolean);return {contains:name=>names().includes(name),add:(...add)=>{element.className=[...new Set([...names(),...add])].join(' ');},remove:(...drop)=>{element.className=names().filter(name=>!drop.includes(name)).join(' ');},toggle(name,force){const on=force===undefined?!names().includes(name):Boolean(force);on?this.add(name):this.remove(name);return on;}};}
   // Like a browser, a textarea reports its line breaks as LF and a text input drops them.
   get value(){if(this.localName==='textarea')return this.own.replace(/\r\n?/g,'\n');if(this.localName==='input'&&this.type==='text')return this.own.replace(/[\r\n]/g,'');if(this.localName!=='select')return this.own;const options=this.querySelectorAll('option');return (options.find(option=>option.selected)||options[0])?.value??'';}
   set value(value){if(this.localName==='select')for(const option of this.querySelectorAll('option'))option.selected=option.value===String(value);else this.own=String(value);}
@@ -206,7 +211,7 @@ function documentsWorkspace({pane='review',id='',docs=[],rules=[]}={}){
   return {ok:result.status<300,status:result.status,json:plan.unreadable?async()=>{throw new SyntaxError('Unexpected token <');}:async()=>answer};
  }
  const asked=[],answers=[],assigned=[];let uuid=0;
- const sandbox={document,window:{addEventListener(){}},location:{href:'https://household.invalid/m/documents/workspace/'+pane,assign:url=>{assigned.push(url);}},confirm:message=>{asked.push(message);return answers.length?answers.shift():true;},crypto:{randomUUID:()=>'00000000-0000-4000-8000-'+String(++uuid).padStart(12,'0')},fetch,URL,URLSearchParams,setTimeout,clearTimeout,console};
+ const sandbox={document,window:{addEventListener(){}},location:{href:'https://household.invalid/m/documents/workspace/'+pane,assign:url=>{assigned.push(url);}},confirm:()=>{throw new Error('Binding questions use HouseholdConfirm, never native confirm().');},HouseholdConfirm:({title})=>{asked.push(title);return Promise.resolve(answers.length?answers.shift():true);},crypto:{randomUUID:()=>'00000000-0000-4000-8000-'+String(++uuid).padStart(12,'0')},fetch,URL,URLSearchParams,setTimeout,clearTimeout,console};
  vm.createContext(sandbox);vm.runInContext(workspaceSource,sandbox,{filename:'documents-workspace.js'});
  const shown=node=>{for(let item=node;item;item=item.parentNode)if(item.hidden)return false;return Boolean(node?.isConnected);};
  const ui={asked,assigned,
@@ -311,6 +316,16 @@ test('A rule editor replaces the open one, and a saved new rule cannot insert ag
  ui.answer(false);await ui.click('Regel speichern');
  assert.equal(server.inserts.rules,1);assert.equal(ui.buttons('Regel speichern').length,0,'The saved form is gone, so it cannot insert again');
  assert.equal(ui.status,'Vorgang gespeichert. Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.');assert.ok(ui.field('change_issuer').checked,'The other draft stays');
+});
+test('A rule editor asked for while a save runs stays closed once that save has reloaded the rules',async()=>{
+ const {ui,server}=documentsWorkspace({pane:'rules',docs:[reviewedDocument('document-a',3)],rules:[electricityRule]});await ui.settle();
+ await ui.click('Regel bearbeiten');ui.type('rule_name','Strom und Gas');
+ let save;server.next.push({hold:new Promise(resolve=>{save=resolve;})});await ui.click('Regel speichern');
+ let reply;ui.answer(new Promise(resolve=>{reply=resolve;}));await ui.click('Regel bearbeiten');
+ assert.deepEqual(ui.asked,['Ungespeicherte Angaben verwerfen?'],'The open draft asks first');
+ save();await ui.settle();
+ reply(true);await ui.settle();
+ assert.equal(ui.buttons('Regel speichern').length,0,'No editor with the values from before the save opens');
 });
 test('A rule apply raises the versions of changed documents in the selection, also when a draft keeps the view',async()=>{
  const {ui,server}=documentsWorkspace({pane:'rules',docs:[reviewedDocument('document-a',3),reviewedDocument('document-b',8,{title:'Kaufvertrag'})],rules:[electricityRule]});await ui.settle();
@@ -573,7 +588,7 @@ test('Archiving asks before it discards drafts that the archive does not save',a
  const {ui,server}=documentsWorkspace({pane:'review',id:'document-a',docs:[reviewedDocument('document-a',5)]});await ui.settle();
  await ui.click('Frist hinzufügen');ui.type('due_on','2027-03-01');
  ui.answer(true,false);await ui.click('Archivieren');
- assert.deepEqual(ui.asked,['Die Archivierung bewahrt alle Originale und Versionen. Fortfahren?','Ungespeicherte Angaben verwerfen?']);
+ assert.deepEqual(ui.asked,['Dokument archivieren?','Ungespeicherte Angaben verwerfen?']);
  assert.equal(server.commands.length,0,'Keeping the drafts cancels the archive');assert.equal(ui.assigned.length,0);
  ui.answer(true,true);await ui.click('Archivieren');
  assert.equal(server.commands.at(-1).action,'archive');assert.equal(reviewId(ui.assigned[0]),'document-a');

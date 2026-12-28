@@ -176,10 +176,10 @@ test('shopping browser failure diagnostics cannot hang or replace the original f
 });
 test('a filter typed while another offline action is busy still renders the filtered list afterwards',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
- const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  assert.ok(action&&handlers,'Offline action and filter handlers exist');
  const elements=new Map(),renders=[];let release;
- const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
  vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
@@ -190,9 +190,9 @@ test('a filter typed while another offline action is busy still renders the filt
 });
 test('a pending filter does not bring back the list after the action returned to the library',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
- const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[];let release;
- const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
  vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
@@ -205,9 +205,9 @@ test('a pending filter does not bring back the list after the action returned to
 });
 test('a pending filter renders after a failed offline action without hiding that action error',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
- const action=source.find(line=>line.trimStart().startsWith('async function action(fn){')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
+ const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[],errors=[];let release;
- const context={busy:false,filterPending:false,index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
   clearError(){context.errorShown=false;},fail(failure){context.errorShown=true;errors.push(failure.message);},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
@@ -217,4 +217,120 @@ test('a pending filter renders after a failed offline action without hiding that
  release();await failing;await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(errors,['Speichern abgelehnt']);assert.equal(context.errorShown,true,'The failed action keeps its error visible');
  assert.deepEqual(renders,[['Milch','Milchreis']]);assert.equal(context.busy,false);assert.equal(context.$('so-save').disabled,false);
+});
+// Found by review: a return to the page while a confirmation is open must not be lost. The private view revalidates
+// once the confirmation closes, also when it is cancelled.
+test('a focus missed while a confirmation is open revalidates the offline view after it is cancelled',async()=>{
+ const element=()=>{const listeners={};return {hidden:false,disabled:false,textContent:'',value:'',checked:false,href:'',listeners,addEventListener(type,fn){(listeners[type]||=[]).push(fn);},replaceChildren(){},append(){},focus(){},querySelector:()=>element(),querySelectorAll:()=>[]};};
+ const byId=new Map(),privateView=element(),panel={querySelector:selector=>{if(!byId.has(selector))byId.set(selector,element());return byId.get(selector);},querySelectorAll:selector=>selector==='[data-shopping-private]'?[privateView]:[]};
+ let refreshes=0,answer;const rootListeners={};
+ const client={current:{offline_allowed:false,user_id:'u',household_id:'h'},refresh:async()=>{refreshes++;},dispose(){}};
+ const sandbox={navigator:{onLine:true},location:{hash:''},addEventListener(type,fn){(rootListeners[type]||=[]).push(fn);},
+  document:{querySelectorAll:selector=>selector==='[data-shopping-offline]'?[panel]:[]},
+  HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
+  HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String},
+  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),reset:async()=>{}}};
+ sandbox.globalThis=sandbox;
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ // Connecting gives the view a current client; the missing offline permission ends that action with an error.
+ for(const fn of panel.querySelector('#so-connect').listeners.click)fn();await settle();
+ assert.equal(refreshes,1);
+ for(const fn of panel.querySelector('#so-reset').listeners.click)fn();await settle();
+ assert.equal(typeof answer,'function','the confirmation is open');
+ for(const fn of rootListeners.focus)fn();await settle();
+ assert.equal(refreshes,1,'nothing revalidates while the confirmation holds the view');
+ answer(false);await settle();
+ assert.equal(refreshes,2,'cancelling the confirmation revalidates the view for the missed focus');
+ for(const fn of rootListeners.focus)fn();await settle();
+ assert.equal(refreshes,3,'a later focus revalidates as before');
+});
+// Found while checking the same gap elsewhere: a return to the page while a device question is open reloads the device
+// state once that action ends, also when the question is cancelled.
+test('a focus missed while a device question is open reloads the device state after it is cancelled',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
+ assert.ok(work&&focus,'Device work helper and focus handler exist');
+ let loads=0,answer;const listeners={};
+ const context={busy:false,focusMissed:false,locks(){},status(){},safeFailure:String,document:{hidden:false},load:async()=>{loads++;},
+  root:{addEventListener(type,fn){listeners[type]=fn;}}};
+ vm.createContext(context);vm.runInContext(work+'\n'+focus.replace(/void work\(load\);\s*$/,'')+'\nthis.work=work;',context);
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const asking=context.work(()=>new Promise(resolve=>{answer=resolve;}));assert.equal(context.busy,true);
+ listeners.focus();await settle();assert.equal(loads,0,'nothing reloads while the question holds the panel');
+ answer();await asking;await settle();
+ assert.equal(loads,1,'ending the action reloads the device state for the missed focus');
+ listeners.focus();await settle();assert.equal(loads,2,'a later focus reloads as before');
+});
+// Found by review: the replayed check must not hide the error of the action it waited for.
+test('a replayed offline check keeps the error of the failed action it waited for',async()=>{
+ const element=()=>{const listeners={};return {hidden:false,disabled:false,textContent:'',value:'',checked:false,href:'',listeners,addEventListener(type,fn){(listeners[type]||=[]).push(fn);},replaceChildren(){},append(){},focus(){},querySelector:()=>element(),querySelectorAll:()=>[]};};
+ const byId=new Map(),panel={querySelector:selector=>{if(!byId.has(selector))byId.set(selector,element());return byId.get(selector);},querySelectorAll:()=>[]};
+ let refreshes=0,answer;const rootListeners={};
+ const client={current:{offline_allowed:false,user_id:'u',household_id:'h'},refresh:async()=>{refreshes++;},dispose(){}};
+ const sandbox={navigator:{onLine:true},location:{hash:''},addEventListener(type,fn){(rootListeners[type]||=[]).push(fn);},
+  document:{querySelectorAll:selector=>selector==='[data-shopping-offline]'?[panel]:[]},
+  HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
+  HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String,sameScope:()=>true,scope:()=>({})},
+  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),reset:async()=>{throw Object.assign(Error('Reset not confirmed'),{code:'DEVICE'});}}};
+ sandbox.globalThis=sandbox;
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ for(const fn of panel.querySelector('#so-connect').listeners.click)fn();await settle();
+ client.current.offline_allowed=true;
+ for(const fn of panel.querySelector('#so-reset').listeners.click)fn();await settle();
+ for(const fn of rootListeners.focus)fn();await settle();
+ answer(true);await settle();
+ assert.equal(refreshes,2,'the missed focus is replayed after the failed reset');
+ const error=panel.querySelector('#so-error');
+ assert.equal(error.hidden,false,'the failed reset stays reported');assert.equal(error.textContent,'Reset not confirmed');
+});
+// The push replay keeps the failure of the action it waited for in the status.
+test('a replayed device reload keeps the failure of the action it waited for',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
+ let shown='',answer,loads=0;const listeners={};
+ const context={busy:false,focusMissed:false,locks(){},status(text){shown=text;},safeFailure:failure=>failure.message,document:{hidden:false},load:async()=>{loads++;shown='Aktuellen eigenen Gerätestand geladen.';},
+  root:{addEventListener(type,fn){listeners[type]=fn;}}};
+ vm.createContext(context);vm.runInContext(work+'\n'+focus.replace(/void work\(load\);\s*$/,'')+'\nthis.work=work;',context);
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const asking=context.work(()=>new Promise((resolve,reject)=>{answer=reject;}));
+ listeners.focus();answer(Error('Browserverbindung wurde nicht bestätigt entfernt.'));await asking;await settle();
+ assert.equal(loads,1,'the failed action still replays the missed reload once');
+ assert.equal(shown,'Browserverbindung wurde nicht bestätigt entfernt.');
+});
+// Found by review: a return to the page keeps the view the user is on. After going back to the library from an opened
+// copy, the check shows the library again instead of reopening that copy.
+test('a focus check keeps the offline library open after leaving a copy',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
+ const sections={'so-library':{hidden:false},'so-view':{hidden:true}};
+ for(const viewing of [false,true]){
+  sections['so-library'].hidden=viewing;sections['so-view'].hidden=!viewing;let renders=0;
+  const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:false},D:{},U:{error:Error},
+   panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],readCopies:async()=>{},fresh(){},_householdText_shopping_offline_js:text=>text,
+   render:async()=>{renders++;sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
+   action:async fn=>{await fn();}};
+  vm.createContext(context);vm.runInContext(revalidate+'\nthis.revalidate=revalidate;',context);
+  context.revalidate();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(renders,viewing?1:0,viewing?'an open copy renders again':'the library does not reopen the copy');
+  assert.equal(sections['so-library'].hidden,viewing);assert.equal(sections['so-view'].hidden,!viewing);
+ }
+});
+// Found by review: a focus check that fails keeps the view it hid, so the next successful check brings the copy back
+// instead of leaving every section hidden.
+test('a failed focus check keeps the offline copy for the next successful one',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
+ const sections={'so-library':{hidden:true},'so-view':{hidden:false}};let renders=0,fail=true;
+ const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:true},D:{},U:{error:Error},
+  panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],fresh(){},_householdText_shopping_offline_js:text=>text,
+  readCopies:async()=>{if(fail)throw Error('offline');},
+  render:async()=>{renders++;sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
+  action:async fn=>{try{await fn();}catch{}}};
+ vm.createContext(context);vm.runInContext(revalidate+'\nthis.revalidate=revalidate;',context);
+ context.revalidate();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual({renders,library:sections['so-library'].hidden,view:sections['so-view'].hidden},{renders:0,library:true,view:true},'A failed check keeps the private sections hidden');
+ fail=false;context.revalidate();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual({renders,library:sections['so-library'].hidden,view:sections['so-view'].hidden},{renders:1,library:true,view:false},'The next successful check opens the copy again');
 });

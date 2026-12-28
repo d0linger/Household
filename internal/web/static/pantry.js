@@ -9,11 +9,11 @@ const _householdText_pantry_js = (source, ...args) => { const i18n = globalThis.
   const unit=code=>code==='piece'?_householdText_pantry_js("Stück"):code==='portion'?_householdText_pantry_js("Portionen"):code;
   // A civil date reads "24.12.2026" in German and "24 Dec 2026" in English.
   const date=value=>value?(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(value).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value).slice(0,10).split('-').reverse().join('.')):'';
-  const moment=(value,zone)=>new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(value))+' ('+zone+')';
+  const moment=(value,zone)=>new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(value))+(globalThis.HouseholdZone?.suffix(zone,' (',')')??' ('+zone+')');
   let query='',day='',cursor='',nextCursor='',history=[],loading=false,sequence=0;
   const initial=new URLSearchParams(location.search);form.elements.q.value=initial.get('q')||'';form.elements.at.value=initial.get('at')||'';
   async function get(url){const response=await fetch(url,{headers:{Accept:'application/json'}});const data=await response.json();if(!response.ok)throw Error(data.error||_householdText_pantry_js("Bestand konnte nicht geladen werden."));return data;}
-  function link(label,url){const a=node('a',label);a.href=url;return a;}
+  function link(label,url){const a=node('a',label);a.href=url;a.className='text-action';return a;}
   function provenanceFor(product){
     const details=node('details'),title=node('summary',_householdText_pantry_js("Herkunft von Produktinformationen")),content=node('div'),notice=node('p'),retry=node('button',_householdText_pantry_js("Herkunft erneut laden"));
     notice.setAttribute('role','status');retry.type='button';retry.hidden=true;details.append(title,content,notice,retry);
@@ -65,7 +65,7 @@ const _householdText_pantry_js = (source, ...args) => { const i18n = globalThis.
       if(data.total>0){
         summary.append(node('h2',data.total+_householdText_pantry_js(" Produkte")+(day?' · '+date(day):_householdText_pantry_js(" · Aktuell"))));
         const totals=node('p');totals.className='pantry-totals';totals.textContent=_householdText_pantry_js("Gesamter gefilterter Bestand: ")+data.totals.map(t=>qty(t.quantity)+' '+unit(t.unit)).join(' · ');summary.append(totals);
-        if(day){const note=node('p',_householdText_pantry_js("Bis zum Tagesende in ")+data.timezone+'.');note.className='fine';summary.append(note);}
+        if(day){const note=node('p',(globalThis.HouseholdZone?.note(data.timezone)??data.timezone)?_householdText_pantry_js("Bis zum Tagesende in ")+data.timezone+'.':_householdText_pantry_js("Bis zum Tagesende."));note.className='fine';summary.append(note);}
         else summary.append(node('p',_householdText_pantry_js("Reservierungen gelten für konkrete Chargen. Freie Mengen zählen nur aktive Produkte und Lagerorte; Unterdeckung wird nicht automatisch aus anderen Chargen ausgeglichen.")));
       }
       for(const product of data.products){const article=node('article');article.className='pantry-product';article.dataset.pantryProduct=product.id;

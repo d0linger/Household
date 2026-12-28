@@ -109,7 +109,7 @@ async function appearance(page, mode, systemDark = false) {
   }
 }
 async function axe(page, name) {
-  const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  const result = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   report.accessibility.push({name, violations: result.violations.map(v => ({id: v.id, impact: v.impact, targets: v.nodes.map(n => n.target)}))});
   must(result.violations.length === 0, 'Axe violations: ' + result.violations.map(v => v.id).join(', '));
 }
@@ -222,15 +222,22 @@ async function screenshot(page, name) {
   const preferences = await contextFor('light', 'desktop', state);
   try {
     await visit(preferences, '/settings', 'Real preference save/reload and OS/cross-tab changes', 'light', async page => {
+      // The one appearance control lives in the account tray (F-N26).
+      const family = mode => mode.startsWith('pink-') ? 'pink' : 'ocean', brightness = mode => mode.replace('pink-', '');
       for (const mode of modes) {
-        await page.locator('#preferences [name=theme]').selectOption(mode);
+        await page.locator('.navigation-trigger').click();
+        await page.locator('#appearance-form [name=family]').selectOption(family(mode));
+        await page.locator('#appearance-form [name=mode][value=' + brightness(mode) + ']').check();
         const saved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/core/preferences' && response.request().method() === 'POST');
-        await page.getByRole('button', {name: 'Geräteeinstellungen speichern', exact: true}).click();
+        await page.locator('#appearance-form button.primary').click();
         must((await saved).ok(), 'Server accepts ' + mode);
         await page.waitForFunction(value => window.HouseholdTheme.get() === value, mode);
+        await page.locator('#more-dialog .tray-close').click();
         await page.reload({waitUntil: 'load'});
         await appearance(page, mode);
-        must(await page.locator('#preferences [name=theme]').inputValue() === mode, 'Saved preference remains selected after reload');
+        await page.locator('.navigation-trigger').click();
+        must(await page.locator('#appearance-form [name=family]').inputValue() === family(mode) && await page.locator('#appearance-form [name=mode]:checked').inputValue() === brightness(mode), 'Saved appearance remains selected after reload');
+        await page.locator('#more-dialog .tray-close').click();
       }
       await page.evaluate(() => window.HouseholdTheme.apply('pink-light', {persist: true}));
       await page.emulateMedia({colorScheme: 'dark'});

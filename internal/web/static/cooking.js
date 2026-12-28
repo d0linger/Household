@@ -78,7 +78,7 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
   const root=document.querySelector('#cooking');if(!root)return;
   const $=selector=>root.querySelector(selector),kind=root.dataset.kind,rid=root.dataset.id,writable=root.dataset.writable==='true',generation=Number(root.dataset.generation);
   const csrf=()=>document.querySelector('meta[name="csrf-token"]').content;
-  let session=null,source=null,busy=false,pending=null,confirmation=null,historyCursor='',finishTouched=false,portionsTouched=false,progressDirty=false,needsRefresh=false,wake=null,clockBase=null,locked=false,pageActive=true,clockTimer=null,loadEpoch=0;
+  let session=null,source=null,busy=false,pending=null,unclearFinish=null,confirmation=null,historyCursor='',finishTouched=false,portionsTouched=false,progressDirty=false,needsRefresh=false,wake=null,clockBase=null,locked=false,pageActive=true,clockTimer=null,loadEpoch=0;
   const announced=new Set(),audible=new Set();
   const foreground=()=>pageActive&&!locked&&!document.hidden&&document.hasFocus()&&session?.state==='active';
   const sound=timerSound(globalThis.AudioContext||globalThis.webkitAudioContext,foreground,state=>{
@@ -92,8 +92,8 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
   function button(text,fn){const node=document.createElement('button');node.type='button';node.textContent=text;node.addEventListener('click',fn);return node;}
   function link(text,url){const a=document.createElement('a');a.textContent=text;a.href=url;return a;}
   function paragraph(text,className){const p=document.createElement('p');p.textContent=text;if(className)p.className=className;return p;}
-  function setBusy(value){busy=value;for(const fieldset of root.querySelectorAll('fieldset'))fieldset.disabled=locked||value||needsRefresh||!writable||(fieldset.id==='cooking-controls'&&session?.state!=='active');$('#cooking-refresh').disabled=locked||value;$('#cooking-retry-start').disabled=locked||value;}
-  function confirm(title,text,apply){if(busy)return;confirmation=apply;$('#cooking-confirm-title').textContent=title;$('#cooking-confirm-description').textContent=text;$('#cooking-confirm').showModal();$('#cooking-confirm-cancel').focus();}
+  function setBusy(value){busy=value;for(const fieldset of root.querySelectorAll('fieldset'))fieldset.disabled=locked||value||needsRefresh||Boolean(unclearFinish)||!writable||(fieldset.id==='cooking-controls'&&session?.state!=='active');$('#cooking-refresh').disabled=locked||value;$('#cooking-retry-start').disabled=locked||value;}
+  function confirm(title,text,apply,rows=[]){if(busy)return;confirmation=apply;$('#cooking-confirm-title').textContent=title;$('#cooking-confirm-description').textContent=text;const list=$('#cooking-confirm-rows');list.replaceChildren();for(const [label,value] of rows){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;list.append(dt,dd);}list.hidden=!rows.length;$('#cooking-confirm').classList.toggle('review-slip',rows.length>0);$('#cooking-confirm').showModal();$('#cooking-confirm-cancel').focus();}
   $('#cooking-confirm-cancel').addEventListener('click',()=>$('#cooking-confirm').close());
   $('#cooking-confirm').addEventListener('close',()=>{confirmation=null;});
   $('#cooking-confirm-yes').addEventListener('click',()=>{const apply=confirmation;confirmation=null;$('#cooking-confirm').close();if(apply)apply();});
@@ -101,9 +101,10 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
     if(busy||locked||!writable)return false;
     const body=JSON.stringify({generation,version:session?.version||0,action,...values});
     if(!pending||pending.body!==body)pending={body,key:crypto.randomUUID()};
-    setBusy(true);$('#cooking-error').hidden=true;let applied=false;
+    setBusy(true);$('#cooking-error').hidden=true;let applied=false,answered=false;const url='/api/v1/cooking'+(session?'/'+session.id:'');
     try{
-      const result=await api('/api/v1/cooking'+(session?'/'+session.id:''),{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':pending.key},body});
+      const result=await api(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':pending.key},body});
+      answered=true;
       progressDirty=false;
       if(action==='start'){location.assign(result.url);return true;}
       if(action==='portions')portionsTouched=false;
@@ -112,8 +113,31 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
       pending=null;
       applied=true;
       return true;
-    }catch(e){if(action==='progress')progressDirty=true;if(!e.status||e.status===409||e.status>=500||progressDirty)needsRefresh=true;const help=kind==='source'?_householdText_cooking_js(" Prüfe den Start erneut oder öffne deine Sitzungen."):_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten.");error(e.message+(needsRefresh?help:''));if(kind==='source'&&needsRefresh)$('#cooking-start-recovery').hidden=false;return false;}
+    }catch(e){
+      // Review slip (DESIGN.md): an unanswered finish offers only the same submission again, beside the saved-state review.
+      // An answered finish is settled even when the reload after it fails.
+      if(action==='finish'&&answered){pending=null;finishReloadFailed();return false;}
+      if(action==='finish'&&globalThis.HouseholdPending?.outcome(e)==='unclear'){needsRefresh=true;unclearFinish={url,key:pending.key,body:pending.body};HouseholdPending.slipUnclear($('#cooking-unclear'),repeatFinish);$('#cooking-refresh').hidden=false;return false;}
+      if(action==='progress')progressDirty=true;if(!e.status||e.status===409||e.status>=500||progressDirty)needsRefresh=true;const help=kind==='source'?_householdText_cooking_js(" Prüfe den Start erneut oder öffne deine Sitzungen."):_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten.");error(e.message+(needsRefresh?help:''));if(kind==='source'&&needsRefresh)$('#cooking-start-recovery').hidden=false;return false;}
     finally{setBusy(false);if(applied&&focus)$(focus)?.focus();}
+  }
+  // A confirmed finish whose reload failed: the outcome is known, the screen still shows the old state.
+  function finishReloadFailed(){needsRefresh=true;error(_householdText_cooking_js("Zubereitung bestätigt. Der gespeicherte Stand konnte danach nicht geladen werden; lade ihn, bevor du weitermachst."));}
+  async function repeatFinish(){
+    const sent=unclearFinish;if(!sent||busy||locked)return false;setBusy(true);
+    try{
+      let result;
+      try{result=await api(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':sent.key},body:sent.body});}
+      catch(e){
+        // Only a definite answer settles the first finish: a repeat that failed or went unanswered leaves it unclear.
+        const outcome=globalThis.HouseholdPending?.outcome(e);if(outcome==='unclear')return false;
+        if(outcome==='failed'){error(e.message+_householdText_cooking_js(" Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal."));return false;}
+        needsRefresh=true;unclearFinish=null;error(e.message+_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten."));return true;}
+      // The repeat settled the first finish: an earlier "still unclear" error no longer applies.
+      unclearFinish=null;pending=null;progressDirty=false;if(result.state!=='active')finishTouched=false;$('#cooking-error').hidden=true;
+      try{await loadSession();}catch{finishReloadFailed();}
+      return true;
+    }finally{setBusy(false);}
   }
   function sourceContent(bundle){const fragment=document.createDocumentFragment();fragment.append(paragraph(_householdText_cooking_js("Zutatenmengen für das Originalrezept mit ")+portions(bundle.recipe.base_servings)+'.','fine'),paragraph(bundle.recipe.summary||''));const ingredients=document.createElement('ul');for(const row of bundle.ingredients){const li=document.createElement('li');li.textContent=[row.section_name,row.quantity==null?_householdText_cooking_js("Menge offen"):(globalThis.HouseholdI18n?.quantity(row.quantity)??String(row.quantity)),row.unit_code==='piece'?_householdText_cooking_js("Stück"):row.unit_code,row.name,row.quantity_note,row.preparation_note].filter(Boolean).join(' · ');ingredients.append(li);}const steps=document.createElement('ol');for(const step of bundle.steps){const li=document.createElement('li');li.textContent=step.instruction;steps.append(li);}fragment.append(ingredients,steps);return fragment;}
   async function loadHistory(append=false){const cursor=append?historyCursor:'';const data=await api('/api/v1/cooking/history'+(cursor?'?before='+encodeURIComponent(cursor):''));const list=$('#cooking-history');if(!append)list.replaceChildren();for(const record of data.items){const row=document.createElement('article');row.className='record-row';const a=link(record.title,'/m/recipes/cooking/history/'+record.id);a.className='record-main';a.append(paragraph(civilDay(record.cooked_on)+' · '+portions(record.actual_servings)+' · '+record.author+(record.rating?' · '+record.rating+'/5':''),'fine'));row.append(a);list.append(row);}if(!list.children.length)list.append(paragraph(_householdText_cooking_js("Noch keine Zubereitung bestätigt. Starte über ein Rezept und schließe die Sitzung anschließend bewusst ab.")));historyCursor=data.next;$('#cooking-more').hidden=!historyCursor;}
@@ -155,7 +179,7 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
     $('#cooking-terminal').hidden=active;if(!active){$('#cooking-terminal').replaceChildren(paragraph(session.state==='completed'?_householdText_cooking_js("Zubereitung bestätigt. Alle Timer dieser Sitzung sind beendet."):_householdText_cooking_js("Sitzung verworfen. Es wurde keine Zubereitung in den Kochverlauf eingetragen.")));if(session.result_id)$('#cooking-terminal').append(link(_householdText_cooking_js("Bestätigten Verlauf ansehen"),'/m/recipes/cooking/history/'+session.result_id));releaseWake();sound.disable();}
     setBusy(busy);tick();status(active?_householdText_cooking_js("Fortschritt und Timer werden nach jeder bestätigten Aktion gespeichert."):_householdText_cooking_js("Diese Sitzung ist beendet."));
   }
-  async function loadSession(){const mine=++loadEpoch,data=await api('/api/v1/cooking/'+rid);if(mine!==loadEpoch||locked||!pageActive)return;session=data;needsRefresh=false;clockBase={time:Date.parse(data.server_time),monotonic:performance.now()};renderSession();$('#cooking-refresh').hidden=true;progressDirty=false;}
+  async function loadSession(){const mine=++loadEpoch,data=await api('/api/v1/cooking/'+rid);if(mine!==loadEpoch||locked||!pageActive)return;session=data;needsRefresh=false;if(unclearFinish&&data.state!=='active')unclearFinish=null;if(!unclearFinish)$('#cooking-unclear').replaceChildren();clockBase={time:Date.parse(data.server_time),monotonic:performance.now()};renderSession();if(!unclearFinish)$('#cooking-refresh').hidden=true;progressDirty=false;}
   function stopAlerts(){sound.disable();foregroundReceiver.stop();clearInterval(clockTimer);clockTimer=null;}
   function startClock(){if(kind==='session'&&!clockTimer&&pageActive&&!locked&&!document.hidden)clockTimer=setInterval(tick,500);}
   function lockAccount(){
@@ -183,14 +207,16 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
   $('#cooking-refresh').addEventListener('click',()=>{if(busy)return;loadSession().then(()=>{$('#cooking-error').hidden=true;status(_householdText_cooking_js("Gespeicherter Fortschritt geladen. Deine noch nicht bestätigten Abschlussangaben bleiben erhalten."));}).catch(e=>error(e.message));});
   $('#cooking-previous').addEventListener('click',()=>mutate('progress',{current_step:session.current_step-1,checked_ids:checked()},'#cooking-step-title'));
   $('#cooking-next').addEventListener('click',()=>mutate('progress',{current_step:session.current_step+1,checked_ids:checked()},'#cooking-step-title'));
-  $('#cooking-step-timer').addEventListener('click',()=>mutate('timer_add',{timer_name:_householdText_cooking_js("Schritt ")+(session.current_step+1),seconds:session.source.steps[session.current_step].timer_seconds}));
+  // A new timer shows its pending state at once beside the confirmed timers; the list itself only holds confirmed timers.
+  async function addTimer(name,seconds){if(busy||locked||!writable)return false;const row=document.createElement('article'),title=document.createElement('h3'),output=document.createElement('output');row.classList.add('cooking-timer','is-pending');row.setAttribute('aria-busy','true');title.textContent=name;output.textContent=_householdText_cooking_js("Wird gestartet …");row.append(title,output);$('#cooking-timers').append(row);const ok=await mutate('timer_add',{timer_name:name,seconds});row.remove();return ok;}
+  $('#cooking-step-timer').addEventListener('click',()=>addTimer(_householdText_cooking_js("Schritt ")+(session.current_step+1),session.source.steps[session.current_step].timer_seconds));
   $('#cooking-portions-form').addEventListener('submit',event=>{event.preventDefault();mutate('portions',{servings:event.target.elements.servings.value});});
   $('#cooking-portions-form').addEventListener('input',()=>{portionsTouched=true;});
   $('#cooking-retry-start').addEventListener('click',()=>{if(pending&&kind==='source')mutate('start',JSON.parse(pending.body));});
-  $('#cooking-timer-form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;if(await mutate('timer_add',{timer_name:form.elements.name.value,seconds:Number(form.elements.seconds.value)}))form.elements.name.value='';});
+  $('#cooking-timer-form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;if(await addTimer(form.elements.name.value,Number(form.elements.seconds.value)))form.elements.name.value='';});
   $('#cooking-finish-form').addEventListener('input',()=>{finishTouched=true;});
   $('#cooking-finish-form').addEventListener('change',()=>{finishTouched=true;});
-  $('#cooking-finish-form').addEventListener('submit',event=>{event.preventDefault();const form=event.target,values={actual_servings:form.elements.actual_servings.value,cooked_on:form.elements.cooked_on.value,rating:form.elements.rating.value?Number(form.elements.rating.value):null,notes:form.elements.notes.value};confirm(_householdText_cooking_js("Zubereitung verbindlich abschließen?"),portions(values.actual_servings)+' · '+civilDay(values.cooked_on)+_householdText_cooking_js("\nBewertung: ")+(values.rating||_householdText_cooking_js("keine Angabe"))+_householdText_cooking_js("\nNotizen: ")+(values.notes||(_householdText_cooking_js("keine")))+_householdText_cooking_js("\n\nDiese Angaben erscheinen im gemeinsamen Verlauf. Laufende Timer enden; Vorrat wird nicht abgebucht."),()=>mutate('finish',values));});
+  $('#cooking-finish-form').addEventListener('submit',event=>{event.preventDefault();const form=event.target,values={actual_servings:form.elements.actual_servings.value,cooked_on:form.elements.cooked_on.value,rating:form.elements.rating.value?Number(form.elements.rating.value):null,notes:form.elements.notes.value};confirm(_householdText_cooking_js("Zubereitung verbindlich abschließen?"),_householdText_cooking_js("Diese Angaben erscheinen im gemeinsamen Verlauf. Laufende Timer enden; Vorrat wird nicht abgebucht."),()=>mutate('finish',values),[[_householdText_cooking_js("Tatsächliche Portionen"),portions(values.actual_servings)],[_householdText_cooking_js("Zubereitet am"),civilDay(values.cooked_on)],[_householdText_cooking_js("Bewertung"),form.elements.rating.selectedOptions[0]?.textContent||_householdText_cooking_js("keine Angabe")],[_householdText_cooking_js("Kochnotizen"),values.notes||_householdText_cooking_js("keine")]]);});
   $('#cooking-abandon').addEventListener('click',()=>confirm(_householdText_cooking_js("Kochsitzung verwerfen?"),_householdText_cooking_js("Fortschritt und Timer dieser Sitzung werden beendet. Nicht bestätigte Abschlussnotizen werden verworfen; es entsteht kein Eintrag im Kochverlauf."),()=>mutate('abandon')));
   $('#cooking-start-form').addEventListener('submit',event=>{event.preventDefault();mutate('start',{source_version_id:source.source_version_id,servings:event.target.elements.servings.value});});
   $('#cooking-more').addEventListener('click',async()=>{if(busy)return;busy=true;$('#cooking-more').disabled=true;try{await loadHistory(true);}catch(e){error(e.message);}finally{busy=false;$('#cooking-more').disabled=false;}});

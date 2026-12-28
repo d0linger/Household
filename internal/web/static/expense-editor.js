@@ -16,7 +16,7 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
   const money = minor => minor === null || minor === undefined ? _householdText_expense_editor_js("Noch offen") : globalThis.HouseholdI18n?.language()==='en'&&/^-?\d{1,80}$/.test(String(minor)) ? HouseholdI18n.moneyExact(String(minor)) : (values.minorText(String(minor)) ?? _householdText_expense_editor_js("Nicht darstellbar")) + ' €';
   const canEdit = () => state.editable && !state.busy && !state.pending && !state.review;
   function button(label, action) {const result=node('button',label);result.type='button';result.addEventListener('click',action);return result;}
-  function status(text) {$('expense-status').textContent=text;$('expense-status').hidden=false;}
+  function status(text,quiet=false) {$('expense-status').textContent=text;$('expense-status').hidden=false;$('expense-status').classList.toggle('sr-only',quiet);}
   function clearError() {$('expense-error').hidden=true;$('expense-error-fields').replaceChildren();root.querySelectorAll('[aria-invalid="true"]').forEach(input=>input.removeAttribute('aria-invalid'));}
   function errorTarget(path) {
     const header={'header.description':'description','header.occurred_on':'occurred_on','header.kind':'kind','header.amount':'amount_eur','header.payee':'payee','header.paid_by':'paid_by_membership_id'};
@@ -86,20 +86,21 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     const wrapper=node('label',label), input=node('input');input.type='text';input.id=`expense-line-${line.key}-${name==='amount_eur'?'amount':name}`;
     input.value=line[name]||'';input.maxLength=name==='note'?300:32;input.autocomplete='off';
     if(name==='amount_eur'){input.inputMode='decimal';input.required=true;}
-    input.addEventListener('input',()=>{line[name]=input.value;dirty();});wrapper.append(input);return wrapper;
+    input.addEventListener('input',()=>{line[name]=input.value;if(name==='amount_eur'&&line.derived){line.derived=false;$(`expense-line-${line.key}-follow`)?.remove();input.removeAttribute('aria-describedby');}dirty();});wrapper.append(input);return wrapper;
   }
   function chooseCategory(key, trigger) {
     if(!canEdit())return;state.categoryKey=key;state.returnFocus=trigger;picker.showModal();$('expense-category-choice').focus();
   }
   function renderLines(focusID) {
-    const list=$('expense-lines');list.replaceChildren();
+    const list=$('expense-lines');list.replaceChildren();if(state.lines.length!==1)for(const line of state.lines)line.derived=false;
     state.lines.forEach((line,index)=>{
       const row=node('fieldset',undefined,'expense-line');row.dataset.lineKey=line.key;
       const legend=node('legend',_householdText_expense_editor_js("Kategoriezeile %s", index+1),'sr-only');row.append(legend);
       const heading=node('div',undefined,'expense-line-heading'), title=node('h3',`${index+1}. ${line.label}${line.archived?_householdText_expense_editor_js(" · archiviert"):''}${line.missing?_householdText_expense_editor_js(" · nicht verfügbar"):''}`);
       title.id=`expense-line-${line.key}-title`;heading.append(title);
-      const category=button(_householdText_expense_editor_js("Kategorie ändern"),()=>chooseCategory(line.key,category));category.id=`expense-line-${line.key}-category`;category.setAttribute('aria-label',_householdText_expense_editor_js("Kategorie von Zeile %s ändern", index+1));heading.append(category);row.append(heading);
+      const category=button(_householdText_expense_editor_js("Kategorie ändern"),()=>chooseCategory(line.key,category));category.id=`expense-line-${line.key}-category`;category.setAttribute('aria-label',_householdText_expense_editor_js("%s · Zeile %s", category.textContent, index+1));heading.append(category);row.append(heading);
       const grid=node('div',undefined,'form-grid');grid.append(lineInput(line,'amount_eur',_householdText_expense_editor_js("Teilbetrag in EUR")),lineInput(line,'note',_householdText_expense_editor_js("Bezeichnung / Notiz")));row.append(grid);
+      if(line.derived){const follow=node('p',_householdText_expense_editor_js("Folgt dem Gesamtbetrag, bis du den Teilbetrag änderst oder eine weitere Zeile ergänzt."),'fine');follow.id=`expense-line-${line.key}-follow`;row.append(follow);grid.querySelector('input').setAttribute('aria-describedby',follow.id);}
       const actions=node('div',undefined,'actions');
       const rest=button(_householdText_expense_editor_js("Rest hier zuordnen"),()=>{
         if(!canEdit())return;
@@ -116,7 +117,10 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     $('expense-lines-empty').hidden=state.lines.length!==0;$('expense-removed').hidden=state.removed.length===0;$('expense-removed-lines').replaceChildren();
     state.removed.forEach((line,index)=>{
       const item=node('li',`${line.label} · ${line.amount_eur||_householdText_expense_editor_js("Teilbetrag offen")}`), undo=button(_householdText_expense_editor_js("Entfernung zurücknehmen"),()=>{
-        if(!canEdit()||state.lines.length>=100)return;state.removed.splice(index,1);state.lines.splice(Math.min(line.index,state.lines.length),0,line);dirty();renderLines(`expense-line-${line.key}-amount`);
+        if(!canEdit()||state.lines.length>=100)return;state.removed.splice(index,1);
+        // A line that followed the total comes back following its current value; with other lines it keeps its own amount.
+        if(line.derived&&state.lines.length===0){const minor=values.euroMinor(controls.amount_eur.value);line.amount_eur=minor!==null&&minor!==0n?values.minorText(String(minor)):'';}else line.derived=false;
+        state.lines.splice(Math.min(line.index,state.lines.length),0,line);dirty();renderLines(`expense-line-${line.key}-amount`);
       });undo.disabled=state.lines.length>=100;item.append(undo);$('expense-removed-lines').append(item);
     });
     updateTotals();if(focusID)$(focusID)?.focus();
@@ -174,11 +178,17 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
       state.pending=null;applyBundle(bundle);$('expense-pending').hidden=true;clearError();
       status((accepted.action==='post'?_householdText_expense_editor_js("Buchung bestätigt."):_householdText_expense_editor_js("Entwurf gespeichert."))+_householdText_expense_editor_js(" Der aktuelle vollständige Stand ist geladen."));
       $('expense-status').tabIndex=-1;$('expense-status').focus();
-    }catch(error){pendingNotice(_householdText_expense_editor_js("Speichern ist bestätigt. Die aktuelle Buchung konnte noch nicht geladen werden. Deine Eingaben bleiben gesperrt, bis der aktuelle Stand geprüft ist. ")+error.message);}
+    }catch(error){
+      // The server confirmed the write; only the reload is outstanding.
+      status(accepted.action==='post'?_householdText_expense_editor_js("Buchung bestätigt."):_householdText_expense_editor_js("Entwurf gespeichert."));
+      pendingNotice(_householdText_expense_editor_js("Speichern ist bestätigt. Die aktuelle Buchung konnte noch nicht geladen werden. Deine Eingaben bleiben gesperrt, bis der aktuelle Stand geprüft ist. ")+error.message);
+    }
   }
-  async function sendPending() {
+  async function sendPending(trigger=null) {
     if(!state.pending||state.busy)return;
     state.busy=true;availability();
+    // A write says so at once (F-N04) and marks its control busy; an accepted write only reloads.
+    if(globalThis.HouseholdPending){HouseholdPending.busy(trigger,true);if(!state.pending.receipt)status(HouseholdPending.label('saving'));}
     try {
       if(state.pending.receipt){await resolveAccepted();return;}
       const csrf=await actor(true);
@@ -188,18 +198,22 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     }catch(error){
       if(!error.status||error.status>=500||state.pending?.uncertain){
         if(state.pending)state.pending.uncertain=true;
+        // The editor keeps any server error as possibly saved; the status says the same.
+        if(globalThis.HouseholdPending)status(HouseholdPending.label('unclear'));
         pendingNotice(_householdText_expense_editor_js("Der Vorgang könnte bereits gespeichert sein. Eingaben bleiben unverändert gesperrt. Prüfe denselben Vorgang erneut, sobald Verbindung und Anmeldung funktionieren; schließe diesen Tab bis dahin nicht. ")+error.message);
       }else{
         state.pending=null;state.review=null;$('expense-post-review').hidden=true;$('expense-pending').hidden=true;
+        if(globalThis.HouseholdPending)status(HouseholdPending.label('failed'));
         showError(error.message,error.fields);if(error.status===409)await showConflict();
       }
-    }finally{state.busy=false;availability();}
+    }finally{state.busy=false;globalThis.HouseholdPending?.busy(trigger,false);availability();}
   }
-  function begin(body) {state.pending={key:crypto.randomUUID(),body:JSON.stringify(body),receipt:null,uncertain:false};clearError();void sendPending();}
+  function begin(body,trigger) {state.pending={key:crypto.randomUUID(),body:JSON.stringify(body),receipt:null,uncertain:false};clearError();void sendPending(trigger);}
   form.addEventListener('submit',event=>{
     event.preventDefault();if(!canEdit()||!form.reportValidity())return;
-    try {begin(input('save'));}catch(error){showError(error.message);}
+    try {begin(input('save'),event.submitter||$('expense-save'));}catch(error){showError(error.message);}
   });
+  controls.amount_eur.addEventListener('input',()=>{const only=state.lines.length===1&&state.lines[0].derived?state.lines[0]:null;if(!only)return;const minor=values.euroMinor(controls.amount_eur.value);only.amount_eur=minor!==null&&minor!==0n?values.minorText(String(minor)):'';const input=$(`expense-line-${only.key}-amount`);if(input)input.value=only.amount_eur;});
   for(const control of Object.values(controls))control.addEventListener('input',dirty);
   $('expense-add-line').addEventListener('click',()=>chooseCategory(null,$('expense-add-line')));
   $('expense-category-cancel').addEventListener('click',()=>picker.close());
@@ -208,7 +222,11 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     event.preventDefault();const choice=$('expense-category-choice');
     if(!canEdit()||choice.dataset.referenceState!=='ready'||!uuid(choice.value)||!event.currentTarget.reportValidity())return;
     let line=state.lines.find(line=>line.key===state.categoryKey);
-    if(!line){if(state.lines.length>=100)return;line={key:crypto.randomUUID(),id:'',version:0,amount_eur:'',note:''};state.lines.push(line);}
+    // F-N13: the first line of a new allocation takes the whole amount and follows it until edited or joined.
+    if(!line){if(state.lines.length>=100)return;line={key:crypto.randomUUID(),id:'',version:0,amount_eur:'',note:''};if(!state.lines.length){
+      // It follows the total even before one is entered; only the copy of the amount waits for a total.
+      const minor=values.euroMinor(controls.amount_eur.value);line.derived=true;if(minor!==null&&minor!==0n)line.amount_eur=values.minorText(String(minor));}
+    for(const other of state.lines)other.derived=false;state.lines.push(line);}
     line.category_id=choice.value;line.label=choice.selectedOptions[0].textContent;line.archived=false;line.missing=false;
     state.returnFocus=null;picker.close();dirty();renderLines(`expense-line-${line.key}-amount`);
   });
@@ -222,15 +240,15 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     }catch(error){showError(error.message);}
   });
   $('expense-post-cancel').addEventListener('click',()=>{if(state.busy||state.pending)return;state.review=null;$('expense-post-review').hidden=true;availability();$('expense-review').focus();});
-  $('expense-post-confirm').addEventListener('click',()=>{if(state.review&&!state.pending&&!state.busy)begin(state.review);});
-  $('expense-retry').addEventListener('click',()=>void sendPending());
+  $('expense-post-confirm').addEventListener('click',()=>{if(state.review&&!state.pending&&!state.busy)begin(state.review,$('expense-post-confirm'));});
+  $('expense-retry').addEventListener('click',()=>void sendPending($('expense-retry')));
   $('expense-reload-current').addEventListener('click',()=>{
     if(!state.fresh||state.pending||state.busy)return;const fresh=state.fresh;applyBundle(fresh);clearError();status(_householdText_expense_editor_js("Aktuellen Stand übernommen. Eigene ungespeicherte Eingaben wurden ausdrücklich verworfen."));
   });
   addEventListener('beforeunload',event=>{if(state.dirty||state.pending){event.preventDefault();event.returnValue='';}});
   async function load() {
     state.busy=true;availability();
-    try {const bundle=await readBundle(root.dataset.entry);applyBundle(bundle);status(bundle.editable?_householdText_expense_editor_js("Buchung geladen. Entwurf und Aufteilung werden gemeinsam gespeichert."):_householdText_expense_editor_js("Gespeicherte Buchung geladen."));}
+    try {const bundle=await readBundle(root.dataset.entry);applyBundle(bundle);status(bundle.editable?_householdText_expense_editor_js("Buchung geladen. Entwurf und Aufteilung werden gemeinsam gespeichert."):_householdText_expense_editor_js("Gespeicherte Buchung geladen."),true);}
     catch(error){showError(error.message);status(_householdText_expense_editor_js("Buchung konnte nicht vollständig geladen werden. Eingaben bleiben gesperrt."));}
     finally{state.busy=false;availability();}
   }

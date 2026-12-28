@@ -24,7 +24,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(new URL(page.url()).pathname==='/m/mealplan/workspace/'+fixture.plan,'A saved plan opens its working week directly');
   await page.locator('#planning-details-link').click();
   must(new URL(page.url()).pathname==='/m/mealplan/plans/'+fixture.plan&&new URL(page.url()).searchParams.get('week')==='2026-10-22','Plan metadata retains the selected week');
-  await page.getByRole('link',{name:'← Zur Wochenplanung',exact:true}).click();
+  await page.getByRole('link',{name:'Zur Wochenplanung',exact:true}).click();
   await page.locator('#planning-days > section').nth(6).waitFor();
   must(page.url()===planningURL,'Plan details return to the same working week');
   // A late answer for an earlier week choice never replaces the newest one.

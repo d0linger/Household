@@ -31,10 +31,10 @@ if(typeof document!=='undefined')(() => {
   // A civil date such as "2026-12-24" reads "24.12.2026" or "24 Dec 2026".
   const civilDay=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))&&globalThis.HouseholdI18n?HouseholdI18n.date(value+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value??'');
   const url='/api/v1/shopping/lists/'+root.dataset.list+'/checkout',draft=new Map();
-  let source,position=0,busy=false,pending,receiptRows=[];
+  let source,position=0,busy=false,pending,unclear=false,receiptRows=[];
   const node=(tag,text,className)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;};
   function say(text,focus=false){$('#checkout-message').textContent=text;if(focus)$('#checkout-message').focus();}
-  async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data)throw Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)throw Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));return data;}
+  async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data){const error=Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)error.status=response.status;throw error;}if(!response.ok){const error=Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));error.status=response.status;throw error;}return data;}
   function current(){return source.items[position];}
   function values(){return Object.fromEntries(new FormData(form));}
   function retain(){if(source?.items[position])draft.set(current().id,{...draft.get(current().id),...values()});}
@@ -181,11 +181,22 @@ if(typeof document!=='undefined')(() => {
         receipt_id:confirmForm.elements.receipt_id.value==='none'?'':confirmForm.elements.receipt_id.value,receipt_total:confirmForm.elements.receipt_total.value,
         received_on:confirmForm.elements.received_on.value,lines:source.items.map(item=>{const d=draft.get(item.id),line={};for(const key of ['item_id','decision','quantity','unit','price','product_id','location_id','best_before','use_by'])line[key]=d[key]||'';for(const key of ['product_version','location_version'])line[key]=d.decision==='store'?d[key]:0;return line;})};
     }catch(error){say(error.message,true);return;}
-    const signature=JSON.stringify(body);if(!pending||pending.signature!==signature)pending={signature,key:crypto.randomUUID()};
-    busy=true;for(const element of confirmForm.elements)element.disabled=true;$('#checkout-refresh').disabled=true;
-    try{const result=await request(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':pending.key},body:signature});completed(result);pending=null;}
-    catch(error){say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);}
-    finally{busy=false;for(const element of confirmForm.elements)element.disabled=false;$('#checkout-refresh').disabled=false;}
+    const signature=JSON.stringify(body);if(!pending||pending.signature!==signature)pending={url,signature,key:crypto.randomUUID()};
+    await sendPending();
   });
+  // Review slip (DESIGN.md): an unclear answer locks the reviewed form; only the
+  // stored request (same URL, key and body) is sent again, never one rebuilt from the form.
+  function lockConfirm(on){for(const element of confirmForm.elements)element.disabled=on;$('#checkout-refresh').disabled=on;}
+  async function sendPending(){
+    const sent=pending;if(busy||!sent)return false;busy=true;lockConfirm(true);
+    try{const result=await request(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':sent.key},body:sent.signature});unclear=false;pending=null;completed(result);return true;}
+    catch(error){
+      // Once an answer was lost, a failed retry settles nothing either: the slip and the lock stay until a definite answer.
+      const outcome=globalThis.HouseholdPending?.outcome(error);
+      if(outcome==='unclear'||unclear&&outcome==='failed'){if(!unclear){unclear=true;HouseholdPending.slipUnclear($('#checkout-review'),()=>sendPending());}return false;}
+      unclear=false;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);return true;
+    }
+    finally{busy=false;if(!unclear)lockConfirm(false);}
+  }
   void load();
 })();

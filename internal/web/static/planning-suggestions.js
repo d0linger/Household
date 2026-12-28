@@ -24,7 +24,7 @@ const _householdText_planning_suggestions_js = (source, ...args) => { const i18n
   function render(){
    $('#suggestion-result').hidden=false;$('#suggestion-result-title').textContent=_householdText_planning_suggestions_js("Bewertete Rezeptauswahl · Seite ")+pageNumber;
    const observed=new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:current.timezone}).format(new Date(current.read_at));
-   $('#suggestion-read-at').textContent=_householdText_planning_suggestions_js("Beobachtet: ")+observed+' · '+current.timezone+_householdText_planning_suggestions_js(" · Vergleich für ")+quantity(current.servings)+_householdText_planning_suggestions_js(" Portionen am ")+current.planned_on+'.';
+   $('#suggestion-read-at').textContent=_householdText_planning_suggestions_js("Beobachtet: ")+observed+(globalThis.HouseholdZone?.suffix(current.timezone)??' · '+current.timezone)+_householdText_planning_suggestions_js(" · Vergleich für ")+quantity(current.servings)+_householdText_planning_suggestions_js(" Portionen am ")+current.planned_on+'.';
    $('#suggestion-scope').textContent=_householdText_planning_suggestions_js("Bis zu 20 Rezepte dieser Auswahlseite werden nach Deckung und passenden Datumsgründen geordnet. Weitere Seiten werden unabhängig neu bewertet.");
    if(!current.recipes_enabled)$('#suggestion-status').textContent=_householdText_planning_suggestions_js("Rezepte sind deaktiviert. Nach Aktivierung die Auswahl neu bewerten.");
    else if(!current.candidates.length)$('#suggestion-status').textContent=_householdText_planning_suggestions_js("Keine passenden aktiven Rezepte. Suchbegriff kürzen oder ein Rezept anlegen.");
