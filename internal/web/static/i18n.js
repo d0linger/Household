@@ -43,13 +43,14 @@
   const quantity = value => /^-?\d+(?:\.\d+)?$/.test(String(value)) ? exactDecimal(String(value), {trim: true}) : String(value ?? '');
   function number(value, options = {}) { return new Intl.NumberFormat(locale(), options).format(value); }
   // A whole number of seconds in its two largest units, such as "23 Tage" or "1 hour 30 minutes"; smaller units are cut, never rounded up.
-  function duration(seconds) {
+  // With {exact: true} every non-zero unit is named, such as "2 Tage 59 Minuten 59 Sekunden", for readouts that must not hide a remainder.
+  function duration(seconds, {exact = false} = {}) {
     const total = Number(seconds);
     if (!Number.isSafeInteger(total) || total < 0) throw new RangeError('Invalid duration');
     const unit = (amount, name) => amount ? new Intl.NumberFormat(locale(), {style:'unit', unit:name, unitDisplay:'long'}).format(amount) : '';
     const days = Math.floor(total / 86400), hours = Math.floor(total % 86400 / 3600), minutes = Math.floor(total % 3600 / 60), rest = total % 60;
-    const parts = days ? [unit(days, 'day'), unit(hours, 'hour')] : hours ? [unit(hours, 'hour'), unit(minutes, 'minute')] : minutes ? [unit(minutes, 'minute'), unit(rest, 'second')] : [new Intl.NumberFormat(locale(), {style:'unit', unit:'second', unitDisplay:'long'}).format(rest)];
-    return parts.filter(Boolean).join(' ');
+    const parts = exact ? [unit(days, 'day'), unit(hours, 'hour'), unit(minutes, 'minute'), unit(rest, 'second')] : days ? [unit(days, 'day'), unit(hours, 'hour')] : hours ? [unit(hours, 'hour'), unit(minutes, 'minute')] : minutes ? [unit(minutes, 'minute'), unit(rest, 'second')] : [new Intl.NumberFormat(locale(), {style:'unit', unit:'second', unitDisplay:'long'}).format(rest)];
+    return parts.filter(Boolean).join(' ') || new Intl.NumberFormat(locale(), {style:'unit', unit:'second', unitDisplay:'long'}).format(0);
   }
   globalThis.HouseholdI18n = Object.freeze({t, locale, language, exactDecimal, quantity, moneyExact, date, number, duration});
   // The worker stores only this public device preference, never account data.

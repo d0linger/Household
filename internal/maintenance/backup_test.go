@@ -4,10 +4,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"household/internal/backupplan"
 	"household/internal/config"
 )
 
@@ -141,6 +143,36 @@ func TestNewManifestUsesAbsoluteUploadPath(t *testing.T) {
 	}
 	if _, err := newManifest("", created); err == nil {
 		t.Fatal("empty upload directory can back up the working directory")
+	}
+}
+
+// The backup service's lock statement takes the key that the worker's file
+// deletion takes shared, so the two can never drift apart.
+func TestRepositoryTryLockUsesTheSharedKey(t *testing.T) {
+	want := "SELECT pg_try_advisory_lock(" + strconv.FormatInt(backupplan.RepositoryLock, 10) + ")"
+	if repositoryTryLock != want {
+		t.Fatalf("repository lock statement %q, want %q", repositoryTryLock, want)
+	}
+}
+
+// The operator backup refuses a relative work directory before it takes the
+// restore lock, which lives there. It does not use the exchange folder, so a
+// relative exchange setting does not stop it.
+func TestOperatorBackupRejectsARelativeWorkDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		variable string
+		rejected bool
+	}{{"HOUSEHOLD_BACKUP_WORK", true}, {"HOUSEHOLD_BACKUP_EXCHANGE", false}} {
+		t.Run(tc.variable, func(t *testing.T) {
+			t.Setenv("HOUSEHOLD_BACKUP_WORK", t.TempDir())
+			t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", t.TempDir())
+			t.Setenv(tc.variable, filepath.Join("relative", "backup"))
+			// Past the check, the invalid connection fails without a database.
+			if _, err := RunOperatorBackup(t.Context(), nil, config.Config{DatabaseURL: "invalid"}, BackupOptions{}); err == nil || strings.Contains(err.Error(), tc.variable) != tc.rejected {
+				t.Fatalf("operator backup with a relative %s: %v (want the setting named: %v)", tc.variable, err, tc.rejected)
+			}
+		})
 	}
 }
 

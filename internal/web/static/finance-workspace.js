@@ -651,7 +651,9 @@ const _householdText_finance_workspace_js = (source, ...args) => { const i18n = 
  $('compare-conflict').addEventListener('click',()=>run(()=>compareConflict()));
  $('reauth').addEventListener('click',()=>run(async()=>{if(S.pending){await operationStatus();return;}await refresh({force:true});}));
  addEventListener('beforeunload',event=>{if(S.dirty||S.pending){event.preventDefault();event.returnValue='';}});
- // A page restored from the back/forward cache reloads, so its state and access checks come from the server again.
+ // A page restored from the back/forward cache reloads, so its state and access checks come from the server again: a restored
+ // draft could be saved on stale state or after access was withdrawn. Where the browser supports it, leaving with unsaved input
+ // or an open operation asks first (beforeunload above); finance drafts are deliberately not kept in the browser.
  addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
  addEventListener('offline',()=>status(_householdText_finance_workspace_js("Verbindung unterbrochen. Finanzvorgänge werden nicht lokal gespeichert oder automatisch übertragen.")));
  addEventListener('online',()=>status(_householdText_finance_workspace_js("Verbindung wieder verfügbar. Aktuellen Stand beziehungsweise denselben ungeklärten Vorgang ausdrücklich prüfen.")));

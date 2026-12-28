@@ -59,7 +59,7 @@ if(typeof document!=='undefined')(() => {
     for(const name of ['quantity','price','best_before','use_by'])fields[name].value=saved[name]||'';
     fields.unit.value=saved.unit||'piece';
     ensureChoice(fields.product_id,saved.product_id,saved.product?.name);ensureChoice(fields.location_id,saved.location_id,saved.location?.name);
-    $('#checkout-base').textContent=saved.base?_householdText_shopping_checkout_js("Geprüfte Basismenge: ")+saved.base+' '+unit(saved.product.unit_code)+'.':_householdText_shopping_checkout_js("Produkt und tatsächliche Menge prüfen. Die Basismenge wird vor dem Abschluss angezeigt.");
+    $('#checkout-base').textContent=saved.base?_householdText_shopping_checkout_js("Geprüfte Basismenge: ")+amount(saved.base)+' '+unit(saved.product.unit_code)+'.':_householdText_shopping_checkout_js("Produkt und tatsächliche Menge prüfen. Die Basismenge wird vor dem Abschluss angezeigt.");
     $('#checkout-back').disabled=position===0;
     $('#checkout-next').textContent=position===source.items.length-1?_householdText_shopping_checkout_js("Position prüfen und Abschluss ansehen"):_householdText_shopping_checkout_js("Position prüfen und weiter");
     decision();$('#checkout-name').focus();
@@ -90,7 +90,7 @@ if(typeof document!=='undefined')(() => {
     else{
       article.append(node('p',_householdText_shopping_checkout_js("Ist: ")+amount(line.quantity)+' '+unit(line.unit)+' · '+money(line.actual_minor)));
       if(line.stock){const stock=line.stock;article.append(node('p',_householdText_shopping_checkout_js("Einlagerung: ")+amount(stock.quantity)+' '+unit(stock.unit)+' · '+stock.product_name+' · '+stock.location_name));
-        if(stock.best_before)article.append(node('p',_householdText_shopping_checkout_js("Mindesthaltbar bis: ")+stock.best_before));if(stock.use_by)article.append(node('p',_householdText_shopping_checkout_js("Zu verbrauchen bis: ")+stock.use_by));
+        if(stock.best_before)article.append(node('p',_householdText_shopping_checkout_js("Mindesthaltbar bis: ")+civilDay(stock.best_before)));if(stock.use_by)article.append(node('p',_householdText_shopping_checkout_js("Zu verbrauchen bis: ")+civilDay(stock.use_by)));
         if(stock.lot_id&&stockLinks){const link=node('a',_householdText_shopping_checkout_js("Charge und spätere Bestandskorrekturen öffnen"));link.href='/m/pantry/lots/'+stock.lot_id;article.append(link);}
         else if(stock.lot_id)article.append(node('p',_householdText_shopping_checkout_js("Der ursprüngliche Vorratsstand ist zurzeit nicht verfügbar. Die Einlagerungsangaben dieses Einkaufs bleiben als Historie erhalten."),'fine'));
       }else article.append(node('p',_householdText_shopping_checkout_js("Gekauft, ohne Einlagerung.")));
@@ -118,7 +118,7 @@ if(typeof document!=='undefined')(() => {
   function updateTotals(){try{totals($('#checkout-totals'),summaryData(),minor(confirmForm.elements.receipt_total.value));}catch(error){$('#checkout-totals').textContent=error.message;}}
   function completed(result){
     $('#checkout-editor').hidden=true;$('#checkout-review').hidden=true;$('#checkout-changes').hidden=true;$('#checkout-completed').hidden=false;
-    const data=result.snapshot,target=$('#checkout-result');target.replaceChildren(node('p',_householdText_shopping_checkout_js("Eingekauft am ")+data.received_on+(_householdText_shopping_checkout_js(". Dieser Abschluss bleibt unverändert; erneutes Bestätigen legt keinen zweiten Bestand an."))));
+    const data=result.snapshot,target=$('#checkout-result');target.replaceChildren(node('p',_householdText_shopping_checkout_js("Eingekauft am ")+civilDay(data.received_on)+(_householdText_shopping_checkout_js(". Dieser Abschluss bleibt unverändert; erneutes Bestätigen legt keinen zweiten Bestand an."))));
     const totalBox=node('div',undefined,'notice');totals(totalBox,data,data.receipt_total_minor);target.append(totalBox);
     if(data.receipt){const link=node('a',_householdText_shopping_checkout_js("Beleg öffnen: ")+data.receipt.name);link.href='/attachments/'+data.receipt.id;target.append(link);}else target.append(node('p',_householdText_shopping_checkout_js("Kein Beleg verknüpft.")));
     const stockLinks=root.dataset.pantryEnabled==='true'&&Number(root.dataset.pantryGeneration)===data.pantry_generation;
@@ -129,7 +129,7 @@ if(typeof document!=='undefined')(() => {
     const target=$('#checkout-change-list');target.replaceChildren();
     if(!before){$('#checkout-changes').hidden=true;return;}
     const oldItems=new Map(before.items.map(item=>[item.id,item])),newItems=new Map(after.items.map(item=>[item.id,item]));
-    const product=item=>item.product?[item.product.name,item.product.brand,item.product.pack_quantity,unit(item.product.pack_unit)].filter(Boolean).join(' · '):_householdText_shopping_checkout_js("Freier Artikel");
+    const product=item=>item.product?[item.product.name,item.product.brand,item.product.pack_quantity?amount(item.product.pack_quantity):'',unit(item.product.pack_unit)].filter(Boolean).join(' · '):_householdText_shopping_checkout_js("Freier Artikel");
     const availability=item=>({available:_householdText_shopping_checkout_js("Verfügbar"),unavailable:_householdText_shopping_checkout_js("Nicht verfügbar"),substituted:_householdText_shopping_checkout_js("Ersatz gewählt")})[item.availability];
     const price=item=>item.price_observation?civilDay(item.price_observation.observed_on)+' · '+money(item.price_observation.price_minor)+' / '+amount(item.price_observation.quantity)+' '+unit(item.price_observation.unit_code):_householdText_shopping_checkout_js("Keine Preisquelle");
     const fields=[[_householdText_shopping_checkout_js("Artikel"),i=>i.name],[_householdText_shopping_checkout_js("Geplante Menge"),i=>(i.quantity?amount(i.quantity):_householdText_shopping_checkout_js("ohne Menge"))+' '+unit(i.unit_code||'')],[_householdText_shopping_checkout_js("Produkt oder Ersatz"),product],[_householdText_shopping_checkout_js("Verfügbarkeit"),availability],[_householdText_shopping_checkout_js("Einkaufsstatus"),i=>i.checked_at?_householdText_shopping_checkout_js("Gekauft"):_householdText_shopping_checkout_js("Offen")],[_householdText_shopping_checkout_js("Schätzung"),i=>money(i.estimate_minor)],[_householdText_shopping_checkout_js("Preisquelle"),price],[_householdText_shopping_checkout_js("Notiz"),i=>i.note||_householdText_shopping_checkout_js("Keine")],[_householdText_shopping_checkout_js("Gruppe"),i=>i.group_name||_householdText_shopping_checkout_js("Keine")]];

@@ -30,7 +30,7 @@ func (s *Server) metricGauges(ctx context.Context) []metrics.Gauge {
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	overview, err := s.loadBackupOverview(queryCtx)
+	overview, err := s.loadBackupOverview(queryCtx, false)
 	if err != nil {
 		return gauges
 	}
@@ -102,7 +102,7 @@ func (s *Server) systemPage(w http.ResponseWriter, r *http.Request) {
 		_ = s.Pool.QueryRow(ctx, "SELECT version FROM "+pgx.Identifier{schema, "schema_migrations"}.Sanitize()).Scan(&item.Version)
 		data.Schemas = append(data.Schemas, item)
 	}
-	overview, err := s.loadBackupOverview(ctx)
+	overview, err := s.loadBackupOverview(ctx, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -171,7 +171,7 @@ func (s *Server) systemPage(w http.ResponseWriter, r *http.Request) {
 		case result.Checked.IsZero():
 			check("Updates", "Noch nicht geprüft", "", "warn", "")
 		case result.Failed:
-			check("Updates", "Prüfung fehlgeschlagen", "GitHub war nicht erreichbar; die Prüfung wird morgen wiederholt.", "warn", "")
+			check("Updates", "Prüfung fehlgeschlagen", "GitHub war nicht erreichbar; die Prüfung wird stündlich wiederholt.", "warn", "")
 		case result.Available:
 			check("Updates", "Neuere Version verfügbar", "Lies die Versionshinweise und aktualisiere mit docker compose pull und docker compose up -d.", "warn", "")
 		default:

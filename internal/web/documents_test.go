@@ -1,13 +1,38 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"household/internal/store"
 )
+
+func TestReadOriginal(t *testing.T) {
+	for _, test := range []struct {
+		name, file string
+		want       int
+	}{
+		{"shorter than recorded", "1234", 4},
+		{"as recorded", "12345", 5},
+		{"longer than recorded", "1234567", 6},
+		{"empty", "", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw, err := readOriginal(iotest.HalfReader(strings.NewReader(test.file)), 5)
+			if err != nil || len(raw) != test.want || string(raw) != test.file[:test.want] || cap(raw) != 6 {
+				t.Fatalf("read %q (cap %d), %v", raw, cap(raw), err)
+			}
+		})
+	}
+	failed := errors.New("disk failed")
+	if _, err := readOriginal(iotest.ErrReader(failed), 5); !errors.Is(err, failed) {
+		t.Fatalf("read error: %v", err)
+	}
+}
 
 func TestDocumentJSONRejectsDuplicatesAndUnknownRoot(t *testing.T) {
 	valid := `{"generation":1,"version":0,"action":"save","id":"","data":{"title":"Invoice","fields":{"reference":"local"}}}`

@@ -75,16 +75,24 @@ test('English planning mounts every controller because global controller names a
  context.HouseholdPlanningExtensions.create(root,{lock(){},refresh:async()=>{},ask:async()=>false});
  assert.deepEqual(created,['Leftovers','Budget','Calendar','Autoplan']);
 });
-test('cancelling a reservation review after a conflict moves focus to the enabled refresh, never to a disabled button',()=>{
- const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),start=source.indexOf("$('#reservation-cancel').addEventListener('click',"),end=source.indexOf("$('#reservation-confirm').addEventListener(",start);
- assert.ok(start>=0&&end>start,'Reservation cancel handler exists');
- for(const [reviewAction,needsRefresh,want] of [['create',true,'#reservation-refresh'],['create',false,'#reservation-review'],['release',false,'#reservation-release']]){
-  const elements=new Map(),context={busy:false,uncertain:false,reviewing:true,reviewAction,needsRefresh,activeElement:null};
+test('cancelling a reservation review after a conflict moves focus to the enabled refresh, never to a disabled button',async()=>{
+ const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),lines=source.split('\n');
+ const freeze=lines.find(line=>line.startsWith(' function freeze(){')),perform=lines.find(line=>line.startsWith(' async function perform(retry=false){'));
+ const start=source.indexOf("$('#reservation-cancel').addEventListener('click',"),end=source.indexOf("$('#reservation-confirm').addEventListener(",start);
+ assert.ok(freeze&&perform&&start>=0&&end>start,'Reservation freeze, perform and cancel handler exist');
+ for(const [reviewAction,conflict,want] of [['reserve',true,'#reservation-refresh'],['reserve',false,'#reservation-review'],['release',false,'#reservation-release']]){
+  const elements=new Map(),calls=[];
+  const context={busy:false,uncertain:false,reviewing:true,needsRefresh:false,reviewAction,pending:null,writable:true,activeElement:null,problems:[],base:'/api/v1/planning/fixture',
+   current:{source:{generation:1,allowed:true,timezone:'Europe/Vienna'},reservation:{id:'dddddddd-0000-4000-8000-000000000001',version:3}},
+   makeBody:()=>({lines:['line']}),problem(message){context.problems.push(message);},crypto:{randomUUID:()=>'cccccccc-0000-4000-8000-000000000002'},document:{querySelector:()=>({content:'private-csrf-fixture'})},
+   api:async url=>{calls.push(url);throw Object.assign(Error('Stand geändert'),{status:409});},_householdText_reservations_js:text=>text};
   // Focusing a disabled button does nothing in a browser, so focus would fall back to the page.
-  context.$=selector=>{if(!elements.has(selector))elements.set(selector,{selector,hidden:false,disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;},focus(){if(!this.disabled)context.activeElement=this;}});return elements.get(selector);};
-  context.freeze=()=>{context.$('#reservation-review').disabled=context.needsRefresh;context.$('#reservation-release').disabled=context.busy||context.uncertain||context.reviewing;context.$('#reservation-refresh').disabled=context.busy||context.uncertain||context.reviewing;};
-  vm.createContext(context);vm.runInContext(source.slice(start,end),context);context.$('#reservation-cancel').events.click();
-  assert.equal(context.activeElement?.selector,want,reviewAction+' with refresh needed: '+needsRefresh);
+  context.$=selector=>{if(!elements.has(selector))elements.set(selector,{selector,hidden:false,disabled:false,textContent:'',events:{},addEventListener(name,fn){this.events[name]=fn;},focus(){if(!this.disabled)context.activeElement=this;}});return elements.get(selector);};
+  vm.createContext(context);vm.runInContext([freeze,perform,source.slice(start,end),'this.perform=perform;'].join('\n'),context);
+  // The conflict is a real 409 answer to the confirmed review, handled by the shipped perform() and freeze().
+  if(conflict){await context.perform();assert.equal(calls.length,1);assert.equal(context.needsRefresh,true,'A 409 asks for the current state first');}
+  context.$('#reservation-cancel').events.click();
+  assert.equal(context.activeElement?.selector,want,reviewAction+(conflict?' after a 409':' without a conflict'));assert.equal(context.activeElement.disabled,false);
  }
 });
 test('a refused same-key retry of an uncertain planning write keeps every write locked',async()=>{
@@ -97,17 +105,24 @@ test('a refused same-key retry of an uncertain planning write keeps every write 
  await assert.rejects(h.api.mutate('/budget',{budget_minor:'1'}));assert.equal(calls.length,2);
 });
 test('a refused same-key retry of an uncertain reservation keeps the reservation locked',async()=>{
- const source=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function perform(retry=false){'));
- assert.ok(line,'Reservation perform exists');
+ const lines=fs.readFileSync(require.resolve('../internal/web/static/reservations.js'),'utf8').split('\n');
+ const freeze=lines.find(line=>line.startsWith(' function freeze(){')),line=lines.find(line=>line.startsWith(' async function perform(retry=false){'));
+ assert.ok(freeze&&line,'Reservation freeze and perform exist');
  const elements=new Map(),answers=[Object.assign(Error('response lost'),{}),Object.assign(Error('Stand geändert'),{status:409})],calls=[];
- const context={busy:false,uncertain:false,reviewing:true,needsRefresh:false,reviewAction:'create',pending:null,draft:['line'],base:'/api/v1/pantry/fixture',current:{source:{timezone:'Europe/Vienna',generation:1,allowed:true},reservation:null},problems:[],
-  $:selector=>{if(!elements.has(selector))elements.set(selector,{hidden:true,textContent:''});return elements.get(selector);},
-  freeze(){},problem(message){context.problems.push(message);},makeBody:()=>({lines:['line']}),crypto:{randomUUID:()=>'cccccccc-0000-4000-8000-000000000001'},document:{querySelector:()=>({content:'private-csrf-fixture'})},
+ const context={busy:false,uncertain:false,reviewing:true,needsRefresh:false,reviewAction:'reserve',pending:null,writable:true,draft:['line'],base:'/api/v1/pantry/fixture',current:{source:{timezone:'Europe/Vienna',generation:1,allowed:true},reservation:null},problems:[],
+  $:selector=>{if(!elements.has(selector))elements.set(selector,{hidden:true,disabled:false,textContent:''});return elements.get(selector);},
+  problem(message){context.problems.push(message);},makeBody:()=>({lines:['line']}),crypto:{randomUUID:()=>'cccccccc-0000-4000-8000-000000000001'},document:{querySelector:()=>({content:'private-csrf-fixture'})},
   api:async(url,options)=>{calls.push(options);throw answers.shift();},_householdText_reservations_js:text=>text};
- vm.createContext(context);vm.runInContext(line+'\nthis.perform=perform;',context);
- await context.perform();assert.equal(context.uncertain,true);assert.equal(context.$('#reservation-retry').hidden,false);
+ vm.createContext(context);vm.runInContext([freeze,line,'this.perform=perform;'].join('\n'),context);
+ // The shipped freeze() decides the lock: every control that could start, change or abandon the reservation stays disabled, and only the unchanged retry stays available.
+ const controls=['editor-fields','reuse','release','confirm','cancel','adopt','refresh','retry'],disabled=()=>Object.fromEntries(controls.map(id=>[id,context.$('#reservation-'+id).disabled]));
+ const lock=Object.fromEntries(controls.map(id=>[id,id!=='retry']));
+ await context.perform();assert.equal(context.uncertain,true);assert.equal(context.$('#reservation-retry').hidden,false);assert.deepEqual(disabled(),lock);
  await context.perform(true);
  assert.equal(calls.length,2);assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
  assert.equal(context.uncertain,true);assert.ok(context.pending,'The uncertain request stays pending');assert.equal(context.$('#reservation-retry').hidden,false);
  assert.match(context.problems.at(-1),/Seite neu laden/);
+ assert.deepEqual(disabled(),lock,'The refused retry leaves every write control locked');
+ // A new confirmation cannot send a second request while the first outcome is unknown.
+ await context.perform();assert.equal(calls.length,2);
 });

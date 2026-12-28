@@ -108,8 +108,8 @@ test('Vehicle upload answers settle the uploader even when the window context ch
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8'),line=source.split('\n').find(line=>line.startsWith(' async function upload(){'));
  assert.ok(line,'Vehicle upload exists');
  const changed='Sitzung oder Fensterkontext wurde zwischenzeitlich geändert. Aktuellen Stand neu laden.';
- async function attempt(answer,focusChange){
-  const status={textContent:'',replaceChildren(...nodes){this.textContent=nodes.map(node=>node.text).join('');},append(...nodes){this.textContent+=nodes.map(node=>node.text).join('');}};
+ async function attempt(answer,focusChange,shown=''){
+  const status={textContent:shown,replaceChildren(...nodes){this.textContent=nodes.map(node=>node.text).join('');},append(...nodes){this.textContent+=nodes.map(node=>node.text).join('');}};
   const input={files:[{size:1024}],value:'C:\\fakepath\\receipt.pdf'},errors=[];let attachments=[];
   const context={busy:false,uploadUncertain:false,uploads:[],authority:0,requestTicket:0,view:{context:{generation:4}},FormData,AbortController,setTimeout,clearTimeout,
    V:{validateUUID:value=>value},unlocked:()=>true,csrf:()=>'csrf',refreshFormOptions(){},node:(tag,text)=>({tag,text:text||''}),_householdText_fuel_module_js:text=>text,
@@ -125,6 +125,8 @@ test('Vehicle upload answers settle the uploader even when the window context ch
  assert.deepEqual(await attempt(201,true),{uncertain:false,file:'',status:saved,errors:[changed]});
  assert.deepEqual(await attempt(201,false),{uncertain:false,file:'',status:saved+'receipt.pdf',errors:[]});
  assert.deepEqual(await attempt(422,false),{uncertain:false,file:'C:\\fakepath\\receipt.pdf',status:'',errors:['Datei wurde nicht bestätigt. Vor erneutem Hochladen die Fahrzeuganhänge prüfen.']});
+ // A rejection after an earlier stored file replaces that file's status and links.
+ assert.deepEqual(await attempt(422,false,saved+'earlier.pdf'),{uncertain:false,file:'C:\\fakepath\\receipt.pdf',status:'',errors:['Datei wurde nicht bestätigt. Vor erneutem Hochladen die Fahrzeuganhänge prüfen.']});
  for(const answer of [503,'network'])for(const focusChange of [false,true]){
   const result=await attempt(answer,focusChange);assert.equal(result.uncertain,true);assert.equal(result.file,'C:\\fakepath\\receipt.pdf');assert.match(result.status,/^Upload nicht bestätigt\./);
  }

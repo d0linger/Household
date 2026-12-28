@@ -124,17 +124,26 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE core.jobs j SET state='paused',lease_until=NULL,lease_token=NULL
+		var module string
+		err = tx.QueryRow(ctx, `UPDATE core.jobs j SET state='paused',lease_until=NULL,lease_token=NULL
 			FROM core.module_states m WHERE j.id=$1 AND j.lease_token=$2 AND j.state='running' AND j.lease_until>now()
-			AND m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation`, job, lease)
+			AND m.household_id=j.household_id AND m.module_id=j.module_id AND m.state='enabled' AND m.data_generation=j.module_generation
+			RETURNING j.module_id`, job, lease).Scan(&module)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen."); err != nil {
+		if err = reviewCaptures(ctx, tx, &job, "paused", "Lokale Texterkennung ist deaktiviert. Werte bitte manuell prüfen.", module == "fuel"); err != nil {
 			return err
+		}
+		if module == "fuel" && w.fuelHeld() {
+			// The Fuel contract verdict was withdrawn after the claim: publish
+			// nothing, as after recognition below. This is the only read of
+			// the verdict on this path, so the job and its capture are kept or
+			// rolled back together.
+			return nil
 		}
 		return tx.Commit(ctx)
 	}
@@ -176,7 +185,7 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	proposal := ProposeCapture(mid, text)
 	if ocrErr != nil {
 		proposal = store.Record{}
-		text = "Lokale Texterkennung fehlgeschlagen. Bitte Werte manuell am Original erfassen."
+		text = store.CaptureRecognitionFailedText
 	}
 	raw, err := json.Marshal(proposal)
 	if err != nil {
@@ -207,7 +216,9 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE core.capture_jobs SET extracted_values=$2,source_text=$3,confidence='{\"requires_review\":true}',state='review' WHERE id=$1 AND state='extracting'", capture, raw, text); err != nil {
+	// Only recognizer output carries a confidence; the failure message in
+	// source_text must not pass for recognized text when it is reused.
+	if _, err = tx.Exec(ctx, "UPDATE core.capture_jobs SET extracted_values=$2,source_text=$3,confidence=CASE WHEN $4::boolean THEN '{\"requires_review\":true}'::jsonb END,state='review' WHERE id=$1 AND state='extracting'", capture, raw, text, ocrErr == nil); err != nil {
 		return err
 	}
 	if err = store.CompleteFinanceArtifactJob(ctx, tx, operation); err != nil {
@@ -215,6 +226,15 @@ func (w *Worker) capture(ctx context.Context, job, lease string) error {
 	}
 	if _, err = tx.Exec(ctx, "UPDATE core.jobs SET state='done',finished_at=now(),lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2", job, lease); err != nil {
 		return err
+	}
+	if mid == "fuel" && w.fuelHeld() {
+		// The Fuel contract verdict was withdrawn while recognition ran or the
+		// proposal was prepared, which includes waiting for the household
+		// lock: the deferred rollback publishes nothing. The job keeps its
+		// lease until it runs out after 60 seconds; a later claim with a
+		// current pass runs it again as another of its five attempts, and a
+		// job whose attempts are used up ends through the existing expiry.
+		return nil
 	}
 	return tx.Commit(ctx)
 }
@@ -243,6 +263,9 @@ func (w *Worker) retireFiles(ctx context.Context, root *os.Root) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if free, lockErr := outsideBackupWork(ctx, tx); lockErr != nil || !free {
+		return lockErr
+	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR SHARE"); err != nil {
 		return err
 	}
@@ -337,13 +360,30 @@ func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
+	// Blobs are looked up and removed in one transaction that holds the
+	// repository lock shared; it begins with the first blob old enough. While
+	// backup work runs, the rest of the batch is kept for the next tick.
+	var tx pgx.Tx
+	defer func() {
+		if tx != nil {
+			end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = tx.Rollback(end)
+		}
+	}()
+	// The scan has read these entries; it returns to them only on its next
+	// pass through the directory. An entry that cannot be removed therefore
+	// must not hold back the ones after it: its failure is reported once the
+	// batch is done.
+	var failures error
+	for i, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
 		if entry.IsDir() {
 			// A worker that stopped during a document job leaves the job's
 			// tool work directory behind.
-			if err := removeStaleDocumentWork(root, entry, time.Now()); err != nil {
-				return err
-			}
+			failures = errors.Join(failures, removeStaleDocumentWork(root, entry, time.Now()))
 			continue
 		}
 		if !value.ValidUUID(entry.Name()) {
@@ -353,17 +393,30 @@ func (w *Worker) sweepOrphans(ctx context.Context, root *os.Root) error {
 		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
 			continue
 		}
+		if tx == nil {
+			begun, beginErr := w.Pool.Begin(ctx)
+			if beginErr != nil {
+				return errors.Join(failures, beginErr)
+			}
+			tx = begun
+			if free, lockErr := outsideBackupWork(ctx, tx); lockErr != nil || !free {
+				w.scan.keep(entries[i:])
+				return errors.Join(failures, lockErr)
+			}
+		}
 		var known bool
-		if err = w.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$1 UNION ALL SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$1)", entry.Name()).Scan(&known); err != nil {
-			return err
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM core.attachments WHERE storage_key=$1 UNION ALL SELECT 1 FROM core.attachment_derivatives WHERE storage_key=$1)", entry.Name()).Scan(&known); err != nil {
+			// The lookup does not depend on the entry, so the next ones would
+			// fail as well.
+			return errors.Join(failures, err)
 		}
 		if !known {
 			if err = root.Remove(entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				failures = errors.Join(failures, err)
 			}
 		}
 	}
-	return nil
+	return failures
 }
 
 // documentWorkPrefix starts the names of the work directories that

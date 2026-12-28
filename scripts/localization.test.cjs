@@ -10,6 +10,18 @@ const root=path.resolve(__dirname,'..');
 function runtime(lang){const context=vm.createContext({document:{documentElement:{lang}},Intl,Date,console});for(const file of ['i18n-catalog.js','i18n.js'])vm.runInContext(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),context);return context;}
 test('catalog covers every explicit authored message and raw source candidates',()=>{const result=audit();assert.equal(result.missing.size,0,'Untranslated application copy: '+[...result.missing.keys()].slice(0,20).join('; '));assert.deepEqual(result.raw,[],'Unwrapped authored source copy remains');});
 test('Go descriptors and explicit validation/HTTP message boundaries have reviewed coverage',()=>{assert.deepEqual(goAudit(),[],'Uncataloged authored Go message; translate it or document a precise technical exclusion');});
+test('the Go inventory reads page fields and fail messages that handlers assign',()=>{
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'household-go-inventory-'));
+  try{
+    fs.mkdirSync(path.join(dir,'internal','web'),{recursive:true});
+    fs.mkdirSync(path.join(dir,'internal','store'),{recursive:true});
+    fs.writeFileSync(path.join(dir,'internal','web','sample.go'),['package web','','func sample(p *page) (int, string) {','\tp.Title, p.View = "Seitentitel", "list"','\tp.Success = "Gespeichert und geprüft"','\tstatus, message := 500, "Vorgang fehlgeschlagen"','\tview, title := "scans", "Ansichtstitel"','\t_, _ = view, title','\treturn status, message','}',''].join('\n'));
+    // Outside the web package an assigned Message is data, not page copy.
+    fs.writeFileSync(path.join(dir,'internal','store','sample.go'),['package store','','func sample(out *result) { out.Message = "Daten aus dem Speicher" }',''].join('\n'));
+    const rows=JSON.parse(execFileSync('go',['run',path.join(__dirname,'localization-go-inventory.go')],{cwd:dir,encoding:'utf8',timeout:120000,env:{...process.env,GOFLAGS:'',GOWORK:'off'}}))||[];
+    assert.deepEqual(rows.map(row=>[row.kind,row.source]).sort(),[['authored message','Vorgang fehlgeschlagen'],['authored title','Ansichtstitel'],['page success','Gespeichert und geprüft'],['page title','Seitentitel']].sort());
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
 test('translation does not wrap selector, key-event or browser protocol values',()=>{assert.deepEqual(technicalTranslations(),[]);});
 test('displayed literals beside explicit messages are translated too',()=>{assert.deepEqual(untranslatedSiblings(),[]);});
 test('technical-translation rule follows values into lookups, headers and iterated global names',()=>{
@@ -134,9 +146,16 @@ test('English money, decimals and civil dates follow the page language while Ger
  // Generic record and finance input values use the page-language separator instead of a fixed comma.
  for(const file of ['app.js','finance-workspace.js'])assert.doesNotMatch(fs.readFileSync(path.join(root,'internal/web/static',file),'utf8'),/replace\('\.',','\)|toString\(\)\+','\+/,file+' fixes the decimal comma');
 });
+// German copy keeps a space between a word and a number; technical tokens are exceptions.
+const gluesNumber=source=>/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source)&&!/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|[0-9]{2}:[0-9]{2}|%[sdv]|\b[A-Z]{2,}[0-9]/.test(source);
 test('German page and script copy keeps a space between words and numbers',()=>{
  const {used}=audit(),glued=[];
- for(const [file,values] of Object.entries(used))for(const source of values)if(/[A-Za-zÄÖÜäöüß]{3,}[0-9]|[0-9][A-ZÄÖÜa-zäöüß]{3,}/.test(source)&&!/UTF-8|SHA-?256|ISO|E\.164|IPv[46]|CSV|PDF|JPEG|PNG|HTTP|[0-9]{2}:[0-9]{2}|%[sdv]|\b[A-Z]{2,}[0-9]/.test(source))glued.push(file+': '+source);
+ for(const [file,values] of Object.entries(used))for(const source of values)if(gluesNumber(source))glued.push(file+': '+source);
+ assert.deepEqual(glued,[]);
+});
+test('German catalog sources, those of Go messages included, keep a space between words and numbers',()=>{
+ const folder=path.join(root,'internal/i18n'),glued=[];
+ for(const name of fs.readdirSync(folder).filter(name=>name.endsWith('.json')))for(const source of Object.keys(JSON.parse(fs.readFileSync(path.join(folder,name),'utf8'))))if(gluesNumber(source))glued.push(name+': '+source);
  assert.deepEqual(glued,[]);
 });
 test('German copy names the shopping module in German and reference labels do not repeat the search verb',()=>{
@@ -204,4 +223,100 @@ test('checkout change review names planned quantities without six-decimal tails'
   vm.runInContext([lines.find(text=>text.trimStart().startsWith('const civilDay=')),priceLine.replace('const price=','this.priceText=')].join('\n'),context);
   assert.equal(context.priceText({price_observation:{observed_on:'2026-01-01',price_minor:'300',quantity:'1.000000',unit_code:'piece'}}),(lang==='de-AT'?'01.01.2026':'1 Jan 2026')+' · <300> / 1 '+context.HouseholdI18n.t('Stück'));
  }
+});
+test('checkout lines, pack sizes, purchase dates and base amounts read in the page language',()=>{
+ const lines=fs.readFileSync(path.join(root,'internal/web/static/shopping-checkout.js'),'utf8').split('\n');
+ const find=prefix=>{const line=lines.find(text=>text.trimStart().startsWith(prefix));assert.ok(line,'shopping-checkout.js has '+prefix);return line;};
+ const from=lines.findIndex(text=>text.startsWith('  function renderLine(')),to=lines.findIndex(text=>text.startsWith('  function summaryData('));assert.ok(from>0&&to>from,'The checkout summary renders its lines');
+ for(const lang of ['de-AT','en-GB']){
+  const context=runtime(lang),t=context.HouseholdI18n.t,de=lang==='de-AT';
+  vm.runInContext([lines.find(text=>text.startsWith('const _householdText_')),find('const amount='),find('const civilDay='),
+   "const unit=code=>code==='piece'?_householdText_shopping_checkout_js('Stück'):code,money=minor=>'<'+minor+'>';",
+   "const node=(tag,text)=>({tag,textContent:text??'',children:[],append(...nodes){this.children.push(...nodes);}});",
+   ...lines.slice(from,to),'this.renderLine=renderLine;',find('const product=item=>').replace('const product=','this.productText=')].join('\n'),context);
+  const target={children:[],append(node){this.children.push(node);}};
+  context.renderLine(target,{name:'Hafermilch',decision:'store',quantity:'2.000000',unit:'l',actual_minor:'398',stock:{quantity:'2.000000',unit:'l',product_name:'Hafermilch',location_name:'Kühlschrank',best_before:'2026-12-24',use_by:'2027-01-05'}},{name:'Hafermilch',quantity:'2.500000',unit_code:'piece',estimate_minor:'450'},false);
+  const texts=target.children[0].children.map(child=>child.textContent);
+  assert.ok(texts.includes(t('Plan: ')+(de?'2,5 ':'2.5 ')+t('Stück')+' · <450>'),texts.join(' | '));
+  assert.ok(texts.includes(t('Mindesthaltbar bis: ')+(de?'24.12.2026':'24 Dec 2026')),texts.join(' | '));
+  assert.ok(texts.includes(t('Zu verbrauchen bis: ')+(de?'05.01.2027':'5 Jan 2027')),texts.join(' | '));
+  assert.equal(context.productText({product:{name:'Hafermilch',brand:'Oatly',pack_quantity:'0.500000',pack_unit:'l'}}),'Hafermilch · Oatly · '+(de?'0,5':'0.5')+' · l');
+  assert.equal(context.productText({product:{name:'Brot',brand:'',pack_quantity:null,pack_unit:''}}),'Brot');
+  // The completed purchase names its civil date, and the reviewed base amount shows without its stored zeros.
+  vm.runInContext("{const result={snapshot:{received_on:'2026-12-24'}},$=()=>({replaceChildren:(...nodes)=>{globalThis.completedNote=nodes[0].textContent;}});"+find('const data=result.snapshot,')+'}',context);
+  assert.ok(context.completedNote.startsWith(t('Eingekauft am ')+(de?'24.12.2026':'24 Dec 2026')),context.completedNote);
+  vm.runInContext("{const saved={base:'1234.567000',product:{unit_code:'g'}},box={},$=()=>box;"+find("$('#checkout-base').textContent=")+'globalThis.baseNote=box.textContent;}',context);
+  assert.equal(context.baseNote,t('Geprüfte Basismenge: ')+(de?'1234,567':'1234.567')+' g.');
+ }
+});
+test('recipe sources, summaries and reading views show stored amounts and servings in the page language',async()=>{
+ const lines=file=>fs.readFileSync(path.join(root,'internal/web/static',file),'utf8').split('\n');
+ const element=tag=>({tag,textContent:'',className:'',hidden:true,children:[],append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}});
+ const texts=node=>node.children.map(child=>child.textContent);
+ const recipe=servings=>({recipe:{base_servings:servings,summary:'Klassiker'},ingredients:[{section_name:'Teig',quantity:'2.500000',unit_code:'piece',name:'Eier'},{quantity:null,unit_code:'g',name:'Salz'}],steps:[{instruction:'Rühren',timer_seconds:null}],tags:[]});
+ const shown={};
+ for(const lang of ['de-AT','en-GB']){
+  const readouts=shown[lang]={};
+  {
+   const context=runtime(lang),source=lines('cooking.js'),pick=prefix=>{const line=source.find(text=>text.trimStart().startsWith(prefix));assert.ok(line,'cooking.js has '+prefix);return line;};
+   const nodes={},sessions=[{id:'s1',title:'Suppe',servings:'1.000000',current_step:0,steps:3},{id:'s2',title:'Eintopf',servings:'2.500000',current_step:1,steps:4}];
+   Object.assign(context,{$:selector=>nodes[selector]??=element(selector),api:async()=>sessions,loadHistory:async()=>{},status(){}});
+   Object.assign(context.document,{createElement:element,createDocumentFragment:()=>element('fragment')});
+   vm.runInContext([source.find(text=>text.startsWith('const _householdText_')),pick('function portions('),pick('function paragraph('),pick('function link('),pick('function sourceContent('),pick('async function overview('),'this.sourceContent=sourceContent;this.overview=overview;'].join('\n'),context);
+   readouts.cookingSource=texts(context.sourceContent(recipe('1.000000')).children.find(node=>node.tag==='ul'));
+   await context.overview();
+   readouts.cookingSessions=nodes['#cooking-sessions'].children.map(row=>row.children[0].children[0].textContent);
+  }
+  {
+   const context=runtime(lang),source=lines('recipe-workspace.js');
+   const from=source.findIndex(text=>text.trimStart().startsWith('const timerText=')),to=source.findIndex(text=>text.trimStart().startsWith('const fields=(record,names)=>'));
+   const start=source.findIndex(text=>text.startsWith(' function renderReading(')),end=source.findIndex(text=>text.startsWith(' function summary('));
+   assert.ok(from>0&&to>from&&start>to&&end>start,'recipe-workspace.js defines its display helpers, reading view and summary');
+   const nodes={};context.$=selector=>nodes[selector]??=element(selector);context.document.createElement=element;
+   vm.runInContext([source.find(text=>text.startsWith('const _householdText_')),...source.slice(from,to+1),...source.slice(start,end+1),'this.summary=summary;this.renderReading=renderReading;'].join('\n'),context);
+   const summary=context.summary(recipe('1.000000'));
+   readouts.versionSummary=[summary.children[0].textContent,...texts(summary.children[2])];
+   readouts.readingServings=[];
+   for(const servings of ['1.000000','4.500000']){context.renderReading(recipe(servings));readouts.readingServings.push(...texts(context.$('.recipe-facts')));}
+   readouts.readingIngredients=texts(context.$('#recipe-read-ingredients'));
+  }
+ }
+ // One serving reads in the singular; the reading view keeps the label style of the server-rendered facts ("4.5 Servings").
+ assert.deepEqual(shown,{
+  'de-AT':{cookingSource:['Teig · 2,5 · Stück · Eier','Menge offen · g · Salz'],cookingSessions:['1 Portion · Schritt 1 von 3','2,5 Portionen · Schritt 2 von 4'],
+   versionSummary:['1 Portion · Klassiker','Teig · 2,5 · Stück · Eier','g · Salz'],readingServings:['1 Portion','4,5 Portionen'],readingIngredients:['2,5 Stück Eier · Teig','g Salz']},
+  'en-GB':{cookingSource:['Teig · 2.5 · pieces · Eier','Quantity pending · g · Salz'],cookingSessions:['1 serving · step 1 of 3','2.5 servings · step 2 of 4'],
+   versionSummary:['1 serving · Klassiker','Teig · 2.5 · pieces · Eier','g · Salz'],readingServings:['1 Serving','4.5 Servings'],readingIngredients:['2.5 pieces Eier · Teig','g Salz']},
+ });
+});
+test('exact durations name every unit, so meters readouts and the step timer button hide no remainder',()=>{
+ for(const [lang,expected] of [['de-AT',['2 Tage 59 Minuten 59 Sekunden','30 Tage 59 Minuten','1 Tag 1 Stunde 1 Minute 1 Sekunde','0 Sekunden']],['en-GB',['2 days 59 minutes 59 seconds','30 days 59 minutes','1 day 1 hour 1 minute 1 second','0 seconds']]]){
+  const i18n=runtime(lang).HouseholdI18n;
+  assert.deepEqual([176399,2595540,90061,0].map(value=>i18n.duration(value,{exact:true})),expected);
+  assert.equal(i18n.duration(176399),lang==='de-AT'?'2 Tage':'2 days','Without the exact option the two largest units remain');
+ }
+ const meters=fs.readFileSync(path.join(root,'internal/web/static/meters-finance.js'),'utf8').split('\n');
+ const from=meters.findIndex(text=>text.trimStart().startsWith('function coverage(data)')),to=meters.findIndex((text,index)=>index>from&&text.trim()==='}');
+ assert.ok(from>0&&to>from,'meters-finance.js renders its period snapshot');
+ for(const lang of ['de-AT','en-GB']){
+  const de=lang==='de-AT',context=runtime(lang),t=context.HouseholdI18n.t;
+  const node=(tag,text)=>({tag,text,children:[],append(...nodes){this.children.push(...nodes);}}),content=node('main');
+  Object.assign(context,{node,content,M:{facts:pairs=>({facts:pairs}),date:value=>'<'+value+'>',decimal:String,money:value=>'<'+value+'>'}});
+  vm.runInContext([meters.find(text=>text.startsWith('const _householdText_')),meters.find(text=>text.trimStart().startsWith('const duration=seconds=>')),...meters.slice(from,to+1),'this.snapshot=snapshot;'].join('\n'),context);
+  context.snapshot('Abrechnung',{from:'2026-12-01',through:'2027-01-01',period_seconds:2678400,coverage_seconds:2678399,estimated_seconds:176399,total_quantity:'10',unit_code:'kWh',daily_average:null,cost_complete:false,known_cost_minor:'100',payments_minor:'0',missing_tariff_seconds:2595540,missing_quantity_seconds:61,anomalies:[]});
+  const box=content.children[0],facts=new Map(box.children.find(child=>child.facts).facts);
+  assert.deepEqual([t('Zeitraum'),t('Abgedeckter Zeitraum'),t('Davon geschätzt oder verteilt')].map(label=>facts.get(label)),de
+   ?['<2026-12-01> bis <2027-01-01> · Ende ausschließlich · 31 Tage','99,9% · 30 Tage 23 Stunden 59 Minuten 59 Sekunden','2 Tage 59 Minuten 59 Sekunden']
+   :['<2026-12-01>'+t(' bis ')+'<2027-01-01>'+t(' · Ende ausschließlich')+' · 31 days','99.9% · 30 days 23 hours 59 minutes 59 seconds','2 days 59 minutes 59 seconds']);
+  assert.deepEqual(box.children.filter(child=>child.tag==='p').map(child=>child.text),[
+   t('Für %s fehlt ein gültiger Tarif. Diese Zeit wird nicht als kostenlos gerechnet.',de?'30 Tage 59 Minuten':'30 days 59 minutes'),
+   t('Für %s ist keine ausreichende Verbrauchsabdeckung vorhanden.',de?'1 Minute 1 Sekunde':'1 minute 1 second')]);
+ }
+ // The step timer button starts exactly the stored duration, so its label names every unit too.
+ const cooking=fs.readFileSync(path.join(root,'internal/web/static/cooking.js'),'utf8').split('\n');
+ for(const [lang,shown] of [['de-AT','1 Stunde 30 Minuten 30 Sekunden'],['en-GB','1 hour 30 minutes 30 seconds']]){
+  const context=runtime(lang);vm.runInContext([cooking.find(text=>text.startsWith('const _householdText_')),cooking.find(text=>text.trimStart().startsWith('const timerText=')),'this.timerText=timerText;'].join('\n'),context);
+  assert.equal(context.timerText(5430),shown);
+ }
+ assert.match(cooking.join('\n'),/\$\('#cooking-step-timer'\)\.textContent=[^;]*_householdText_cooking_js\("Schritttimer starten · "\)\+timerText\(step\.timer_seconds\|\|0\);/,'The step timer button names its duration through timerText');
 });

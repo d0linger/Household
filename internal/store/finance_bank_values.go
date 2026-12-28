@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"household/internal/finance"
+	"household/internal/value"
 )
 
 type FinanceBankRow struct {
@@ -83,7 +84,7 @@ func financeParseBankCSV(raw []byte, profile FinanceBankProfileInput, account, c
 	reader.FieldsPerRecord = -1
 	headers, err := reader.Read()
 	if err != nil || len(headers) == 0 || len(headers) > 64 {
-		return nil, "", Invalid{"Gültige Bank-Kopfzeile mit höchstens64Spalten erforderlich"}
+		return nil, "", Invalid{"Gültige Bank-Kopfzeile mit höchstens 64 Spalten erforderlich"}
 	}
 	indices := map[string]int{}
 	for index, header := range headers {
@@ -115,7 +116,7 @@ func financeParseBankCSV(raw []byte, profile FinanceBankProfileInput, account, c
 			return nil, "", Invalid{"CSV-Struktur ist beschädigt; es wurde kein Import begonnen"}
 		}
 		if len(rows) >= 500 {
-			return nil, "", Invalid{"Bankdatei auf höchstens500Datenzeilen begrenzen"}
+			return nil, "", Invalid{"Bankdatei auf höchstens 500 Datenzeilen begrenzen"}
 		}
 		row := FinanceBankRow{RowNumber: len(rows) + 1, Currency: currency, Exponent: exponent}
 		if len(fields) != len(headers) {
@@ -138,7 +139,7 @@ func financeParseBankCSV(raw []byte, profile FinanceBankProfileInput, account, c
 		}
 		layout := map[string]string{"iso": "2006-01-02", "dmy": "02.01.2006", "slash_dmy": "02/01/2006", "slash_mdy": "01/02/2006"}[profile.DateLayout]
 		date, dateErr := time.Parse(layout, get(f.Date))
-		if dateErr != nil || date.Format(layout) != get(f.Date) || !finance.CivilDate(date.Format(time.DateOnly)) {
+		if dateErr != nil || date.Format(layout) != get(f.Date) || !value.Date(date.Format(time.DateOnly)) {
 			row.Error = "Datum entspricht nicht dem gewählten Profil"
 		} else {
 			row.OccurredOn = date.Format(time.DateOnly)

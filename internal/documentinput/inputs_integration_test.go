@@ -64,7 +64,7 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 				t.Error("missing explicit scope")
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Original receipt","original_file_name":"receipt.pdf"}]}`)
+			_, _ = io.WriteString(w, `{"next":null,"results":[{"id":42,"title":"Original receipt","original_file_name":"receipt.pdf","modified":"2026-12-01T10:00:00.123456+01:00"}]}`)
 		case "/api/documents/42/download/":
 			if r.URL.Query().Get("original") != "true" {
 				t.Error("archive rendition requested")
@@ -79,7 +79,7 @@ func TestDocumentInputsActualPaperlessTLSScopedOriginalAndRedirectRefusal(t *tes
 	roots.AddCert(server.Certificate())
 	cfg := Config{PaperlessURL: server.URL, PaperlessToken: "private-test-token", PaperlessTag: 17, RootCAs: roots}
 	rows, cursor, err := Paperless(context.Background(), cfg, Cursor{}, nil)
-	if err != nil || len(rows) != 1 || rows[0].Key != "42" || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
+	if err != nil || len(rows) != 1 || rows[0].Key != "42/"+cursor.PaperlessSource+"/1796115600123456" || len(cursor.PaperlessSource) != 32 || string(rows[0].Bytes) != "%PDF-1.4\nexact source\n" || cursor.Page != 1 {
 		t.Fatal(rows, cursor, err)
 	}
 	untrusted := cfg
@@ -120,7 +120,8 @@ func TestDocumentInputsActualIMAPTLSReadOnlyUIDIdentity(t *testing.T) {
 		_, _ = io.WriteString(conn, "* OK isolated read-only IMAP\r\n")
 		reader := bufio.NewReader(conn)
 		seen := []string{}
-		for n := 0; n < 4; n++ {
+		body := "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=mail.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nmail original\n"))
+		for n := 0; n < 5; n++ {
 			line, e := reader.ReadString('\n')
 			if e != nil {
 				problems <- e
@@ -136,8 +137,9 @@ func TestDocumentInputsActualIMAPTLSReadOnlyUIDIdentity(t *testing.T) {
 				_, _ = fmt.Fprintf(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 77] identity\r\n* OK [UIDNEXT 6] predicted\r\n%s OK [READ-ONLY] selected\r\n", tag)
 			case command == "UID SEARCH UID 1:5":
 				_, _ = fmt.Fprintf(conn, "* SEARCH 5\r\n%s OK search\r\n", tag)
+			case command == "UID FETCH 5 (UID RFC822.SIZE)":
+				_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 5 RFC822.SIZE %d)\r\n%s OK fetched\r\n", len(body), tag)
 			case command == "UID FETCH 5 (UID BODY.PEEK[])":
-				body := "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=mail.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\nmail original\n"))
 				_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n%s OK fetched\r\n", len(body), body, tag)
 			default:
 				problems <- fmt.Errorf("unexpected IMAP mutation or command: %s", command)

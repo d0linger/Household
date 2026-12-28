@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"household/internal/audit"
@@ -21,8 +22,33 @@ func Purge(ctx context.Context, pool *pgxpool.Pool, requestID string) error {
 		return errors.New("purge requires the exact request UUID")
 	}
 	ctx = audit.WithRequest(audit.WithSystem(ctx, "operator"), requestID)
-	return retryPurgeDeadlock(ctx, func() error { return purgeAttempt(ctx, pool, requestID) })
+	// A backup binds its snapshot before pg_dump locks the module tables, and
+	// TRUNCATE is not MVCC-safe: it would empty tables that snapshot still
+	// reads. Every backup holds the repository lock from before its snapshot
+	// until it is published, so each purge transaction takes it first, before
+	// the household lock as a backup does. Held by the transaction that
+	// truncates, the lock cannot end before the truncation commits. Running
+	// backup work is awaited between attempts, never inside a transaction.
+	wait, stopWaiting := context.WithTimeout(ctx, 5*time.Minute)
+	defer stopWaiting()
+	for {
+		// Only the waiting is bounded: a started purge keeps the request's context.
+		err := retryPurgeDeadlock(ctx, func() error { return purgeAttempt(ctx, pool, requestID) })
+		if !errors.Is(err, errRepositoryBusy) {
+			return err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-wait.Done():
+			timer.Stop()
+			return fmt.Errorf("wait for running backup work: %w", wait.Err())
+		case <-timer.C:
+		}
+	}
 }
+
+// errRepositoryBusy reports a purge attempt that met running backup work.
+var errRepositoryBusy = errors.New("backup work is running")
 
 // Only PostgreSQL-confirmed deadlock victims are safe to replay: the entire
 // transaction was aborted. Never replay an ambiguous connection/commit failure.
@@ -58,6 +84,21 @@ func purgeAttempt(ctx context.Context, pool *pgxpool.Pool, requestID string) err
 	}
 	if role != "household_owner" {
 		return errors.New("purge requires the separate maintenance role")
+	}
+	var free bool
+	if err = tx.QueryRow(ctx, repositoryTryXactLock).Scan(&free); err != nil {
+		return err
+	}
+	if !free {
+		return errRepositoryBusy
+	}
+	// A backup whose repository lock session ended still holds the snapshot
+	// lock in its snapshot transaction until pg_dump has finished.
+	if err = tx.QueryRow(ctx, snapshotTryXactLock).Scan(&free); err != nil {
+		return err
+	}
+	if !free {
+		return errRepositoryBusy
 	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households FOR UPDATE"); err != nil {
 		return err

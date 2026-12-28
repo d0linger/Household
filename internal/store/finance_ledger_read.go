@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"household/internal/auth"
-	"household/internal/finance"
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
@@ -32,7 +31,7 @@ func financePageRead(raw string) (financePage, error) {
 		return financePage{}, Invalid{"Finanzseite erneut öffnen"}
 	}
 	var page financePage
-	if err = json.Unmarshal(bytes, &page); err != nil || !value.ValidUUID(page.ID) || page.Date != "" && !finance.CivilDate(page.Date) {
+	if err = json.Unmarshal(bytes, &page); err != nil || !value.ValidUUID(page.ID) || page.Date != "" && !value.Date(page.Date) {
 		return financePage{}, Invalid{"Finanzseite erneut öffnen"}
 	}
 	return page, nil
@@ -284,21 +283,12 @@ func financeEntryWhere(scope financialScope, q FinanceQuery) (string, []any, err
 		where += fmt.Sprintf(" AND (e.paid_by_membership_id=$%d OR EXISTS(SELECT 1 FROM expenses.entry_person_shares p JOIN expenses.entry_split_sets s ON s.household_id=p.household_id AND s.id=p.split_set_id AND s.active WHERE p.household_id=e.household_id AND p.entry_id=e.id AND p.membership_id=$%d))", n, n)
 	}
 	if q.State == "refunded" || q.State == "reversed" || q.State == "corrected" {
-		relatedPredicate, relatedArgs, relatedErr := financeResourcePredicate(scope, "entries", "view", "related", len(args)+1)
-		if relatedErr != nil {
-			return "", nil, relatedErr
+		state, stateArgs, stateErr := financeEntryStatePredicate(scope, "e", q.State, len(args)+1)
+		if stateErr != nil {
+			return "", nil, stateErr
 		}
-		args = append(args, relatedArgs...)
-		if q.State == "reversed" {
-			where += " AND EXISTS(SELECT 1 FROM expenses.entries related WHERE related.household_id=e.household_id AND related.reverses_entry_id=e.id AND related.state='posted' AND " + relatedPredicate + ")"
-		} else {
-			relation := "refund_of"
-			if q.State == "corrected" {
-				relation = "correction_of"
-			}
-			args = append(args, relation)
-			where += fmt.Sprintf(" AND EXISTS(SELECT 1 FROM expenses.entry_relations r JOIN expenses.entries related ON related.household_id=r.household_id AND related.id=r.entry_id WHERE r.household_id=e.household_id AND r.original_entry_id=e.id AND r.relation=$%d AND related.state='posted' AND ", len(args)) + relatedPredicate + ")"
-		}
+		args = append(args, stateArgs...)
+		where += " AND " + state
 	}
 	return where, args, nil
 }
@@ -387,8 +377,11 @@ func financeReadEntries(ctx context.Context, tx pgx.Tx, id auth.Identity, scope 
 	return Record{"rows": rows, "totals": Record{"posted_minor": posted, "draft_known_minor": draft, "unknown_draft_count": unknown, "income_known_minor": incomePosted, "income_draft_known_minor": incomeDraft, "income_unknown_draft_count": incomeUnknown, "currency": "EUR", "person_scope_label": "Buchungen mit Beteiligung"}, "detail": nil, "next_cursor": next, "warnings": []string{}}, nil
 }
 
+// financePlaceholder matches a positional SQL parameter such as $12.
+var financePlaceholder = regexp.MustCompile(`\$([0-9]+)`)
+
 func financeShiftPlaceholders(sql string, shift int) string {
-	return regexp.MustCompile(`\$([0-9]+)`).ReplaceAllStringFunc(sql, func(raw string) string {
+	return financePlaceholder.ReplaceAllStringFunc(sql, func(raw string) string {
 		n, _ := strconv.Atoi(raw[1:])
 		if n == 1 {
 			return raw

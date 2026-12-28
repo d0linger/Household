@@ -99,7 +99,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.locator('#recipe-keep-draft').click();await Promise.all([page.waitForEvent('domcontentloaded'),page.locator('#recipe-save').click()]);await page.locator('#recipe-form:not([hidden])').waitFor();await page.locator('#recipe-version-list li').nth(2).waitFor();
   must(await page.locator('#recipe-ingredients > li').last().locator('[data-path$=".quantity"]').inputValue()==='125.000001','Explicit reviewed overwrite retains my chosen quantity');
   await page.locator('#recipe-version-list li').last().getByRole('button').click();await page.locator('#recipe-history-preview:not([hidden])').waitFor();
-  must(await page.locator('#recipe-history-content').innerText().then(text=>text.includes('125.000001')&&!text.includes('Mein noch ungespeicherter Hinweis')),'History preview is the immutable original content');
+  // The history summary names amounts in the page language, so the exact original 125.000001 reads 125,000001 on this German page.
+  must(await page.locator('#recipe-history-content').innerText().then(text=>text.includes('125,000001')&&!text.includes('Mein noch ungespeicherter Hinweis')),'History preview is the immutable original content');
   await page.evaluate(()=>document.documentElement.dataset.theme='dark');await capture('recipe-history-mobile-dark');
   await guardedSwitch('#recipe-restore-version','History restoration','recipe-draft-replace-mobile-dark');must(await page.locator('[name=notes]').inputValue()==='','Reviewed history becomes an editable draft without immediate mutation');
   await Promise.all([page.waitForEvent('domcontentloaded'),page.locator('#recipe-save').click()]);await page.locator('#recipe-form:not([hidden])').waitFor();await page.locator('#recipe-version-list li').nth(3).waitFor();must(await page.locator('#recipe-version-list li').count()===4,'Restoring history appends a new version');

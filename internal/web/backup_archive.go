@@ -38,7 +38,7 @@ func (s *Server) uploadBackupArchive(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.Invalid{Message: "Eine Backup-Datei wird bereits hochgeladen."})
 		return
 	}
-	overview, err := s.loadBackupOverview(r.Context())
+	overview, err := s.loadBackupOverview(r.Context(), false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -211,8 +211,14 @@ func syncExchangeDirectory(directory string) error {
 }
 
 func (s *Server) downloadBackupArchive(w http.ResponseWriter, r *http.Request) {
-	if identity(r).Role != "admin" {
+	id := identity(r)
+	if id.Role != "admin" {
 		s.fail(w, r, store.ErrForbidden)
+		return
+	}
+	// The file holds the whole household, like the household export.
+	if !id.Recent() {
+		s.fail(w, r, auth.ErrRecent)
 		return
 	}
 	target, snapshot := r.PathValue("target"), r.PathValue("snapshot")

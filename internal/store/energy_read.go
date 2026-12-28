@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"household/internal/auth"
@@ -148,7 +147,7 @@ func energyWindow(scope *energyReadScope, query EnergyQuery) (time.Time, time.Ti
 	}
 	last, err := time.Parse(time.DateOnly, query.Through)
 	if err != nil || last.Before(first) || last.Sub(first)/(24*time.Hour) >= 366 {
-		return time.Time{}, time.Time{}, Invalid{"Zeitraum auf höchstens366Kalendertage begrenzen"}
+		return time.Time{}, time.Time{}, Invalid{"Zeitraum auf höchstens 366 Kalendertage begrenzen"}
 	}
 	from, _, err := civiltime.Resolve(first, "00:00", location)
 	if err != nil {
@@ -222,5 +221,5 @@ func (s *Store) EnergyHistory(ctx context.Context, id auth.Identity, query Energ
 		next = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return Record{"generation": scope.generation, "rows": rows, "next_cursor": next, "from": from, "through": through,
-		"register_id": query.RegisterID, "private_history": true, "filter": strings.TrimSpace(query.Search)}, nil
+		"register_id": query.RegisterID, "private_history": true}, nil
 }

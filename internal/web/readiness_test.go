@@ -127,17 +127,20 @@ func (f *readinessFixture) pass(t *testing.T) {
 
 func TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase(t *testing.T) {
 	t.Parallel()
+	now := time.Now()
 	for _, tc := range []struct {
-		name    string
-		verdict *contractVerdict
-		since   int64
-		want    bool
+		name       string
+		verdict    *contractVerdict
+		generation int64
+		want       bool
 	}{
 		{"no completed inspection", nil, 0, false},
-		{"failed", &contractVerdict{}, 0, false},
-		{"passed", &contractVerdict{passed: true}, 0, true},
-		{"passed in the current pause generation", &contractVerdict{passed: true, pause: 42}, 42, true},
-		{"passed before the latest live restore pause", &contractVerdict{passed: true}, 42, false},
+		{"failed", &contractVerdict{at: now}, 0, false},
+		{"passed", &contractVerdict{passed: true, at: now}, 0, true},
+		{"passed in the current pause generation", &contractVerdict{passed: true, pause: 42, at: now}, 42, true},
+		{"passed before the latest live restore pause", &contractVerdict{passed: true, at: now}, 42, false},
+		{"passed a minute within the maximum age", &contractVerdict{passed: true, at: now.Add(time.Minute - contractMaxAge)}, 0, true},
+		{"passed the maximum age ago", &contractVerdict{passed: true, at: now.Add(-contractMaxAge)}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -145,7 +148,7 @@ func TestContractsPassedNeedsAPassedVerdictForTheCurrentDatabase(t *testing.T) {
 			if tc.verdict != nil {
 				s.readiness.verdict.Store(tc.verdict)
 			}
-			s.maintenance.since.Store(tc.since)
+			s.maintenance.generation.Store(tc.generation)
 			if got := s.contractsPassed(); got != tc.want {
 				t.Fatalf("contractsPassed = %v, want %v", got, tc.want)
 			}
@@ -318,6 +321,49 @@ func TestWatchReadinessInterruptedInspectionKeepsThePreviousVerdict(t *testing.T
 	}
 }
 
+// TestWatchReadinessInterruptedInspectionsKeepAPassOnlyUntilItIsTooOld lets
+// every inspection after a pass run into a statement timeout. The pass holds
+// while it is younger than contractMaxAge; after that readiness fails until an
+// inspection passes again, and the expiry is logged once.
+func TestWatchReadinessInterruptedInspectionsKeepAPassOnlyUntilItIsTooOld(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newReadinessFixture()
+		f.watch(t)
+		f.pass(t)
+		passed := time.Now()
+		interrupted := fmt.Errorf("inspect vehicle module contract: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+		for kept := 0; ; kept++ {
+			_, answer := f.next()
+			old := time.Since(passed) >= contractMaxAge
+			answer <- interrupted
+			synctest.Wait()
+			if ready := f.ready(t); ready == old {
+				t.Fatalf("ready = %v after an interrupted inspection %v after the pass", ready, time.Since(passed))
+			}
+			if old {
+				if kept == 0 {
+					t.Fatal("no interrupted inspection kept the young pass")
+				}
+				break
+			}
+		}
+		const expired = "readiness: the last passed contract inspection is too old; reporting unavailable until one passes"
+		_, answer := f.next()
+		answer <- interrupted
+		synctest.Wait()
+		if f.ready(t) || strings.Count(f.logs.String(), expired) != 1 {
+			t.Fatalf("an expired pass must stay withdrawn and be logged once: %s", f.logs.String())
+		}
+		_, answer = f.next()
+		answer <- nil
+		synctest.Wait()
+		if !f.ready(t) || strings.Count(f.logs.String(), "readiness: contract inspection passed") != 2 {
+			t.Fatalf("a new pass must restore readiness and be logged: %s", f.logs.String())
+		}
+	})
+}
+
 func TestWatchReadinessBacksOffAndResetsAfterAPass(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -446,18 +492,13 @@ func TestWatchReadinessStopsCleanly(t *testing.T) {
 
 func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 	t.Parallel()
-	pause := func(s *Server) {
-		// Like checkRestore: the generation changes before the pause starts.
-		s.maintenance.since.Store(time.Now().Unix())
-		s.maintenance.active.Store(true)
-	}
 	t.Run("paused between inspections", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			f := newReadinessFixture()
 			f.watch(t)
 			f.pass(t)
-			pause(f.s)
+			f.s.startPause("restore")
 			if f.ready(t) {
 				t.Fatal("a verdict from before the restore pause must not count")
 			}
@@ -466,7 +507,7 @@ func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 			if f.contracts.started.Load() != 1 {
 				t.Fatal("the watcher inspected during the pause", f.contracts.started.Load())
 			}
-			f.s.maintenance.active.Store(false)
+			f.s.endPause()
 			waited, answer := f.next()
 			if waited > contractTick {
 				t.Fatal("the restored database must be inspected as soon as the pause ends", waited)
@@ -488,14 +529,14 @@ func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 			f.watch(t)
 			f.pass(t)
 			_, answer := f.next()
-			pause(f.s)
+			f.s.startPause("restore")
 			// The swap ends the inspection's sessions.
 			answer <- errors.New("inspect audit contract: FATAL: terminating connection due to administrator command (SQLSTATE 57P01)")
 			synctest.Wait()
 			if strings.Contains(f.logs.String(), "contract inspection failed") {
 				t.Fatalf("an inspection the restore interrupted must be discarded: %s", f.logs.String())
 			}
-			f.s.maintenance.active.Store(false)
+			f.s.endPause()
 			waited, answer := f.next()
 			if waited > contractTick {
 				t.Fatal("the restored database must be inspected as soon as the pause ends", waited)
@@ -506,5 +547,40 @@ func TestWatchReadinessReinspectsAfterALiveRestore(t *testing.T) {
 				t.Fatal("not ready after the restored database passed")
 			}
 		})
+	})
+}
+
+// A pause start changes the generation before the pause becomes visible. An
+// inspection that starts in between still reads the database the restore is
+// about to replace, so its verdict must not count after the pause ended, even
+// when it is published only after the restore finished.
+func TestWatchReadinessDiscardsAnInspectionOfTheReplacedDatabase(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newReadinessFixture()
+		f.watch(t)
+		f.pass(t)
+		// Inside startPause: the generation changed, the pause is not visible
+		// yet, so the watcher inspects at once.
+		f.s.maintenance.generation.Add(1)
+		_, answer := f.next()
+		f.s.maintenance.active.Store(true)
+		synctest.Sleep(contractTimeout / 2)
+		f.s.endPause()
+		// The inspection of the replaced database passes only now.
+		answer <- nil
+		synctest.Wait()
+		if f.ready(t) {
+			t.Fatal("a verdict about the replaced database counted after the restore")
+		}
+		waited, answer := f.next()
+		if waited > contractTick {
+			t.Fatal("the restored database must be inspected as soon as the pause ends", waited)
+		}
+		answer <- nil
+		synctest.Wait()
+		if !f.ready(t) {
+			t.Fatal("not ready after the restored database passed")
+		}
 	})
 }

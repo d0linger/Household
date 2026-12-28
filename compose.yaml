@@ -15,7 +15,7 @@ x-household: &household
 
 services:
   db:
-    image: postgres:18-alpine@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     user: '70:70'
     restart: unless-stopped
     cap_drop: [ALL]
@@ -32,6 +32,11 @@ services:
     <<: *household
     command: start
     env_file: .env
+    # Dieselben Pfade wie beim Sicherungsdienst; ohne Eintrag in .env gelten die Vorgaben des Images.
+    environment:
+      HOUSEHOLD_UPLOAD_DIR: ${HOUSEHOLD_UPLOAD_DIR:-/data/uploads}
+      HOUSEHOLD_SECRETS_DIR: ${HOUSEHOLD_SECRETS_DIR:-/run/secrets}
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-/data/backups}
     volumes:
       - uploads:/data/uploads
       - backups:/data/backups:ro
@@ -45,7 +50,9 @@ services:
     command: backup-loop
     # Nur diese Einstellungen erreichen den Dienst, nicht die ganze .env. Namen ohne Wert
     # übernimmt Compose aus .env und lässt sie weg, wenn sie dort fehlen; eine exportierte
-    # Shell-Variable gleichen Namens hat Vorrang. Weitere Einstellungen hier ergänzen.
+    # Shell-Variable gleichen Namens hat Vorrang. Vor "docker compose up -d" deshalb prüfen,
+    # dass die Shell keinen dieser Namen exportiert (docs/installation.md, Abschnitt Updates).
+    # Weitere Einstellungen hier ergänzen.
     environment:
       HOUSEHOLD_DATABASE_USER: household_owner
       HOUSEHOLD_DATABASE_PASSWORD: ${HOUSEHOLD_OWNER_PASSWORD:?Zuerst .env mit "household init" erzeugen}
@@ -72,7 +79,11 @@ services:
       HOUSEHOLD_RESTORE_DATABASE_URL:
       HOUSEHOLD_RESTORE_DATABASE_URL_FILE:
       HOUSEHOLD_RESTORE_DATABASE_HOST:
+      # Pfade wie bei app: Vorgaben des Images, wenn .env sie nicht setzt
+      HOUSEHOLD_UPLOAD_DIR: ${HOUSEHOLD_UPLOAD_DIR:-/data/uploads}
+      HOUSEHOLD_SECRETS_DIR: ${HOUSEHOLD_SECRETS_DIR:-/run/secrets}
       # Lokale Sicherung
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-/data/backups}
       RESTIC_PASSWORD:
       RESTIC_PASSWORD_FILE:
       RESTIC_CACHE_DIR:
@@ -116,13 +127,17 @@ services:
       HOUSEHOLD_ALERT_SMTP_PASSWORD_FILE:
       HOUSEHOLD_ALERT_SMTP_FROM:
       HOUSEHOLD_ALERT_SMTP_TO:
-      # Zeitzone, Zertifikate und Proxy für restic und Warnungen
+      # Zeitzone, Zertifikate und Proxy für restic und Warnungen; beide lesen
+      # die Proxy-Namen in beiden Schreibweisen.
       TZ:
       SSL_CERT_FILE:
       SSL_CERT_DIR:
       HTTPS_PROXY:
+      https_proxy:
       HTTP_PROXY:
+      http_proxy:
       NO_PROXY:
+      no_proxy:
     # Schreibzugriff auf uploads nur für die Wiederherstellung aus einer Sicherung.
     volumes: [uploads:/data/uploads, backups:/data/backups, backup_work:/work, backup_exchange:/data/backup-exchange]
     healthcheck: {test: [CMD, household, backup-health], interval: 1m, timeout: 30s, start_period: 5m, retries: 3}

@@ -1,6 +1,7 @@
 package backupplan
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,5 +31,36 @@ func TestArchiveNamesRoundTripAndExchangeNames(t *testing.T) {
 		if ManagedExchangeName(foreign) {
 			t.Fatalf("%q was treated as a managed exchange file", foreign)
 		}
+	}
+}
+
+// The work directory must be an absolute path, or unset for its default. A
+// relative exchange setting is reported and ignored: the default folder is
+// used, as the web app does.
+func TestBackupDirectoriesRequireAbsolutePaths(t *testing.T) {
+	absolute := t.TempDir()
+	for _, tc := range []struct {
+		name, work, exchange, folder string
+		rejected, ignored            bool
+	}{
+		{name: "defaults", folder: "/data/backup-exchange"},
+		{name: "absolute", work: absolute, exchange: absolute, folder: absolute},
+		{name: "relative work", work: "work", exchange: absolute, folder: absolute, rejected: true},
+		{name: "relative exchange", work: absolute, exchange: filepath.Join("data", "exchange"), folder: "/data/backup-exchange", ignored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOUSEHOLD_BACKUP_WORK", tc.work)
+			t.Setenv("HOUSEHOLD_BACKUP_EXCHANGE", tc.exchange)
+			err := ValidateWorkDirectory()
+			if tc.rejected != (err != nil) || err != nil && !strings.Contains(err.Error(), "HOUSEHOLD_BACKUP_WORK") {
+				t.Fatalf("ValidateWorkDirectory() = %v, want rejected: %v", err, tc.rejected)
+			}
+			if got := ExchangeSettingIgnored(); got != tc.ignored {
+				t.Fatalf("ExchangeSettingIgnored() = %v, want %v", got, tc.ignored)
+			}
+			if got := ExchangeDirectory(); got != tc.folder {
+				t.Fatalf("ExchangeDirectory() = %q, want %q", got, tc.folder)
+			}
+		})
 	}
 }

@@ -4,7 +4,10 @@ package maintenance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +75,102 @@ func TestJobCleanupKeepsImportProvenance(t *testing.T) {
 	var detached bool
 	if err := f.owner.QueryRow(ctx, "SELECT job_id IS NULL FROM core.backup_runs WHERE id=$1", backupRun).Scan(&detached); err != nil || !detached {
 		t.Fatalf("expired backup run kept its deleted job: %v, %v", detached, err)
+	}
+}
+
+// A check of a replaced repository does not delay the scheduled probe of the
+// current one; the probe's own check, even a failed one, then does.
+func TestScheduledProbeIsPerRepositoryLabel(t *testing.T) {
+	f := newRestoreBarcodeFixture(t)
+	ctx := f.ctx
+	t.Setenv("RESTIC_REPOSITORY", "/srv/current-backups")
+	t.Setenv("RESTIC_PASSWORD", "synthetic-probe-password")
+	// The probe itself fails at once: there is no restore database to use.
+	t.Setenv("HOUSEHOLD_RESTORE_DATABASE_URL", "")
+	var household string
+	if err := f.owner.QueryRow(ctx, "INSERT INTO core.households(name) VALUES('Synthetic probe label household') RETURNING id").Scan(&household); err != nil {
+		t.Fatal(err)
+	}
+	schemas, err := json.Marshal(currentSchemas())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, replaced := strings.Repeat("d", 64), strings.Repeat("e", 64)
+	if _, err = f.owner.Exec(ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,schema_manifest,started_at,finished_at)
+ VALUES('complete','test','/srv/current-backups','local',$1,$3,now()-interval '1 day',now()-interval '1 day'),
+  ('complete','test','/srv/replaced-backups','local',$2,$3,now()-interval '2 days',now()-interval '2 days')`, current, replaced, schemas); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.owner.Exec(ctx, `INSERT INTO core.backup_jobs(household_id,kind,target,snapshot_reference,state,started_at,finished_at,result_code,local_label)
+ VALUES($1,'verify','local',$2,'complete',now()-interval '1 hour',now()-interval '1 hour','ok','/srv/replaced-backups')`, household, replaced); err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{pool: f.owner, now: time.Now, Superuser: "synthetic-superuser", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	settings := backupplan.Defaults()
+	settings.ProbeIntervalDays, settings.ProbeTarget = 7, "local"
+	probes := func() int {
+		t.Helper()
+		var count int
+		if err := f.owner.QueryRow(ctx, "SELECT count(*) FROM core.backup_jobs WHERE kind='verify' AND snapshot_reference=$1", current).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if err = service.scheduledProbe(ctx, settings, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n := probes(); n != 1 {
+		t.Fatalf("probes of the current repository = %d, want 1: the replaced repository's check delayed it", n)
+	}
+	if err = service.scheduledProbe(ctx, settings, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n := probes(); n != 1 {
+		t.Fatalf("probes of the current repository = %d, want 1: the failed probe did not wait for its interval", n)
+	}
+}
+
+// Before the first local snapshot exists, a due offsite copy is not
+// attempted: it would record and alert an offsite failure while the local
+// backup is what is missing.
+func TestOffsiteDueWithoutLocalSnapshotIsNotAttempted(t *testing.T) {
+	f := newRestoreBarcodeFixture(t)
+	ctx := f.ctx
+	t.Setenv(config.SecretsDirVariable, "")
+	for name, value := range map[string]string{
+		"RESTIC_REPOSITORY": "/srv/local-backups", "RESTIC_PASSWORD": "synthetic-local-password",
+		"HOUSEHOLD_BACKUP_OFFSITE_REPOSITORY": "/srv/offsite-backups", "HOUSEHOLD_BACKUP_OFFSITE_PASSWORD": "synthetic-offsite-password",
+	} {
+		t.Setenv(name, value)
+		t.Setenv(name+"_FILE", "")
+	}
+	t.Setenv("HOUSEHOLD_S3_ENDPOINT", "")
+	var household string
+	if err := f.owner.QueryRow(ctx, "INSERT INTO core.households(name,timezone) VALUES('Synthetic offsite household','UTC') RETURNING id").Scan(&household); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(ctx, `INSERT INTO core.backup_settings(household_id,offsite_enabled,offsite_interval_hours,local_label)
+ VALUES($1,true,24,'/srv/local-backups')`, household); err != nil {
+		t.Fatal(err)
+	}
+	// The local backup has just failed, so it waits for its next slot; the
+	// offsite copy never ran, so it is due.
+	if _, err := f.owner.Exec(ctx, `INSERT INTO core.backup_jobs(household_id,kind,target,state,started_at,finished_at,result_code,local_label)
+ VALUES($1,'backup','local','failed',now(),now(),'repository_unreachable','/srv/local-backups')`, household); err != nil {
+		t.Fatal(err)
+	}
+	// Without a superuser the scheduled restore test stays off.
+	service := &Service{pool: f.owner, now: time.Now, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := service.scheduled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var copies int
+	var codes string
+	if err := f.owner.QueryRow(ctx, "SELECT count(*),coalesce(string_agg(result_code,','),'') FROM core.backup_jobs WHERE kind='backup' AND target='both'").Scan(&copies, &codes); err != nil {
+		t.Fatal(err)
+	}
+	if copies != 0 {
+		t.Fatalf("offsite copies attempted without a local snapshot = %d (%s), want 0", copies, codes)
 	}
 }
 

@@ -503,8 +503,8 @@ test('a shared file whose name is cut inside an emoji is still parked under a re
   assert.deepEqual(await pending,{location:'/share',status:303});
   assert.equal(decodeURIComponent(stored.get('/share/parked/share-1-0')?.headers.get('X-Share-Name')),'a'.repeat(199));
 });
-test('a shared image preview releases its object URL once the image has loaded',async()=>{
- const revoked=[];
+test('a shared image preview keeps its object URL while it is shown and releases it with the preview',async()=>{
+ const revoked=[],pageEvents={};
  const element=(extra={})=>({hidden:true,disabled:false,textContent:'',value:'',events:{},addEventListener(name,fn){(this.events[name]||=[]).push(fn);},querySelector:()=>null,querySelectorAll:()=>[],append(){},remove(){},...extra});
  const preview=element({src:'',alt:''}),errorBox=element(),nodes={'[data-share-preview]':preview};
  const item=element({querySelector:selector=>nodes[selector]||(nodes[selector]=element())}),list=element({children:[],append(node){this.children.push(node);}});
@@ -514,9 +514,17 @@ test('a shared image preview releases its object URL once the image has loaded',
  vm.runInNewContext(fs.readFileSync(require.resolve('../internal/web/static/share.js'),'utf8'),{
   window:{caches:{}},caches:{open:async()=>cache},navigator:{locks:{request:(name,work)=>work()}},location:{search:''},
   document:{querySelector:selector=>page[selector]||null,body:{dataset:{user:'synthetic-user'}},createElement:()=>element()},
+  addEventListener(name,fn){(pageEvents[name]||=[]).push(fn);},
   URL:{createObjectURL:()=>'blob:synthetic-preview',revokeObjectURL:url=>revoked.push(url)},URLSearchParams,Headers,Response,Blob,crypto,FormData,File});
  for(let turn=0;turn<100&&!list.children.length;turn++)await new Promise(resolve=>setImmediate(resolve));
  assert.equal(list.children.length,1);assert.equal(errorBox.hidden,true);assert.equal(preview.src,'blob:synthetic-preview');assert.deepEqual(revoked,[]);
  for(const loaded of preview.events.load||[])loaded();
- assert.deepEqual(revoked,['blob:synthetic-preview'],'The decoded preview stays visible without keeping the file alive');
+ assert.deepEqual(revoked,[],'A loaded preview can still be opened in a new tab');
+ for(const hidden of pageEvents.pagehide||[])hidden({persisted:true});
+ assert.deepEqual(revoked,[],'A page kept for the back/forward cache keeps its preview');
+ for(const discarded of nodes['[data-share-discard]'].events.click||[])await discarded();
+ assert.deepEqual(revoked,['blob:synthetic-preview'],'Discarding the preview releases its file');
+ for(const hidden of pageEvents.pagehide||[])hidden();
+ assert.deepEqual(revoked,['blob:synthetic-preview'],'Leaving the page does not release it twice');
+ assert.equal((pageEvents.pagehide||[]).length,1,'Leaving the page would release a preview that is still shown');
 });

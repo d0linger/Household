@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,7 +26,27 @@ type maintenanceState struct {
 	// pause is visible, admitted reaching zero means nothing can still write.
 	admitted atomic.Int64
 	job      atomic.Value // string
-	since    atomic.Int64
+	// generation changes when a pause starts and again when it ends. A live
+	// restore may replace the database during the pause, so a result read
+	// from the database counts only in the generation it was read in.
+	generation atomic.Int64
+}
+
+// startPause pauses the app for the live restore job. The generation changes
+// before the pause becomes visible, so work that reads the database from now
+// on cannot publish a result for the database being replaced.
+func (s *Server) startPause(job string) {
+	s.maintenance.job.Store(job)
+	s.maintenance.generation.Add(1)
+	s.maintenance.active.Store(true)
+}
+
+// endPause resumes the app after a live restore. The generation changes
+// before the pause ends, so a result read before or during the pause never
+// counts for the database that the restore may have put in place.
+func (s *Server) endPause() {
+	s.maintenance.generation.Add(1)
+	s.maintenance.active.Store(false)
 }
 
 // Paused reports whether a live restore holds the app.
@@ -66,9 +87,35 @@ func (s *Server) maintenanceGate(next http.Handler) http.Handler {
 			s.maintenancePage(w, r)
 			return
 		}
-		defer release()
+		done := sync.OnceFunc(release)
+		defer done()
+		if held, ok := r.Context().Value(admissionKey).(*admission); ok {
+			held.release = done
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// admission is a request's part in the restore drain. The outer middleware
+// puts an empty one into the request context and the gate fills in the
+// release, so the gate passes the request on unchanged: the mux records the
+// route pattern on that request for the request log and metrics.
+type admission struct{ release func() }
+
+// admitted reports whether the request holds a part in the restore drain.
+// maintenanceGate passes exempt paths on without one.
+func admitted(r *http.Request) bool {
+	held, ok := r.Context().Value(admissionKey).(*admission)
+	return ok && held.release != nil
+}
+
+// releaseAdmission ends the request's part in the restore drain before the
+// handler returns. Call it only once the request no longer uses the database,
+// such as before sending a download that was built in memory.
+func releaseAdmission(r *http.Request) {
+	if held, ok := r.Context().Value(admissionKey).(*admission); ok && held.release != nil {
+		held.release()
+	}
 }
 
 var maintenancePageTemplate = template.Must(template.New("maintenance").Parse(`<!doctype html>
@@ -81,7 +128,7 @@ func (s *Server) maintenancePage(w http.ResponseWriter, r *http.Request) {
 	locale := requestLocale(r)
 	w.Header().Set("Retry-After", "15")
 	w.Header().Set("Cache-Control", "no-store")
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": i18n.Text(locale, "Household wird gerade aus einer Sicherung wiederhergestellt."), "code": "maintenance"})
 		return
 	}
@@ -116,9 +163,7 @@ func (s *Server) CheckRestoreOnce(ctx context.Context) {
 		case errors.Is(err, pgx.ErrNoRows):
 			return
 		case err == nil:
-			s.maintenance.job.Store(id)
-			s.maintenance.since.Store(time.Now().Unix())
-			s.maintenance.active.Store(true)
+			s.startPause(id)
 			s.Log.Warn("live restore: starting paused", "job", id)
 			s.drainForRestore(ctx, id)
 			return
@@ -155,9 +200,7 @@ func (s *Server) checkRestore(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		s.maintenance.job.Store(id)
-		s.maintenance.since.Store(time.Now().Unix())
-		s.maintenance.active.Store(true)
+		s.startPause(id)
 		s.Log.Warn("live restore: pausing the app", "job", id)
 		s.drainForRestore(ctx, id)
 		return
@@ -177,7 +220,7 @@ func (s *Server) checkRestore(ctx context.Context) {
 		// Connections opened before the switch may point at the replaced
 		// database's ended sessions; start the resumed app with fresh ones.
 		s.Pool.Reset()
-		s.maintenance.active.Store(false)
+		s.endPause()
 		s.Log.Warn("live restore: resuming the app", "job", id, "state", state)
 	case state == "awaiting_drain":
 		// Not confirmed yet, or confirmed before a restart of this process:

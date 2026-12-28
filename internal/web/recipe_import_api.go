@@ -29,6 +29,22 @@ func (s *Server) recipeImportPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, p)
 }
 
+// recipeURLFetcher fetches one recipe page for the URL import
+// (recipeimport.Fetcher in production).
+type recipeURLFetcher interface {
+	Fetch(ctx context.Context, rawURL string) (recipeimport.FetchResult, error)
+}
+
+// fetchRecipeOutsideGate fetches a recipe page while the module gate, which
+// the caller holds for reading, is released: a slow site must not block
+// module changes for up to the fetch timeout. The preview is stored through
+// BeginMutation, which rechecks the module state and generation.
+func (s *Server) fetchRecipeOutsideGate(ctx context.Context, rawURL string) (recipeimport.FetchResult, error) {
+	s.Store.Gate.RUnlock()
+	defer s.Store.Gate.RLock()
+	return s.recipeFetcher.Fetch(ctx, rawURL)
+}
+
 func (s *Server) recipeImportAuthority(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	current, err := s.Store.RecipeDeviceContext(r.Context(), identity(r))
 	if err != nil {
@@ -88,6 +104,20 @@ func (s *Server) recipeImportPreviewCreate(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	// require parsed a native form under a form slot. A multipart body whose
+	// token came in a header is parsed here, under a recipe import slot that
+	// is free again only after the body's temporary files are removed.
+	if r.MultipartForm == nil && multipartForm(r) {
+		if !waitParseSlot(r.Context(), recipeParses) {
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+			<-recipeParses
+		}()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -118,7 +148,7 @@ func (s *Server) recipeImportPreviewCreate(w http.ResponseWriter, r *http.Reques
 				err = store.Invalid{Message: "URL-Import ist nicht verfügbar"}
 			} else {
 				var fetched recipeimport.FetchResult
-				fetched, err = s.recipeFetcher.Fetch(ctx, input.URL)
+				fetched, err = s.fetchRecipeOutsideGate(ctx, input.URL)
 				if err == nil {
 					compatible := input.Profile == "schemaorg-html" && fetched.ContentType == "text/html" ||
 						input.Profile == "schemaorg-jsonld" &&

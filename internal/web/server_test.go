@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"household/internal/auth"
@@ -18,6 +19,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestHandlerRoutesAndHeaders(t *testing.T) {
@@ -52,6 +55,36 @@ func TestHandlerRoutesAndHeaders(t *testing.T) {
 		t.Fatal("unrecognized Host accepted")
 	}
 }
+func TestAcceptsJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers []string
+		want    bool
+	}{
+		{name: "no header"},
+		{name: "html only", headers: []string{"text/html,application/xhtml+xml"}},
+		{name: "json", headers: []string{"application/json"}, want: true},
+		{name: "json with parameters", headers: []string{"application/json; charset=utf-8"}, want: true},
+		{name: "json among others", headers: []string{"text/html, application/json;q=0.9"}, want: true},
+		{name: "json refused with q=0", headers: []string{"text/html, application/json;q=0"}},
+		{name: "json refused with q=0.0", headers: []string{"application/json; q=0.0"}},
+		{name: "json in a second header", headers: []string{"text/html", "application/json"}, want: true},
+		{name: "case-insensitive media type", headers: []string{"Application/JSON"}, want: true},
+		{name: "similar but different type", headers: []string{"application/json-patch+json"}},
+		{name: "unreadable range is skipped", headers: []string{"application/json;;q=bad, text/html"}},
+		{name: "comma inside a quoted parameter", headers: []string{`application/json; profile="a,b"`}, want: true},
+		{name: "escaped quote inside a quoted parameter", headers: []string{`text/html; x="a\",b", application/json`}, want: true},
+		{name: "quoted comma does not hide a refusal", headers: []string{`application/json; profile="a,b"; q=0`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := acceptsJSON(tt.headers); got != tt.want {
+				t.Fatalf("acceptsJSON(%q) = %v, want %v", tt.headers, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFail(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -63,6 +96,10 @@ func TestFail(t *testing.T) {
 		{"rate limit default interval", "/login", "", "900", "", auth.ErrLimited, http.StatusTooManyRequests},
 		{"rate limit keeps the caller's interval", "/api/v1/m/notes/notes/x/attachments", "", "30", "30", auth.ErrLimited, http.StatusTooManyRequests},
 		{"correctable auth refusal", "/change-password", "mindestens 14 Zeichen", "", "", fmt.Errorf("change: %w", auth.Rejection("neues Passwort: mindestens 14 Zeichen")), http.StatusUnprocessableEntity},
+		// PostgreSQL rejects NUL and invalid UTF-8 in text (22021) and \u0000 in
+		// jsonb (22P05). That is a correctable request, not a server failure.
+		{"text with NUL or invalid UTF-8", "/api/v1/documents/library", "ungültige Zeichen", "", "", fmt.Errorf("library: %w", &pgconn.PgError{Code: "22021"}), http.StatusUnprocessableEntity},
+		{"json with an unsupported escape", "/api/v1/documents/commands", "ungültige Zeichen", "", "", fmt.Errorf("view: %w", &pgconn.PgError{Code: "22P05"}), http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,6 +117,37 @@ func TestFail(t *testing.T) {
 			}
 			if logs.Len() != 0 {
 				t.Fatalf("an expected refusal was logged as a failure: %s", logs.String())
+			}
+		})
+	}
+}
+func TestFailAnswersInTheCallersLanguage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		err        error
+	}{
+		{"unexpected failure", "Operation failed; please try again", errors.New("connection reset")},
+		{"missing permission", "Not permitted", fmt.Errorf("edit: %w", store.ErrForbidden)},
+		{"lock not available", "Changed at the same time; please load the current values and review them", &pgconn.PgError{Code: "55P03"}},
+		{"deadlock", "Changed at the same time; please load the current values and review them", &pgconn.PgError{Code: "40P01"}},
+		{"modules in use", "Modules are in use; please try again in a few seconds", store.ErrBusy},
+		{"integrity rule", "The data conflicts with existing entries or an integrity rule", &pgconn.PgError{Code: "23505"}},
+		{"not found", "Not found", store.ErrNotFound},
+		{"sign-in required", "Sign-in required", auth.ErrSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			request := httptest.NewRequest(http.MethodGet, "http://localhost:8100/api/v1/core/notifications", nil)
+			request.AddCookie(&http.Cookie{Name: "household_locale", Value: "en"})
+			response := httptest.NewRecorder()
+			s.fail(response, request, tc.err)
+			var body struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error != tc.want {
+				t.Fatalf("fail answered %q (%v), want %q", body.Error, err, tc.want)
 			}
 		})
 	}
@@ -187,7 +255,7 @@ func TestReadinessProbeStopsWaitingWhenCanceled(t *testing.T) {
 	s.readiness.once.Do(func() { s.readiness.slot = make(chan struct{}, 1) })
 	// A passed contract verdict and a fresh ready cache: only the cancellation
 	// can make these probes report not ready.
-	s.readiness.verdict.Store(&contractVerdict{passed: true})
+	s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
 	s.readiness.checkSchemas = func(context.Context) error {
 		t.Error("a fresh cached result must be shared, not checked again")
 		return nil
@@ -234,7 +302,7 @@ func TestReadinessProbeSharesItsSchemaCheckAndLogsAFailureOnce(t *testing.T) {
 		if probe() || checks != 0 {
 			t.Fatal("a probe without a contract verdict must answer without a schema check", checks)
 		}
-		s.readiness.verdict.Store(&contractVerdict{passed: true})
+		s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
 		if first, second := probe(), probe(); first || second || checks != 1 {
 			t.Fatal("a failed schema check must withdraw readiness and be shared for the TTL", checks)
 		}
@@ -255,7 +323,7 @@ func TestReadinessProbeSharesItsSchemaCheckAndLogsAFailureOnce(t *testing.T) {
 		if probe() || checks != 3 {
 			t.Fatal("a failed contract verdict must withdraw readiness at once", checks)
 		}
-		s.readiness.verdict.Store(&contractVerdict{passed: true})
+		s.readiness.verdict.Store(&contractVerdict{passed: true, at: time.Now()})
 		failure = incompatible
 		synctest.Sleep(readinessTTL)
 		if probe() || strings.Count(logs.String(), "readiness: schema check failed") != 2 {
@@ -282,11 +350,11 @@ func TestReadyRouteNeedsAPassedVerdictAndNoPauseOrShutdown(t *testing.T) {
 		pause, stopped bool
 		status         int
 	}{
-		{"ready", &contractVerdict{passed: true}, false, false, http.StatusOK},
+		{"ready", &contractVerdict{passed: true, at: time.Now()}, false, false, http.StatusOK},
 		{"no completed inspection", nil, false, false, http.StatusServiceUnavailable},
 		{"failed inspection", &contractVerdict{}, false, false, http.StatusServiceUnavailable},
-		{"live restore pause", &contractVerdict{passed: true}, true, false, http.StatusServiceUnavailable},
-		{"shutdown", &contractVerdict{passed: true}, false, true, http.StatusServiceUnavailable},
+		{"live restore pause", &contractVerdict{passed: true, at: time.Now()}, true, false, http.StatusServiceUnavailable},
+		{"shutdown", &contractVerdict{passed: true, at: time.Now()}, false, true, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

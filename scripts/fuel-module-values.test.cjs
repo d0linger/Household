@@ -150,3 +150,12 @@ test('Fuel capture derives the third amount exactly like the server, with visibl
  assert.equal(V.derive('38,4x','1,659',''),null,'an invalid value derives nothing');
  assert.equal(V.derive('38,46','1,659','63,811'),null,'a total has at most two decimals');
 });
+
+test('OCR odometer candidates show a decimal reading with the page decimal separator',()=>{
+ // The capture suggestions show odometer candidates with V.exact. OCR reads 123.456 as 123456 km grouped and as
+ // 123.456 km; on a German page the decimal candidate must not look like the grouped one.
+ assert.equal(V.exact('123456'),'123456');
+ assert.equal(V.exact('123.456'),'123,456');
+ globalThis.HouseholdI18n={language:()=>'en',t:source=>source};
+ try{assert.equal(V.exact('123.456'),'123.456');}finally{delete globalThis.HouseholdI18n;}
+});

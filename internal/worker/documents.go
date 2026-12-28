@@ -234,6 +234,11 @@ func (w *Worker) finishDocumentJob(ctx context.Context, root *os.Root, job, leas
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('household/documents/'||$1::text,0))", work.Household); err != nil {
 		return err
 	}
+	// Lock the job before its processing row, like a cancel, a retry, a failed
+	// attempt and a lease expiry do; the reverse order could deadlock with them.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM core.jobs WHERE id=$1 FOR UPDATE`, job); err != nil {
+		return err
+	}
 	var current bool
 	err = tx.QueryRow(ctx, `SELECT true FROM documents.processing p JOIN core.jobs j ON j.id=p.job_id JOIN core.module_states m ON m.household_id=p.household_id AND m.module_id='documents'
  JOIN core.memberships member ON member.household_id=p.household_id AND member.user_id=p.requested_by JOIN core.users u ON u.id=member.user_id
@@ -338,9 +343,15 @@ func (w *Worker) retireDocumentJob(ctx context.Context, job, lease, code string)
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `UPDATE documents.processing p SET state='failed',status_code=$3,updated_at=clock_timestamp() FROM core.jobs j WHERE p.job_id=j.id AND j.id=$1 AND j.kind='document_processing' AND j.lease_token=$2 AND j.state='running' AND p.state IN('pending','running')`, job, lease, code)
-	if err == nil {
-		_, err = tx.Exec(ctx, `UPDATE core.jobs SET state='failed',last_error='document job no longer authorized or interrupted',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND kind IN('document_processing','document_input') AND state='running'`, job, lease)
+	// The job first, then its processing row: the order every transaction
+	// that ends or controls a document job uses.
+	var kind string
+	err = tx.QueryRow(ctx, `UPDATE core.jobs SET state='failed',last_error='document job no longer authorized or interrupted',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND kind IN('document_processing','document_input') AND state='running' RETURNING kind`, job, lease).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // The job no longer runs under this lease; nothing to retire.
+	}
+	if err == nil && kind == "document_processing" {
+		_, err = tx.Exec(ctx, `UPDATE documents.processing SET state='failed',status_code=$2,updated_at=clock_timestamp() WHERE job_id=$1 AND state IN('pending','running')`, job, code)
 	}
 	if err != nil {
 		return err

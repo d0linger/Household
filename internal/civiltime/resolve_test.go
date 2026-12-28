@@ -35,3 +35,44 @@ func TestResolvePreservesExplicitFoldAndGapPolicy(t *testing.T) {
 		t.Fatal("ambiguous clock form accepted")
 	}
 }
+
+func TestResolveWallKeepsSecondsInThePolicy(t *testing.T) {
+	// Monrovia moved from -0:44:30 to GMT at 1972-01-07 00:00 local time: the
+	// wall times from 00:00:00 to 00:44:29 that day do not exist, so the gap
+	// ends inside a minute.
+	for _, tc := range []struct{ name, zone, wall, want, policy string }{
+		{"after a gap that ends inside a minute", "Africa/Monrovia", "1972-01-07T00:44:40", "1972-01-07T00:44:40Z", "exact"},
+		{"inside a gap that ends inside a minute", "Africa/Monrovia", "1972-01-07T00:44:20", "1972-01-07T01:28:50Z", "gap_forward"},
+		{"autumn fold", "Europe/Vienna", "2026-10-25T02:30:15", "2026-10-25T00:30:15Z", "fold_earlier"},
+		{"spring gap", "Europe/Vienna", "2026-03-29T02:30:15", "2026-03-29T01:30:15Z", "gap_forward"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			location, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wall, err := time.Parse("2006-01-02T15:04:05", tc.wall)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, policy, err := ResolveWall(wall, location)
+			if err != nil || got.Format(time.RFC3339Nano) != tc.want || policy != tc.policy {
+				t.Fatalf("ResolveWall(%s, %s) = %v %q %v, want %s %q", tc.wall, tc.zone, got, policy, err, tc.want, tc.policy)
+			}
+		})
+	}
+	t.Run("reads the wall fields and drops the fraction", func(t *testing.T) {
+		location, err := time.LoadLocation("Africa/Monrovia")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wall := time.Date(1972, time.January, 7, 0, 44, 40, 500, time.FixedZone("elsewhere", 3600))
+		got, policy, err := ResolveWall(wall, location)
+		if err != nil || got.Format(time.RFC3339Nano) != "1972-01-07T00:44:40Z" || policy != "exact" {
+			t.Fatal(got, policy, err)
+		}
+	})
+	if _, _, err := ResolveWall(time.Now(), nil); err == nil {
+		t.Fatal("missing zone accepted")
+	}
+}

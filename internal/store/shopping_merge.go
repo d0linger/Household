@@ -14,7 +14,7 @@ import (
 
 // mergeShoppingItems keeps the reviewed survivor. The action already owns its
 // row; NOWAIT on subsequent locks makes opposite selections retry, not deadlock.
-func (s *Store) mergeShoppingItems(ctx context.Context, tx pgx.Tx, id auth.Identity, survivor, data Record) ([]byte, error) {
+func (s *Store) mergeShoppingItems(ctx context.Context, tx pgx.Tx, id auth.Identity, survivor, data Record, generation int64) ([]byte, error) {
 	otherID := String(data["other_id"])
 	if !value.ValidUUID(otherID) || otherID == String(survivor["id"]) {
 		return nil, Invalid{"Zwei unterschiedliche Artikel auswählen"}
@@ -78,6 +78,10 @@ func (s *Store) mergeShoppingItems(ctx context.Context, tx pgx.Tx, id auth.Ident
 		return nil, err
 	}
 	if _, err = tx.Exec(ctx, "DELETE FROM core.search_documents WHERE household_id=$1 AND module_id='shopping' AND resource_type='items' AND resource_id=$2", id.HouseholdID, otherID); err != nil {
+		return nil, err
+	}
+	// Like every other item delete, the merged-away item announces its removal.
+	if err = emitShoppingDeletion(ctx, tx, id, "items", other, generation); err != nil {
 		return nil, err
 	}
 	result, err := decode(raw)

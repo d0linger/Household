@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,28 @@ func ArchiveName(id string) string {
 		return ""
 	}
 	return "household-" + at.Format("2006-01-02T15-04-05Z") + "-" + id[:36] + ".tar.age"
+}
+
+// ValidateWorkDirectory rejects a relative HOUSEHOLD_BACKUP_WORK. Each process
+// resolves it on its own, so a relative value would name another folder in
+// every working directory and split the restore lock and journal.
+func ValidateWorkDirectory() error {
+	return requireAbsolute("HOUSEHOLD_BACKUP_WORK")
+}
+
+// ExchangeSettingIgnored reports a relative HOUSEHOLD_BACKUP_EXCHANGE. The
+// web app and the backup service both ignore it and use the default folder,
+// so uploads, imports and cleanup keep meeting in one place; the backup
+// service warns about it at start.
+func ExchangeSettingIgnored() bool {
+	return requireAbsolute("HOUSEHOLD_BACKUP_EXCHANGE") != nil
+}
+
+func requireAbsolute(name string) error {
+	if dir := os.Getenv(name); dir != "" && !filepath.IsAbs(dir) {
+		return fmt.Errorf("%s must be an absolute path", name)
+	}
+	return nil
 }
 
 // ExchangeDirectory contains encrypted imports and short-lived downloads only.

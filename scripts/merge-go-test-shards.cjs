@@ -32,6 +32,8 @@ function validateAndMerge(shards, expectedSource, expectedControlled) {
   const seenShards = new Set(), executed = new Set(), inputs = [];
   let reference, definitions, merged;
   for (const artifact of shards) {
+    // The profile is read once: the bytes whose hash is checked are the bytes parsed.
+    const coverage = artifact.coverage;
     const inventory = JSON.parse(artifact.inventory), result = JSON.parse(artifact.result);
     validateInventory(inventory);
     if (!reference) reference = inventory;
@@ -40,7 +42,7 @@ function validateAndMerge(shards, expectedSource, expectedControlled) {
     if (expectedSource && canonical(inventory.source) !== canonical(expectedSource)) throw Error('Artifact source/commit differs from current checkout');
     if (result.schema !== 1 || result.shards !== SHARDS || !Number.isInteger(result.shard) || result.shard < 0 || result.shard >= SHARDS || seenShards.has(result.shard) || result.exitCode !== 0) throw Error('Missing/duplicate/failed shard result');
     seenShards.add(result.shard);
-    if (result.inventoryDigest !== inventory.digest || result.sourceDigest !== inventory.source.digest || result.commit !== inventory.source.commit || result.inventorySha256 !== sha(artifact.inventory) || result.discoverySha256 !== sha(artifact.discovery) || result.testsSha256 !== sha(artifact.tests) || result.coverageSha256 !== sha(artifact.coverage)) throw Error('Shard evidence hash/source binding differs');
+    if (result.inventoryDigest !== inventory.digest || result.sourceDigest !== inventory.source.digest || result.commit !== inventory.source.commit || result.inventorySha256 !== sha(artifact.inventory) || result.discoverySha256 !== sha(artifact.discovery) || result.testsSha256 !== sha(artifact.tests) || result.coverageSha256 !== sha(coverage)) throw Error('Shard evidence hash/source binding differs');
     inputs.push({shard: result.shard, inventorySha256: result.inventorySha256, discoverySha256: result.discoverySha256, testsSha256: result.testsSha256, atomicCoverageSha256: result.coverageSha256});
     const listed = discoverEvents(jsonLines(artifact.discovery));
     if (canonical(listed.packages) !== canonical(inventory.packages) || canonical(listed.tests) !== canonical(inventory.tests)) throw Error('Actual discovery differs from claimed full inventory');
@@ -52,7 +54,7 @@ function validateAndMerge(shards, expectedSource, expectedControlled) {
       if (executed.has(name)) throw Error('Test identity executed more than once');
       executed.add(name);
     }
-    const blocks = parseCoverage(artifact.coverage, inventory);
+    const blocks = parseCoverage(coverage, inventory);
     const blockDefinitions = [...blocks].map(([key, value]) => [key, value.statements]).sort(([a], [b]) => a.localeCompare(b, 'en'));
     if (!definitions) { definitions = blockDefinitions; merged = blocks; }
     else {
@@ -69,6 +71,11 @@ function validateAndMerge(shards, expectedSource, expectedControlled) {
     commit: reference.source.commit, gitDirty: reference.source.dirty, target: reference.go, settings: reference.settings,
     inputs: inputs.sort((a, b) => a.shard - b.shard), blockDefinitionsSha256: sha(canonical(definitions)), coverage: summarize(profile)}};
 }
+
+// A shard's raw atomic profile lists every instrumented block once per test
+// package, so it grows with packages times blocks; 64 MiB no longer held it.
+// Profiles are read one shard at a time, so this bounds the memory as well.
+const COVERAGE_LIMIT = 256 << 20;
 
 function readEvidence(directory, name, limit) {
   const filename = path.join(directory, name), stat = fs.lstatSync(filename);
@@ -87,7 +94,7 @@ function main(args) {
   const artifacts = names.map(name => {
     const directory = path.join(input, name), stat = fs.lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('Invalid shard artifact directory');
-    const artifact = {inventory: readEvidence(directory, 'inventory.json', 8 << 20), result: readEvidence(directory, 'result.json', 8 << 20), discovery: readEvidence(directory, 'discovery.jsonl', 128 << 20), tests: readEvidence(directory, 'tests.jsonl', 128 << 20), coverage: readEvidence(directory, 'coverage.out', 64 << 20)};
+    const artifact = {inventory: readEvidence(directory, 'inventory.json', 8 << 20), result: readEvidence(directory, 'result.json', 8 << 20), discovery: readEvidence(directory, 'discovery.jsonl', 128 << 20), tests: readEvidence(directory, 'tests.jsonl', 128 << 20), get coverage() { return readEvidence(directory, 'coverage.out', COVERAGE_LIMIT); }};
     if (JSON.parse(artifact.result).shard !== Number(name.slice('go-test-shard-'.length))) throw Error('Artifact directory/shard identity differs');
     return artifact;
   });

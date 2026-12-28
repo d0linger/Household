@@ -26,3 +26,21 @@ test('an unreadable checkout or list answer never surfaces a raw parse error',as
  // Every JSON read in the list and checkout scripts tolerates a non-JSON proxy page.
  for(const file of ['shopping.js','shopping-checkout.js'])for(const match of read(file).matchAll(/\.json\(\)(\.catch)?/g))assert.ok(match[1],file+' reads JSON without a fallback');
 });
+test('an aborted list read stays silent, while an unreadable list answer still says so',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping.js'),'utf8');
+ const start=source.search(/  async function load\(reset=false,quiet=false[,)]/),end=source.indexOf('  async function showConflict(');assert.ok(start>0&&end>start,'List load exists');
+ const run=async body=>{
+  const said=[],button=()=>({disabled:false,hidden:false});
+  const context={busy:false,resetRequested:false,cursor:'',history:[],controller:null,revision:0,loading:false,refresh:button(),more:button(),previous:button(),filter:{value:''},listID:'list-1',generation:3,page:null,records:[],nextCursor:'',previousSignature:'',delay:15000,
+   AbortController,URLSearchParams,announce:text=>said.push(text),render(){},_householdText_shopping_js:text=>text,
+   fetch:async()=>({ok:true,status:200,json:body})};
+  vm.createContext(context);vm.runInContext(source.slice(start,end)+'\nthis.load=load;',context);await context.load();
+  return {said,delay:context.delay,loading:context.loading};
+ };
+ // A newer load aborts the older one while its body streams: the browser rejects that read with an AbortError.
+ const aborted=await run(async()=>{throw new DOMException('The operation was aborted.','AbortError');});
+ assert.deepEqual(aborted,{said:['Liste wird aktualisiert …'],delay:15000,loading:false},'An aborted read shows no false load error');
+ const proxy=await run(async()=>JSON.parse('<html>Bad gateway</html>'));
+ assert.deepEqual(proxy.said,['Liste wird aktualisiert …','Liste konnte nicht geladen werden. Deine Eingaben bleiben erhalten.']);assert.equal(proxy.delay,30000);
+});

@@ -251,6 +251,19 @@ FROM configured c LEFT JOIN LATERAL (SELECT ended,failed FROM (
      AND (c.label IS NULL OR c.label=CASE WHEN $1='local' THEN j.local_label ELSE j.offsite_label END)
   ) attempts ORDER BY ended DESC LIMIT 1) latest ON true`
 
+// CurrentRepository matches a backup run r of the repository the service
+// reports for the run's kind (core.backup_settings), by the same label rule as
+// HealthQuery: runs of a replaced repository do not match, and before the
+// service reported a label every run matches.
+const CurrentRepository = `coalesce(r.repository_reference=(SELECT CASE WHEN r.repository_kind='local' THEN b.local_label ELSE b.offsite_label END
+  FROM core.backup_settings b LIMIT 1),true)`
+
+// ProbeCheck matches a backup run r of a current repository whose verified_at
+// proves a trial restore. An archive upload records its own validation as
+// verified_at=finished_at; that checks no existing restore point of this
+// installation, but a later trial restore of the uploaded point does.
+const ProbeCheck = `r.verified_at IS NOT NULL AND NOT (r.verified_at=r.finished_at AND ` + ImportedRun + `) AND ` + CurrentRepository
+
 // ProbeStale reports whether the restore probe is older than its interval
 // plus one day. A disabled probe still counts as stale after 30 days: module
 // purge requires a backup verified within seven days.
@@ -261,6 +274,14 @@ func ProbeStale(now time.Time, intervalDays int, lastVerified *time.Time) bool {
 	}
 	return lastVerified == nil || now.Sub(*lastVerified) > time.Duration(limit)*24*time.Hour
 }
+
+// RepositoryLock is the PostgreSQL advisory lock key of backup repository
+// work. The backup service holds it exclusively for every backup, offsite
+// copy, restore check and restore, and a module purge takes it before it
+// truncates. The worker's transactions that remove upload files take it
+// shared and skip their turn while repository work runs, so a backup always
+// finds the upload files its database snapshot lists.
+const RepositoryLock int64 = 721607137
 
 var snapshotID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 

@@ -184,7 +184,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     try{
       const params=new URLSearchParams({cursor,q:filter.value.trim()});
       const response=await fetch('/api/v1/shopping/lists/'+listID+'/items?'+params,{headers:{Accept:'application/json'},signal:controller.signal});
-      const result=await response.json().catch(()=>null);if(!response.ok||!result)throw new Error(result?.error||_householdText_shopping_js("Liste konnte nicht geladen werden."));
+      // A newer load aborts this one, also while its body streams: that read rejects with an AbortError, which stays
+      // silent below instead of turning into a false load error.
+      const result=await response.json().catch(error=>{if(error?.name==='AbortError')throw error;return null;});if(!response.ok||!result)throw new Error(result?.error||_householdText_shopping_js("Liste konnte nicht geladen werden."));
       if(result.generation!==generation)throw new Error(_householdText_shopping_js("Der Modulstand hat sich geändert. Seite neu öffnen."));
       if(current!==revision)return;
       page=result;records=result.records;nextCursor=result.next_cursor;

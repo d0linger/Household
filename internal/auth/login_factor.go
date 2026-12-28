@@ -39,7 +39,10 @@ func startLoginFactor(ctx context.Context, tx pgx.Tx, uid string, version int64,
 func lockLoginAccount(ctx context.Context, tx pgx.Tx, uid string) (context.Context, string, int64, error) {
 	var household, hash string
 	var version int64
-	if err := tx.QueryRow(ctx, "SELECT h.id FROM core.households h JOIN core.memberships m ON m.household_id=h.id WHERE m.user_id=$1 AND m.inactive_at IS NULL FOR SHARE OF h", uid).Scan(&household); err != nil {
+	// The key-share lock still waits for every exclusive household barrier
+	// holder (module changes, purge, security rotation), but not for a backup
+	// snapshot, which only keeps explicit mutations out (FOR NO KEY UPDATE).
+	if err := tx.QueryRow(ctx, "SELECT h.id FROM core.households h JOIN core.memberships m ON m.household_id=h.id WHERE m.user_id=$1 AND m.inactive_at IS NULL FOR KEY SHARE OF h", uid).Scan(&household); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ctx, "", 0, ErrCredentials
 		}

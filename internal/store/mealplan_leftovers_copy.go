@@ -68,7 +68,7 @@ func copyPlanningLeftovers(ctx context.Context, tx pgx.Tx, id auth.Identity, old
 		return err
 	}
 	if len(sources) > planningMealLimit*planningComponentLimit {
-		return Invalid{"Mehr als420 Restequellen in der Kopierwoche"}
+		return Invalid{"Mehr als 420 Restequellen in der Kopierwoche"}
 	}
 	for _, source := range sources {
 		newSource := value.UUID()
