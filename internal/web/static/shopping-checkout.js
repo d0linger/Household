@@ -191,7 +191,9 @@ if(typeof document!=='undefined')(() => {
     const sent=pending;if(busy||!sent)return false;busy=true;lockConfirm(true);
     try{const result=await request(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':sent.key},body:sent.signature});unclear=false;pending=null;completed(result);return true;}
     catch(error){
-      if(globalThis.HouseholdPending?.outcome(error)==='unclear'){if(!unclear){unclear=true;HouseholdPending.slipUnclear($('#checkout-review'),()=>sendPending());}return false;}
+      // Once an answer was lost, a failed retry settles nothing either: the slip and the lock stay until a definite answer.
+      const outcome=globalThis.HouseholdPending?.outcome(error);
+      if(outcome==='unclear'||unclear&&outcome==='failed'){if(!unclear){unclear=true;HouseholdPending.slipUnclear($('#checkout-review'),()=>sendPending());}return false;}
       unclear=false;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);return true;
     }
     finally{busy=false;if(!unclear)lockConfirm(false);}

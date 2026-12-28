@@ -260,11 +260,14 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     try{
       const result=await mutate(actionURL(row),{checked:write.checked},write.version,write.key);
       writes.delete(row.id);stopLoad();
-      const index=records.findIndex(item=>item.id===row.id),before=index>=0?records[index]:row;
-      const updated={...before,checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version};
-      if(index>=0)records[index]=updated;
-      if(page&&Boolean(before.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
-      if(write.checked&&Boolean(updated.checked_at))pin(row.id);else unpin(row.id);
+      // The answer changes only a loaded row that is not newer than it: a reload may already show a later version,
+      // and for a row outside the loaded records the reconciliation below brings the count.
+      const index=records.findIndex(item=>item.id===row.id),current=index>=0?records[index]:null,newer=Boolean(current)&&Number(current.version)>Number(result.version);
+      if(current&&!newer){
+        const updated={...current,checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version};records[index]=updated;
+        if(page&&Boolean(current.checked_at)!==Boolean(updated.checked_at))page.completed+=updated.checked_at?1:-1;
+      }
+      if(write.checked&&Boolean(result.checked_at)&&!newer)pin(row.id);else unpin(row.id);
       if(conflictOwner===row.id)closeConflict();render();settledAt.set(row.id,performance.now());
       // A change started from the conflict panel or an undo returns focus to its item, unless focus moved on.
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
@@ -272,8 +275,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       // One quiet reconciliation once the last write has settled (progress, estimate, order).
       if(!saving())void load(false,true,true);
     }catch(error){
-      const outcome=globalThis.HouseholdPending?.outcome(error);
-      if(outcome){write.state=outcome;render();announce(write.name+': '+HouseholdPending.label(outcome));}
+      // A write that was once unclear stays unclear through a failed resend: it may already be saved.
+      const outcome=globalThis.HouseholdPending?.outcome(error);if(outcome==='unclear')write.unclear=true;
+      if(outcome){const shown=write.unclear?'unclear':outcome;write.state=shown;render();announce(write.name+': '+HouseholdPending.label(shown));}
       else{writes.delete(row.id);render();if(error.status===409)await showConflict(row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
     }
     finally{if(resetRequested&&!saving())void load();schedule();}
@@ -330,7 +334,8 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         if(unchanged&&$('#shopping-entry').open)input.focus();
       }
       catch(error){
-        unclear=globalThis.HouseholdPending?.outcome(error)==='unclear';if(unclear)pending.unclear=true;
+        // An add that was once unclear stays unclear through a failed resend of the same request.
+        const outcome=globalThis.HouseholdPending?.outcome(error);unclear=outcome==='unclear'||Boolean(pending?.unclear)&&outcome==='failed';if(unclear)pending.unclear=true;
         errorBox.textContent=unclear?_householdText_shopping_js("Nicht bestätigt: Der Artikel wurde vielleicht schon hinzugefügt. Deine Eingaben bleiben erhalten; unverändert erneut hinzufügen legt ihn nicht doppelt an."):error.message+_householdText_shopping_js(" Deine Eingaben bleiben erhalten.");
         errorBox.hidden=false;errorBox.focus();
       }

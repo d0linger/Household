@@ -3694,7 +3694,7 @@ The Werkbank branch (`feat/werkbank-redesign` at 8468077) merged with frontend b
 
 ### Local review of the merged Werkbank branch (2026-12-28)
 
-Gemini did not run: its CLI needs a browser sign-in. The local CodeRabbit review of 1bb7070 against 60c5691 covered 121 files and found four issues. All four are fixed, each with a test that fails without the fix:
+Gemini did not run: its CLI needs a browser sign-in. The local CodeRabbit review of 1bb7070 against 60c5691 covered 121 files and found four issues. All four are fixed, each with a test that fails without the fix; the two Today findings share one fix:
 
 - **Appearance during a required password change:** that page uses the public layout without the navigation tray, so it had no appearance dialog. It now renders the public dialog, and `TestPagesRenderOneAppearanceControl` has a case for it.
 - **Today after an ended session:** a completion refused with 401 reloads nothing. The row stayed struck through as pending, and the sign-in link stayed inside a hidden notice. The row now repaints as open, and the notice with its link shows.
@@ -3716,3 +3716,24 @@ Browser checks ran locally against the task-owned review server:
 - `browser-cooking-check`: 199 checks and 20 accessibility scans.
 
 All passed. Run against the unfixed scripts, each of the three new behavior checks failed.
+
+The third local round on 4fd755a found five issues. Before fixing them, every code path with the same pattern was checked, and four more places had the same defect. All are fixed:
+
+- **Shopping write order:** a check or reopen answer that arrived after a reload had shown a newer version replaced that version. The answer now changes only a loaded row that is not newer than itself. For a row outside the loaded records, the reconciliation brings the completion count, so the count can no longer go negative.
+- **A failed retry after a lost answer:** an earlier request may already be saved, so a later 5xx answer settles nothing. The cooking stock booking, the shopping checkout, shopping item writes, shopping adds and Today completions now stay unclear through such a retry. The cooking finish was fixed in round 2. The chores workspace already behaved this way, and fuel keeps any failed execution unclear.
+- **Recovered fuel confirmation:** after a reload, a confirmed capture has no capture row, so its kind is unknown. Its receipt stays generic and links no fill-up history, because it may have been a photo reading.
+- **Expense first line:** a category chosen before the total now follows the total once it is entered.
+
+New browser checks cover:
+
+- the write order, a failed Today resend and the recovered fuel confirmation (new flows sections);
+- a category chosen before the total (in `expense-single`);
+- a failed retry in the cooking stock and checkout checks.
+
+They ran against the task-owned review server:
+
+- the flows sections: 38 checks and 3 axe scans;
+- `browser-cooking-stock-check`: 38 checks;
+- `browser-shopping-checkout-check`: 46 checks.
+
+All passed. These new checks were not run against the unfixed scripts.

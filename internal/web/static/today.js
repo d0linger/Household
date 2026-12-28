@@ -103,7 +103,9 @@ const _householdText_today_js=(source,...args)=>{
     // While Today is hidden its sections are empty; nothing naming a task is written then.
     if(status>=200&&status<300){held.delete(write.id);if(visible){announce(tr('%s ist erledigt.',write.title),false);load({quiet:true});}return;}
     const outcome=globalThis.HouseholdPending?.outcome({status})??(status===0||status===502||status===504?'unclear':status>=500?'failed':null);
-    if(outcome){write.state=outcome;const unclear=outcome==='unclear';
+    // A completion that was once unclear stays unclear through a failed resend: it may already be saved.
+    if(outcome==='unclear')write.unclear=true;
+    if(outcome){write.state=write.unclear?'unclear':outcome;const unclear=write.state==='unclear';
       if(taskRow(write.id)){repaint(write);if(visible)announce(unclear?tr('%s: nicht bestätigt, vielleicht schon gespeichert.',write.title):tr('%s: nicht gespeichert.',write.title),false);}
       else announce(unclear?tr('Eine Erledigung ist nicht bestätigt und vielleicht schon gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'):tr('Eine Erledigung wurde nicht gespeichert. Sobald die Übersicht wieder lädt, kannst du sie erneut senden.'),true,'unsent');return;}
     // Refusals are final: the write is dropped and the visible message names no task, so nothing private stays if Today clears.

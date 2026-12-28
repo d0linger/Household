@@ -510,6 +510,34 @@ async function checkFuelCapture(page) {
   await page.setViewportSize(desktop);
 }
 
+// Found by review: a confirmation recovered after a reload has no capture row, so its kind is unknown and the
+// receipt stays generic instead of calling a possible photo reading a saved fill-up.
+async function checkFuelRecoveredCapture(page) {
+  const {rows} = await fuelVehicle(page);
+  const vehicle = rows[0].id;
+  await page.goto(base + '/m/fuel/workspace/capture?vehicle=' + vehicle);
+  await fuelCaptureReady(page, vehicle);
+  const locator = await page.evaluate(async vehicle => {
+    const generation = Number((await fetch('/api/v1/fuel/module?pane=capture&vehicle=' + vehicle).then(r => r.json())).context.generation);
+    const storageKey = 'household.fuel.pending.v1.' + document.body.dataset.household + '.' + document.body.dataset.user, key = crypto.randomUUID();
+    sessionStorage.setItem(storageKey, JSON.stringify({key, generation, action: 'capture.confirm', vehicle_id: vehicle}));
+    return {key, storageKey};
+  }, vehicle);
+  const status = route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({state: 'complete', result: {operation_id: crypto.randomUUID(), action: 'capture.confirm', message: 'Vorgang angenommen.'}})});
+  const statusURL = '**/api/v1/fuel/module/operations/' + locator.key + '*';
+  await page.route(statusURL, status);
+  try {
+    await page.reload();
+    await page.locator('#fm-uncertain:not([hidden])').waitFor();
+    await page.locator('#fm-operation-status').click();
+    await page.locator('#fm-receipt:not([hidden])').waitFor();
+    must(await page.locator('#fm-receipt-title').innerText() === 'Angenommener Vorgang' && await page.locator('#fm-receipt [data-fm-history]').count() === 0, 'A recovered capture confirmation of unknown kind keeps the generic receipt without the fill-up history link');
+  } finally {
+    await page.unroute(statusURL, status);
+    await page.evaluate(storageKey => sessionStorage.removeItem(storageKey), locator.storageKey);
+  }
+}
+
 async function checkFuelSuggestions(page) {
   // No local OCR on this host: the capture job and its proposal are stubbed with the server's shape
   // (store/fuel_module_read.go capture_jobs projection + suggestions); nothing is saved in this section.
@@ -646,6 +674,15 @@ async function checkExpenseSingle(page) {
       await page.locator('#expense-amount').fill(amount('60,00'));
       must(await line.inputValue() === amount('20,00') && await row.locator('[id$="-follow"]').count() === 0, 'An edited line keeps its own amount (' + label + ')');
       if (!de) must(await noOverflow(page), 'No horizontal overflow at 390 px');
+      // Found by review: a category chosen before the total is entered still follows it.
+      await page.goto(base + '/m/expenses/editor');
+      await page.locator('#expense-add-line').click();
+      await dialog.getByRole('searchbox').fill(category.name);
+      await dialog.getByRole('button', {name: de ? 'Suchen' : 'Search', exact: true}).click();
+      await dialog.locator('#expense-category-choice').selectOption(category.id);
+      await dialog.getByRole('button', {name: de ? 'Kategorie übernehmen' : 'Apply category', exact: true}).click();
+      await page.locator('#expense-amount').fill(amount('12,30'));
+      must(await line.inputValue() === amount('12,30') && await row.locator('[id$="-follow"]').isVisible(), 'A line added before the total follows it once entered (' + label + ')');
     }
   } finally {
     await setLocale(page, 'de');
@@ -939,6 +976,52 @@ async function checkShoppingStaleRow(page) {
   await axe(page, 'shopping row settled by a reload, desktop de');
 }
 
+// Found by review: an answer that arrives after a reload showed a newer version leaves that version in place, and a
+// write that was once unclear stays unclear when its resend fails with a server error.
+async function checkShoppingWriteOrder(page) {
+  const suffix = Date.now().toString(36), eggs = 'Eier ' + suffix, flour = 'Mehl ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Reihenfolge ' + suffix, [{name: eggs}, {name: flour}]);
+  const {check, row, open} = shoppingPage(page, fixture);
+  const reloaded = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items');
+  const other = (id, checked) => page.evaluate(async ({id, checked, generation}) => {
+    const item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
+    const response = await fetch('/api/v1/m/shopping/items/' + id + '/actions/check', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {checked}, version: Number(item.version), generation})});
+    if (!response.ok) throw Error(await response.text());
+  }, {id, checked, generation: fixture.generation});
+  await open();
+  // The check is saved, its answer waits; meanwhile another person reopens the item and a reload shows that.
+  let release, saved;
+  const held = new Promise(resolve => { release = resolve; }), onServer = new Promise(resolve => { saved = resolve; });
+  let first = true;
+  const late = async route => { if (!first) return route.continue(); first = false; const answer = await route.fetch(); saved(); await held; await route.fulfill({response: answer}).catch(() => {}); };
+  const url = id => '**/api/v1/m/shopping/items/' + id + '/actions/check';
+  await page.route(url(fixture.items[eggs]), late);
+  await check(eggs).click();
+  await onServer;
+  await other(fixture.items[eggs], false);
+  const landed = reloaded();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await landed;
+  const answered = page.waitForResponse(response => response.url().endsWith('/' + fixture.items[eggs] + '/actions/check') && response.request().method() === 'POST');
+  release();
+  await answered;
+  await page.waitForFunction(() => !document.querySelector('#shopping-items .is-pending'));
+  await page.waitForTimeout(500);
+  must(await check(eggs).getAttribute('aria-pressed') === 'false', 'A late answer for an older version leaves the newer reopened row open');
+  await page.unroute(url(fixture.items[eggs]), late);
+  // An answer lost after the save leaves the row unconfirmed; a resend that fails with 503 keeps it so.
+  const lost = route => route.abort('failed');
+  await page.route(url(fixture.items[flour]), lost, {times: 1});
+  await check(flour).click();
+  const resend = page.locator('[data-shopping-retry="' + fixture.items[flour] + '"]');
+  await resend.waitFor();
+  const failOnce = route => route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})});
+  await page.route(url(fixture.items[flour]), failOnce, {times: 1});
+  await resend.click();
+  await page.waitForFunction(id => document.querySelector('[data-shopping-retry="' + id + '"]') && !document.querySelector('#shopping-items .is-pending'), fixture.items[flour]);
+  must((await row(flour).innerText()).includes('Nicht bestätigt. Vielleicht schon gespeichert.') && !(await row(flour).innerText()).includes('Nicht gespeichert.'), 'A failed resend of an unconfirmed write stays unconfirmed: ' + (await row(flour).innerText()).replace(/\s+/g, ' '));
+}
+
 // Review of 12954f4, finding 8: choosing a vehicle gives a new entry that vehicle's counter even when other fields
 // were already filled in, and keeps what was typed.
 async function checkFuelCounterFollows(page) {
@@ -1064,6 +1147,19 @@ async function checkTodayUnsentBeyond(page) {
     await refused;
     await row(fifth).getByRole('button', {name: title(fifth) + ' als erledigt markieren', exact: true}).waitFor();
     must(!(await row(fifth).evaluate(li => li.classList.contains('today-task-held'))) && await page.locator('#today-error').isVisible() && await page.locator('#today-login').isVisible(), 'A completion refused for an ended session reads as open again and shows the sign-in link');
+    // Found by review: an unconfirmed completion stays unconfirmed when its resend fails with a server error.
+    const sixth = ids[5];
+    answers.push(0, 503);
+    const lostAnswer = page.waitForEvent('requestfailed', request => request.url().endsWith('/' + sixth));
+    await hold(sixth);
+    await lostAnswer;
+    const resend = row(sixth).getByRole('button', {name: 'Erneut senden: ' + title(sixth), exact: true});
+    await resend.waitFor();
+    const failedResend = page.waitForResponse(response => response.url().endsWith('/' + sixth) && response.status() === 503);
+    await resend.click();
+    await failedResend;
+    await resend.waitFor();
+    must((await row(sixth).locator('.today-task-note').textContent()) === 'Nicht bestätigt. Vielleicht schon gespeichert.', 'A failed resend of an unconfirmed completion stays unconfirmed with "Erneut senden"');
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);
@@ -1081,10 +1177,12 @@ const sections = {
   'shopping-timeout': checkShoppingTimeout,
   'shopping-double-tap': checkShoppingDoubleTap,
   'shopping-stale-row': checkShoppingStaleRow,
+  'shopping-write-order': checkShoppingWriteOrder,
   'fuel-counter-follows': checkFuelCounterFollows,
   'today-unsent-beyond': checkTodayUnsentBeyond,
   'fuel-capture': checkFuelCapture,
   'fuel-suggestions': checkFuelSuggestions,
+  'fuel-recovered-capture': checkFuelRecoveredCapture,
   'chores-series': checkChoresSeries,
   'expense-single': checkExpenseSingle,
   'today-layout': checkTodayLayout,

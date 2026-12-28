@@ -81,6 +81,12 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isDisabled(),'The reviewed form stays locked until the outcome is known');
   must(await page.evaluate(()=>innerWidth>760||[...document.querySelectorAll('#checkout-confirm-form>.actions>button')].every(button=>button.getBoundingClientRect().height<=64)),'Stacked slip actions keep their natural height on phones');
   await capture('checkout-unclear-mobile-dark');
+  // Found by review: the purchase may already be saved, so a repeat that fails with 503 keeps the slip and the lock.
+  let failRepeat=true;const failOnce=route=>{if(route.request().method()==='POST'&&failRepeat){failRepeat=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Dienst vorübergehend nicht verfügbar."}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',failOnce);
+  const failedRepeat=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===503);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await failedRepeat;
+  await page.waitForFunction(()=>document.querySelector('#checkout-review .slip-unclear button')?.getAttribute('aria-busy')!=='true');
+  must(await unclear.count()===1&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A failed repeat keeps the unclear slip and the locked form');
+  await page.unroute('**/api/v1/shopping/lists/*/checkout',failOnce);
   const repeated=page.waitForRequest(request=>request.url().endsWith('/checkout')&&request.method()==='POST');await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();const again=await repeated;
   must(lostKey&&again.headers()['idempotency-key']===lostKey&&again.postData()===lostBody,'The repeat sends the same idempotency key and byte-identical body');await page.locator('#checkout-completed:not([hidden])').waitFor();
   must(await page.locator('#checkout-completed').evaluate(el=>el===document.activeElement),'Completed checkout receives keyboard focus');

@@ -223,7 +223,10 @@ const _householdText_expense_editor_js = (source, ...args) => { const i18n = glo
     if(!canEdit()||choice.dataset.referenceState!=='ready'||!uuid(choice.value)||!event.currentTarget.reportValidity())return;
     let line=state.lines.find(line=>line.key===state.categoryKey);
     // F-N13: the first line of a new allocation takes the whole amount and follows it until edited or joined.
-    if(!line){if(state.lines.length>=100)return;line={key:crypto.randomUUID(),id:'',version:0,amount_eur:'',note:''};const minor=state.lines.length?null:values.euroMinor(controls.amount_eur.value);if(minor!==null&&minor!==0n){line.amount_eur=values.minorText(String(minor));line.derived=true;}for(const other of state.lines)other.derived=false;state.lines.push(line);}
+    if(!line){if(state.lines.length>=100)return;line={key:crypto.randomUUID(),id:'',version:0,amount_eur:'',note:''};if(!state.lines.length){
+      // It follows the total even before one is entered; only the copy of the amount waits for a total.
+      const minor=values.euroMinor(controls.amount_eur.value);line.derived=true;if(minor!==null&&minor!==0n)line.amount_eur=values.minorText(String(minor));}
+    for(const other of state.lines)other.derived=false;state.lines.push(line);}
     line.category_id=choice.value;line.label=choice.selectedOptions[0].textContent;line.archived=false;line.missing=false;
     state.returnFocus=null;picker.close();dirty();renderLines(`expense-line-${line.key}-amount`);
   });
