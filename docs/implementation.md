@@ -4128,3 +4128,16 @@ Checks:
 - `npm test` passed.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4 and 1 defects.
+
+## Werkbank redesign: review round 19 (2026-12-28)
+
+The local CodeRabbit review of d75388f, against `dev` at 013c28f, found one defect:
+
+- **Fuel, rounding hint below the shown precision:** the redesign shows the rounding and mismatch warnings in plain language with six decimals and no longer shows the exact fraction. A nonzero difference below that, such as 1/10000000000 Cent for quantity 1.000001 and unit price 0.999999, read as "0 Cent". `roundingCents()` now shows such a difference as "weniger als 0,000001" (English "less than 0.000001"); an exact zero stays 0. The English entry was added and the catalog rebuilt.
+
+Checks:
+
+- A new unit test covers German and English, negative differences, an exact zero and visible differences. It failed with only the bound removed.
+- Passed: `fuel-capture` and `fuel-suggestions` (76 checks, 5 axe scans), `npm test` (726 tests) and the localization check. The first browser run stopped before any check because the fixture's audit-trigger setup timed out; the rerun passed.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4, 1 and 1 defects.

@@ -159,3 +159,20 @@ test('OCR odometer candidates show a decimal reading with the page decimal separ
  globalThis.HouseholdI18n={language:()=>'en',t:source=>source};
  try{assert.equal(V.exact('123.456'),'123.456');}finally{delete globalThis.HouseholdI18n;}
 });
+// Found by review: the plain-language rounding hint shows six decimals. A nonzero difference below that is not shown as
+// "0 Cent": it reads as less than the smallest shown step, in the page's language.
+test('Fuel rounding hint keeps a nonzero difference below the shown precision',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const line=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8').split('\n').find(text=>text.trimStart().startsWith('function roundingCents('));
+ assert.ok(line,'roundingCents exists');
+ for(const language of ['de','en']){
+  const context={globalThis:{HouseholdI18n:{language:()=>language}},_householdText_fuel_module_js:(text,value)=>text.replace('%s',value)};
+  vm.createContext(context);vm.runInContext(line+'\nthis.roundingCents=roundingCents;',context);
+  const comma=language==='de';
+  assert.equal(context.roundingCents('0.000000','1/10000000000'),'weniger als '+(comma?'0,000001':'0.000001'),'A tiny nonzero difference is bounded');
+  assert.equal(context.roundingCents('-0.000000','-1/10000000000'),'weniger als '+(comma?'0,000001':'0.000001'),'A tiny negative difference is bounded too');
+  assert.equal(context.roundingCents('0.000000','0'),'0','An exact zero stays zero');
+  assert.equal(context.roundingCents('0.400000','2/5'),comma?'0,4':'0.4','A visible difference is shown without trailing zeros');
+  assert.equal(context.roundingCents('-12.000000','-12'),'12','A whole difference is shown as such');
+ }
+});

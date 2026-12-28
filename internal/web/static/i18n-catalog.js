@@ -8501,6 +8501,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Weiteres Register": "Another register",
   "Weiteres Register anlegen": "Create another register",
   "Weiterkochen": "Continue cooking",
+  "weniger als %s": "less than %s",
   "Wenn Text „": "If text contains “",
   "Wer hat was geändert? Die Historie deines Haushalts.": "Who changed what? Your household's history.",
   "Werkzeuge": "Tools",

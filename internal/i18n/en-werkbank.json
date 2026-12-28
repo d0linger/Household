@@ -152,6 +152,7 @@
   "berechnet: %s": "calculated: %s",
   "bis %s": "until %s",
   "seit %s": "since %s",
+  "weniger als %s": "less than %s",
   "„%s“ löschen?": "Delete “%s”?",
   "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item."
 }
