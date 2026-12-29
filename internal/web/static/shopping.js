@@ -213,7 +213,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   let conflictOwner=null,conflictRequest=0;
   function closeConflict(){conflict.hidden=true;conflictOwner=null;conflictRequest++;}
   // A refused write (409) compares "Dein Stand" with "Aktueller Stand" from the item's current version.
-  async function showConflict(row, checked) {
+  // unclear: the conflict answers the retry of a write whose first send went unanswered. The server checks the module
+  // generation before it looks up the key, so the refusal does not prove that the first send changed nothing.
+  async function showConflict(row, checked, unclear=false) {
     const request=++conflictRequest;conflictOwner=row.id;
     conflict.replaceChildren();conflict.hidden=false;
     const title=node('h3',_householdText_shopping_js("%s wurde inzwischen geändert",row.name));conflict.append(title);
@@ -227,7 +229,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(!response.ok)throw new Error(_householdText_shopping_js("Artikel ist nicht mehr verfügbar. Liste aktualisieren."));
       const current=await response.json().catch(()=>null);if(request!==conflictRequest)return;if(!current)throw new Error(_householdText_shopping_js("Serverantwort konnte nicht gelesen werden."));
       title.textContent=_householdText_shopping_js("%s wurde inzwischen geändert",current.name||row.name);
-      conflict.append(node('p',checked?_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn abhaken wolltest. Nichts wurde abgehakt."):_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn wieder öffnen wolltest. Nichts wurde geändert.")));
+      conflict.append(node('p',unclear?_householdText_shopping_js("Jemand hat den Artikel geändert. Ob deine erste Übermittlung gespeichert wurde, ist unklar: Prüfe den aktuellen Stand."):checked?_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn abhaken wolltest. Nichts wurde abgehakt."):_householdText_shopping_js("Jemand hat den Artikel geändert, während du ihn wieder öffnen wolltest. Nichts wurde geändert.")));
       const state=value=>value?_householdText_shopping_js("erledigt"):_householdText_shopping_js("offen");
       const amount=item=>item.quantity?quantity(item.quantity)+' '+unit(item.unit_code):'';
       const availability=value=>({available:_householdText_shopping_js("Verfügbar"),unavailable:_householdText_shopping_js("Nicht verfügbar"),substituted:_householdText_shopping_js("Ersatz gewählt")})[value]||_householdText_shopping_js("Verfügbar");
@@ -298,7 +300,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       // A write that was once unclear stays unclear through a failed resend: it may already be saved.
       const outcome=globalThis.HouseholdPending?.outcome(error);if(outcome==='unclear')write.unclear=true;
       if(outcome){const shown=write.unclear?'unclear':outcome;write.state=shown;render();announce(write.name+': '+HouseholdPending.label(shown));}
-      else{writes.delete(row.id);render();if(error.status===409)await showConflict(write.row||row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
+      else{writes.delete(row.id);render();if(error.status===409)await showConflict(write.row||row,write.checked,Boolean(write.unclear));else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
     }
     finally{if(resetRequested&&!saving()&&!busy){reconcileOwed=false;void load();}else if(reconcileOwed)reconcile();schedule();}
   }

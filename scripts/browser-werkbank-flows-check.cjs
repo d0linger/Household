@@ -432,6 +432,22 @@ async function checkShoppingConflict(page) {
   await panel.waitFor({state: 'hidden', timeout: 10000});
   must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'false', 'A reload that confirms the unclear reviewed write closes its comparison');
   must(await check(apple).evaluate(el => el === document.activeElement), 'Focus returns from the closed comparison to the item: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)));
+  // Found by review: the server checks the module generation before it looks up the key, so a conflict answering the
+  // retry of an unanswered write does not prove that nothing changed; the comparison says the first send is unclear.
+  let unansweredUsed = false;
+  const unanswered = route => { if (unansweredUsed) return route.fallback(); unansweredUsed = true; return route.fulfill({status: 504, contentType: 'application/json', body: '{"error":"synthetic gateway timeout"}'}); };
+  await page.waitForTimeout(450);
+  await page.route(checkUrl, unanswered);
+  await check(apple).click();
+  await retry.waitFor({timeout: 10000});
+  await page.unroute(checkUrl, unanswered);
+  await change({note: 'Nach unklar'});
+  await retry.click();
+  await panel.locator('table').waitFor();
+  const unclearText = await panel.innerText();
+  must(unclearText.includes('ist unklar') && !unclearText.includes('Nichts wurde abgehakt.'), 'A conflict answering an unclear retry says the first send is unclear: ' + unclearText.slice(0, 240));
+  await page.getByRole('button', {name: 'Aktuellen Stand behalten', exact: true}).click();
+  await panel.waitFor({state: 'hidden'});
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.

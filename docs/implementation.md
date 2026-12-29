@@ -4444,3 +4444,17 @@ Checks:
 
 - With only its fix reverted, each new check failed: the offline test at "the action error stays beside the render error", and the shopping-conflict section at "The reviewed apply writes the shown version". The static guard on the reuse rule now also pins that only the reviewed apply replaces a rolled-back write.
 - Passed: the shopping-conflict flows section, the shopping extensions browser check and `npm test`.
+
+## Werkbank redesign: review round 38 (2026-12-29)
+
+The local CodeRabbit review of 93e7da7, against `dev` at 013c28f, reported no verified finding and sixteen questions it could not verify. Two were defects:
+
+- **Shopping, a conflict answering the retry of an unclear check:** the generic module action checks the module generation (`BeginMutation`) before it looks up the idempotency key, so a 409 to the exact retry of an unanswered write does not prove that the first send changed nothing. The comparison still said "Nichts wurde abgehakt." It now says that whether the first submission was saved is unclear and asks to check the current state, which the comparison shows (German and English).
+- **Meal plan, the effort line of a meal without components:** round 29's confirmed zero counted any meal cooked at home, so a free meal without components showed "Vorbereitung 0 Min. · Kochen 0 Min." although no times exist. Only meals with components count now.
+
+The rest were refuted: fuel vehicles carry `archived` (from `archived_at`) in the read model; the fuel module uses no native `confirm()`, so the fuel check's `answerConfirm` meets the shared dialog; the cooking record section, the only place with the stock and leftovers links, is shown for history records only, so its new `history` condition hides nothing a finished session showed; the reservation page renders inside `page.html`, which loads `HouseholdZone`. Repeats of earlier rounds: preferences sent without a theme (three times), the confirmation dialog's elements, the suite handoff, shopping item versions, checkout and Today after a refused or replayed retry, manual currency entry, and the consumed lot's priority fields.
+
+Checks:
+
+- With only its fix reverted, each new check failed: the effort test at "A meal without components shows no zero", and the shopping-conflict section at "A conflict answering an unclear retry says the first send is unclear".
+- Passed: the shopping-conflict flows section, the planning browser check and `npm test`.

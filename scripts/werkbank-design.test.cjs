@@ -381,10 +381,12 @@ test('an empty meal-plan day shows no zero effort and a zero total is left out (
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0, unknown_prep: true}), ['Zeiten teilweise offen']);
   // Found by review: a day with a meal cooked at home shows confirmed zero durations; meals that are cancelled, eaten
   // out or ordered do not count, as in the server's effort.
-  const cooked = {planned_on: 'd', status: 'planned', kind: 'home'};
+  const cooked = {planned_on: 'd', status: 'planned', kind: 'home', components: [{title: 'Suppe'}]};
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}, [cooked]), ['Vorbereitung 0 Min. · Kochen 0 Min.']);
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0, unknown_prep: 1}, [cooked]), ['Kochen 0 Min. · Zeiten teilweise offen']);
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}, [{...cooked, status: 'cancelled'}, {...cooked, kind: 'out'}, {...cooked, kind: 'order'}, {...cooked, planned_on: 'e'}]), [], 'Only a day with a meal cooked at home shows zero');
+  // Found by review: a meal without components (a free meal) carries no times, so it shows no confirmed zero.
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}, [{...cooked, kind: 'free', components: []}]), [], 'A meal without components shows no zero');
 });
 
 test('visible copy appends a time zone only through HouseholdZone (F-N12)', () => {
