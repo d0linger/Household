@@ -47,7 +47,7 @@ func TestTodayCompletionFactsKeepZeroAndUnmetValues(t *testing.T) {
 	}
 	// Found by review: like the completion, a pause holds only occurrences due after it; one due at or before the pause
 	// stays completable.
-	if due := section.Items[8]; due.Version == nil || *due.Version != 5 || due.RequiredOpen == nil || due.PrerequisitesMet == nil {
+	if due := section.Items[8]; due.Version == nil || *due.Version != 5 || due.RequiredOpen == nil || *due.RequiredOpen != 0 || due.PrerequisitesMet == nil || !*due.PrerequisitesMet {
 		t.Fatalf("an occurrence due at the series pause keeps its completion facts: %+v", due)
 	}
 	if before := section.Items[9]; before.Version == nil || *before.Version != 6 || before.RequiredOpen == nil || *before.RequiredOpen != 1 || before.PrerequisitesMet == nil || *before.PrerequisitesMet {

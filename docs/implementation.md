@@ -4574,3 +4574,9 @@ Checks:
 
 - With only the fix reverted (script and styles), the fuel-capture flows section failed at "The open code entry offers a 44px "Abbrechen"".
 - Passed: `npm test` (755), the localization build (9096 translations), the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (108 checks, 6 axe scans, one with the entry and its control open), the Werkbank browser check (475 checks, 56 axe scans) and the theme check (204 checks).
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 48 (2026-12-29)
+
+CodeRabbit's follow-up review of part B (#69, at 138a014, reviewing rounds 46 and 47) raised one minor thread: the check of the occurrence due exactly at the pause pinned its version but accepted any open required count and any prerequisite value. It now also asserts no open required step and met prerequisites, like its neighbors. The new English string of round 47 drew no comment.
+
+Checks: `go vet` and `go test ./internal/web/` passed. This tightens an assertion of existing behavior, so there is no failing previous version to show.
