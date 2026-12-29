@@ -4328,3 +4328,22 @@ Checks:
 - With only its fix reverted, each new test failed: push device at "the action failure stays through the second reload", cooking stock (only the day-change line reverted) at "the listed lot is now overdue", and the appearance test because no form listened for the other tab.
 - The theme browser check (run after the Werkbank check, whose session it needs) failed once in light and once in dark mode, also with the previous `settings-shell.js`: a colour-contrast violation on the appearance form's save button in the mobile tray. The tray and the create dialog fade in, and the check scanned them at once, so axe measured a partly transparent button. Both scans now wait until the dialog's animations have finished; the assertion is unchanged.
 - Passed: every flows section (351 checks), the cooking stock browser check, the theme browser check twice in a row with the settled scans, and `npm test` (741 tests).
+
+## Werkbank redesign: review round 31 (2026-12-29)
+
+The local CodeRabbit review of d0ad5d0, against `dev` at 013c28f, reported three verified findings and seventeen it could not verify. All three verified findings were defects:
+
+- **Offline shopping copies, a failing deferred check:** when the check started for a focus missed during a failed action failed too, its message replaced the action's. Both now stay, the action's first; a new action still shows only its own failure.
+- **Fuel rounding hint:** the server rounds a total to the cent and a derived quantity or unit price to six decimals, and its warning does not say which. The hint said "Auf Cent gerundet" for both; it now names both roundings, as the server's message does (German and English).
+- **Documents, a declined discard question:** a save that finished while the question was open removed the draft and refreshed the view, yet declining announced that unsaved entries remained. That announcement now needs a draft that still exists.
+
+Of the seventeen unverified questions, one was a defect:
+
+- **Fuel capture, a receipt currency the browser does not list:** applying it set the currency select to a value without an option, which blanks the choice. The value now gets its own option first.
+
+The rest were refuted: shopping item versions are JSON numbers (the record is built in SQL from a bigint column); the account tray's appearance form has no lookup of the removed dialog; unchecked shopping items hide the check icon (`.check-button:not(.checked) svg`); the language check sets themes only on the signed-in security page; both Werkbank suite components use the session handoff; the fuel series' `current_selection` is produced by the read model; checkout keeps the stored request and its key after a refusal, so an unchanged resubmission is the same request; the shopping repurchase notice has its English entry, and `HouseholdZone.note` and `.suffix` return an empty string for the device's own zone. Repeats of earlier rounds: preferences sent without a theme, Today's 409, the consumed lot's priority fields. A server answer of 500 or 503 counts as "Nicht gespeichert" by the pending pattern in DESIGN.md (the write was rolled back, or never reached a handler); this round keeps that design.
+
+Checks:
+
+- With only its fix reverted, each new test failed: offline copies at "both failures stay, the action failure first", documents at "a saved draft is not announced as kept", the currency test (only the option step removed) at "the receipt currency stays chosen". The changed rounding wording is asserted by the fuel-capture flows step.
+- Passed: the fuel-capture and fuel-suggestions flows sections, the shopping extensions browser check, and `npm test`.

@@ -201,3 +201,19 @@ test('Fuel shows impossible calendar days as written',()=>{
  assert.equal(context.civilText('2024-02-29'),new Intl.DateTimeFormat('de-AT',{dateStyle:'medium',timeZone:'UTC'}).format(new Date('2024-02-29T00:00:00Z')),'a real leap day is formatted');
  assert.equal(context.civilText('fehlt'),'fehlt');assert.equal(context.civilText(''),'');
 });
+
+// Found by review: applying a receipt's currency that the browser's currency list lacks kept the select blank.
+test('applying a receipt currency missing from the list keeps that currency',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8').split('\n');
+ const pick=prefix=>lines.find(text=>text.trimStart().startsWith(prefix));
+ const source=[pick('function take('),pick('function currencyOption(')];
+ assert.ok(source.every(Boolean),'take and currencyOption exist');
+ const options=[{value:'EUR'}],events=[];
+ const select={tagName:'SELECT',options,_value:'EUR',get value(){return this._value;},set value(v){this._value=options.some(o=>o.value===v)?v:'';},append(o){options.push(o);},dispatchEvent(e){events.push(e.type);}};
+ const context={node:(tag,text)=>({tag,text,value:''}),Intl,Event:class{constructor(type){this.type=type;}},globalThis:{}};
+ vm.createContext(context);vm.runInContext(source.join('\n')+'\nthis.take=take;',context);
+ context.take(select,'XTS');
+ assert.equal(select.value,'XTS','the receipt currency stays chosen');
+ assert.deepEqual(events,['input']);
+});

@@ -36,7 +36,7 @@
   "Alten Vorgang verwerfen?": "Discard the old operation?",
   "Archivierung aufheben?": "Restore from archive?",
   "Auch ungeklärte Übergabekennungen werden gelöscht. Vorhandene private Serverentwürfe und Bestand bleiben erhalten und müssen dort geprüft werden.": "Unresolved handoff identifiers are deleted too. Existing private server drafts and stock are retained and must be reviewed there.",
-  "Auf Cent gerundet: Menge × Preis weicht um %s Cent vom Betrag ab.": "Rounded to the cent: quantity × price differs from the amount by %s cents.",
+  "Auf Cent beziehungsweise sechs Nachkommastellen gerundet: Menge × Preis weicht um %s Cent vom Betrag ab.": "Rounded to the cent or to six decimals: quantity × price differs from the amount by %s cents.",
   "Benutzer „%s“ wurde angelegt.": "User “%s” was created.",
   "Bestätigen?": "Confirm?",
   "Betrag berechnet: %s × %s = %s, gerundet auf %s.": "Amount calculated: %s × %s = %s, rounded to %s.",

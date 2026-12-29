@@ -581,7 +581,9 @@ async function checkFuelCapture(page) {
   await page.locator('#fm-review:not([hidden]), form[data-action="fillup.save"] [data-fm-problems]:not([hidden]), #fm-error:not([hidden])').first().waitFor();
   must(await page.locator('#fm-review').isVisible(), 'The review opens: ' + (await summary.isVisible() ? await summary.innerText() : '') + (await page.locator('#fm-error').isVisible() ? await page.locator('#fm-error').innerText() : ''));
   const reviewText = await page.locator('#fm-review').innerText(), hint = await page.locator('#fm-review-warnings').innerText();
-  must(hint.includes('Auf Cent gerundet') && !/exakt|Differenz/.test(hint), 'The rounding hint is plain language: ' + hint.slice(0, 300) + ' | ' + (reviewText.match(/.{0,80}exakt.{0,80}/)?.[0] || ''));
+  // Found by review: the server rounds a total to the cent and a derived quantity or unit price to six decimals, and its
+  // warning does not say which, so the hint names both.
+  must(hint.includes('Auf Cent beziehungsweise sechs Nachkommastellen gerundet') && !/exakt|Differenz/.test(hint), 'The rounding hint is plain language and names both roundings: ' + hint.slice(0, 300) + ' | ' + (reviewText.match(/.{0,80}exakt.{0,80}/)?.[0] || ''));
   await page.locator('#fm-review-ack').click();
   const first = page.locator('#fm-review-warnings input[data-warning]').first();
   must(await first.evaluate(el => document.activeElement === el) && await page.locator('#fm-review-ack-error').isVisible() && await page.locator('#fm-error').isHidden(), 'A missing acknowledgement focuses the first unticked hint inside the review');

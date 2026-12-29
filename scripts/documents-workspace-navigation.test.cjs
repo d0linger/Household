@@ -647,3 +647,22 @@ test('Clearing a selection keeps quiet about a batch that a save removed while t
   assert.deepEqual(said,saved?[]:['Auswahl und Stapeländerung bleiben erhalten.'],saved?'A removed batch is not announced as kept':'A kept batch is announced');
  }
 });
+
+// Found by review: declining the discard question after a save removed the draft (while the question was open) keeps
+// the refreshed status; with the draft still there, declining announces that it is kept.
+test('a declined discard question announces kept drafts only while they exist', async () => {
+  const vm = require('node:vm');
+  const lines = require('node:fs').readFileSync(require('node:path').join(__dirname, '../internal/web/static/documents-workspace.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function keepDrafts('));
+  const end = lines.findIndex((line, index) => index > start && line.trimStart().startsWith('async function load('));
+  assert.ok(start >= 0 && end > start, 'keepDrafts exists');
+  for (const savedMeanwhile of [true, false]) {
+    const said = [];
+    const context = {S: {dirty: true, notificationDirty: false}, say: text => said.push(text), _householdText_documents_workspace_js: text => text,
+      HouseholdConfirm: async () => { if (savedMeanwhile) context.S.dirty = false; return false; }};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end).join('\n') + '\nthis.keepDrafts = keepDrafts;', context);
+    assert.equal(await context.keepDrafts(''), true, 'a declined question does not reload');
+    assert.deepEqual(said, savedMeanwhile ? [] : ['Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.'], savedMeanwhile ? 'a saved draft is not announced as kept' : 'a kept draft is announced');
+  }
+});

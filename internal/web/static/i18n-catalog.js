@@ -1304,7 +1304,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Auch für Bearbeiter verlangen": "Also require for editors",
   "Auch ohne aktive Essensplanung verfügbar. Bestehende Reservierungen bleiben berücksichtigt. Es wird nichts reserviert, eingekauft oder verbraucht.": "Available even when meal planning is inactive. Existing reservations remain included. Nothing is reserved, purchased or consumed.",
   "Auch ungeklärte Übergabekennungen werden gelöscht. Vorhandene private Serverentwürfe und Bestand bleiben erhalten und müssen dort geprüft werden.": "Unresolved handoff identifiers are deleted too. Existing private server drafts and stock are retained and must be reviewed there.",
-  "Auf Cent gerundet: Menge × Preis weicht um %s Cent vom Betrag ab.": "Rounded to the cent: quantity × price differs from the amount by %s cents.",
+  "Auf Cent beziehungsweise sechs Nachkommastellen gerundet: Menge × Preis weicht um %s Cent vom Betrag ab.": "Rounded to the cent or to six decimals: quantity × price differs from the amount by %s cents.",
   "Auf Datumsfenster anteilig verteilt": "Prorated across the date range",
   "Auf dem Mobilgerät erreichst du weitere Module durch seitliches Scrollen. Pausierte Module behalten ihren Platz und erscheinen wieder, sobald sie aktiviert werden.": "On mobile, scroll sideways to reach more modules. Paused modules keep their position and appear again when enabled.",
   "Auf dem Sperrbildschirm erscheinen nur allgemeine Hinweise. Namen, Beträge und Dokumentinhalte werden nicht mitgesendet.": "Only generic notifications appear on the lock screen. Names, amounts and document contents are not sent.",

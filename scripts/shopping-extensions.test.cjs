@@ -409,3 +409,21 @@ test('consecutive deferred reloads keep the action failure',async()=>{
  const last=shown.at(-1);
  assert.ok(last.includes('Local cleanup incomplete')&&last.includes('Second reload failed'),'the action failure stays through the second reload: '+last);
 });
+// Found by review: when the check started for a focus missed during a failed action fails too, both failures stay.
+test('a failing deferred offline check keeps the action failure',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const pick=prefix=>source.find(line=>line.trimStart().startsWith(prefix));
+ const lines=[pick('function fail('),pick('function clearError('),pick('async function action(')];
+ assert.ok(lines.every(Boolean),'fail, clearError and action exist');
+ const controls={};const $=id=>controls[id]||(controls[id]={hidden:false,disabled:false});
+ const error={hidden:true,textContent:'',focus(){}};
+ const context={$,error,busy:false,filterPending:false,focusPending:false,blockedAuthority:false,lock(){},render:async()=>{},
+  failureMessage:failure=>failure.message,revalidate(options){context.revalidated=options;}};
+ vm.createContext(context);vm.runInContext(lines.join('\n')+'\nthis.action=action;',context);
+ await context.action(async()=>{throw Error('Zurücksetzen fehlgeschlagen.');});
+ assert.equal(error.textContent,'Zurücksetzen fehlgeschlagen.');
+ await context.action(async()=>{throw Error('Prüfung fehlgeschlagen.');},{keepError:true});
+ assert.equal(error.textContent,'Zurücksetzen fehlgeschlagen. Prüfung fehlgeschlagen.','both failures stay, the action failure first');
+ await context.action(async()=>{throw Error('Neuer Fehler.');});
+ assert.equal(error.textContent,'Neuer Fehler.','a new action without kept error shows only its own failure');
+});
