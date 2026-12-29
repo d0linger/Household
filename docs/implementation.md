@@ -4500,3 +4500,12 @@ Checks:
 - With only its fix reverted, the new Today test failed at "the second click of the double click schedules nothing".
 - The today-unsent-beyond section first failed at two of its own steps that completed a task again within 400 ms of its undo, faster than a person and than the new guard. Its `hold` helper now waits past the guard after the section's own undo of that task, as the shopping steps do.
 - Passed: the today-unsent-beyond and today-layout flows sections, the Werkbank browser check and `npm test`.
+
+## Werkbank redesign: review round 42 (2026-12-29)
+
+The local CodeRabbit review of d9ec50c, against `dev` at 013c28f, reported no verified finding and eleven questions it could not verify. None was a defect, so the local review loop ends here:
+
+- New: the account tray resets an unsaved theme choice only when it is opened again after a deliberate close; an unsaved choice keeps the tray open (the shared backdrop policy), and a choice submitted during a save is kept (DESIGN.md). `HouseholdFuelModuleValues.derive` returns `null` for incomplete or malformed text; it does not throw.
+- Repeats of earlier rounds: preferences sent without a theme (twice), 500 and 503 shown as "Nicht gespeichert." (by design, DESIGN.md), the unchecked check icon, `HouseholdPending.busy` with `null` and its `aria-disabled`, the consumed lot's priority fields, the offline page's confirmation dialog, and the cancel locator.
+
+Gemini did not run locally (its CLI needs a browser sign-in).
