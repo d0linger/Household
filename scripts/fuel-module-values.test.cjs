@@ -150,6 +150,11 @@ test('Fuel capture derives the third amount exactly like the server, with visibl
  assert.equal(V.derive('1000000','1000000',''),null,'a total above the server limit gets no hint');
  assert.equal(V.derive('10000000000,01','1',''),null,'one cent above the limit gets no hint');
  assert.deepEqual(V.derive('10000000000','1',''),{field:'total_minor',value:'10000000000',exact:'10000000000',rounded:false},'the exact limit is valid');
+ // Found by review: an entered total above the limit gets no hint either, for quantity and unit price alike.
+ assert.equal(V.derive('','1','10000000000,01'),null,'an entered total one cent above the limit derives no quantity');
+ assert.equal(V.derive('1','','10000000000,01'),null,'an entered total one cent above the limit derives no unit price');
+ assert.deepEqual(V.derive('','1','10000000000'),{field:'quantity',value:'10000000000',rounded:false},'an entered total at the limit derives the quantity');
+ assert.deepEqual(V.derive('1','','10000000000'),{field:'unit_price',value:'10000000000',rounded:false},'an entered total at the limit derives the unit price');
  assert.equal(V.derive('38,46','1,659','63,81'),null,'three values derive nothing');
  assert.equal(V.derive('38,4x','1,659',''),null,'an invalid value derives nothing');
  assert.equal(V.derive('38,46','1,659','63,811'),null,'a total has at most two decimals');

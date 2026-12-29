@@ -4225,3 +4225,18 @@ Checks:
 - `today-unsent-beyond` passed (36 checks). Against a deliberate break that skips the refresh while a row is held and a direct completion has focus, the new check failed at that assertion, and the previous check passed (35 checks). A first, broader break was caught by an earlier assertion in the section and proved nothing about this one.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4, 1, 1, 0, 2, 3, 3 and 1 defects; the CodeRabbit PR review of part A found 9 and one more turned up while checking them.
+
+## Werkbank redesign: review round 25 (2026-12-29)
+
+The local CodeRabbit review of c9dceb3, against `dev` at 013c28f, found three defects:
+
+- **Shopping, conflict choices while the reviewed write saves:** after "Geprüft als erledigt markieren", "Aktuellen Stand behalten" stayed enabled, so keeping the current state could contradict a write that still landed. Neither choice is offered while that write saves; a definite failure offers both again, and an unclear result offers only the retry, which sends the same key.
+- **Fuel, entered totals above the limit:** the hint skipped derived totals above the server's limit but still derived a quantity or unit price from an entered total above it. Entered totals are now held to the same limit, and the exact limit stays valid.
+- **Werkbank flows check, unbounded barriers:** four waits for a request to reach the server had no deadline, so a regression that never sent the request would hang before the report and browser cleanup. A shared `within()` deadline now bounds them and the new conflict step.
+
+Checks:
+
+- The new fuel assertions failed with only the fuel fix reverted.
+- The new conflict step passed, and with only the shopping fix reverted it failed with "Neither conflict choice is offered while the reviewed write saves".
+- One full run of the shopping sections failed once in `shopping-undo`: the undo button read its text with a height of 0. It passed twice alone. The likely cause is in the check: a locator resolves the element before it evaluates, so a quiet reload that replaced the row in between left a detached button. The check now looks up and measures the button in one page call; the cause was not reproduced on demand.
+- Passed: every shopping section of the flows check, twice, and `npm test` (733 tests).

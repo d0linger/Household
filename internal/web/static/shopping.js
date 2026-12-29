@@ -215,7 +215,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     const request=++conflictRequest;conflictOwner=row.id;
     conflict.replaceChildren();conflict.hidden=false;
     const title=node('h3',_householdText_shopping_js("%s wurde inzwischen geändert",row.name));conflict.append(title);
-    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{const retain=document.activeElement===keep;closeConflict();await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
+    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{if(['saving','unclear'].includes(writes.get(row.id)?.state))return;const retain=document.activeElement===keep;closeConflict();await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
     try{
       const response=await fetch('/api/v1/shopping/items/'+row.id,{headers:{Accept:'application/json'}});
       if(request!==conflictRequest)return;
@@ -239,7 +239,10 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       table.append(caption,head,body);conflict.append(table);
       if(['name','quantity','unit_code','note','group_name','availability','product_id','replacement_product_id','assignee_id'].some(field=>String(current[field]??'')!==String(row[field]??''))){conflict.append(node('p',_householdText_shopping_js("Auch Artikeldetails wurden geändert. Prüfe den aktuellen Eintrag vor der Bestätigung.")));const link=node('a',_householdText_shopping_js("Aktuelle Details öffnen"));link.href='/m/shopping/items/'+row.id;conflict.append(link);}
       const actions=node('div',undefined,'actions');
-      const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';apply.disabled=checked&&current.availability==='unavailable';apply.addEventListener('click',()=>void toggle(current,checked));actions.append(keep,apply);conflict.append(actions);
+      const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';const unavailable=checked&&current.availability==='unavailable';apply.disabled=unavailable;
+      // While the reviewed write saves, neither choice is offered: keeping the current state would contradict a write
+      // that may still land. A definite failure offers both again; an unclear one offers only the retry (same key).
+      apply.addEventListener('click',async()=>{keep.disabled=apply.disabled=true;await toggle(current,checked);if(!apply.isConnected)return;apply.disabled=unavailable;keep.disabled=writes.get(row.id)?.state==='unclear';});actions.append(keep,apply);conflict.append(actions);
     }catch(error){if(request!==conflictRequest)return;conflict.append(node('p',error.message),keep);}
     conflict.focus();
   }

@@ -18,6 +18,9 @@ const output = path.resolve('outputs/werkbank-flows-review');
 const handoff = process.env.HOUSEHOLD_BROWSER_HANDOFF;
 const report = {checks: [], screenshots: [], accessibility: [], errors: [], externalRequests: [], sections: [], passed: false};
 const must = (condition, message) => { if (!condition) throw Error(message); report.checks.push(message); };
+// A barrier for a request to reach the server or a route: a regression that never sends it, or a route handler that
+// fails before it signals, ends the check with a named failure instead of hanging before the report and cleanup.
+const within = (promise, ms, label) => { let timer; return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error(label + ': not within ' + ms + ' ms')), ms); })]).finally(() => clearTimeout(timer)); };
 const desktop = {width: 1440, height: 900}, phone = {width: 390, height: 844};
 
 async function axe(page, name) {
@@ -111,9 +114,13 @@ async function checkShoppingUndo(page) {
   const undo = name => row(name).getByRole('button', {name: name + ': Abhaken rückgängig machen', exact: true});
   await undo(brot).waitFor();
   must(await row(brot).evaluate(el => !el.closest('.shopping-completed') && el.classList.contains('is-recent')), 'A checked row stays in its group instead of jumping to the completed list');
-  // Text and size are read in one step: a list refresh may replace the row between two separate reads.
-  const undoShape = await undo(brot).evaluate(el => ({text: el.textContent.trim(), height: el.getBoundingClientRect().height}));
-  must(undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
+  // Lookup, text and size in one page call: a list refresh may replace the row between steps, and a locator resolves
+  // the element before it evaluates, so a replaced (detached) button would read its text with a height of 0.
+  const undoShape = await page.evaluate(({id, label}) => {
+    const el = [...document.querySelectorAll('[data-shopping-item="' + id + '"] button')].find(button => button.getAttribute('aria-label') === label);
+    return el ? {text: el.textContent.trim(), height: el.getBoundingClientRect().height, connected: el.isConnected} : null;
+  }, {id: fixture.items[brot], label: brot + ': Abhaken rückgängig machen'});
+  must(undoShape && undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
   must(await check(brot).evaluate(el => el === document.activeElement), 'Focus stays on the checked item');
   must(await page.locator('#shopping-message button').count() === 0 && (await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.'), 'The status only announces; undo is no longer a detached message button');
   await axe(page, 'shopping row held in place, desktop de');
@@ -344,6 +351,32 @@ async function checkShoppingConflict(page) {
   await axe(page, 'shopping conflict comparison, phone en');
   await setLocale(page, 'de');
   await page.setViewportSize(desktop);
+  // Found by review: while the reviewed write saves, "Aktuellen Stand behalten" is not offered; after an unclear
+  // result only the retry is, and it sends the same key.
+  await open();
+  await change({note: 'Zwischen'});
+  await page.waitForTimeout(450);
+  await check(apple).click();
+  await panel.locator('table').waitFor();
+  const keys = [];
+  let releaseLost, reachedLost;
+  const heldLost = new Promise(resolve => { releaseLost = resolve; }), lostReached = new Promise(resolve => { reachedLost = resolve; });
+  let first = true;
+  const lostOnce = async route => { keys.push(route.request().headers()['idempotency-key']); if (!first) return route.continue(); first = false; reachedLost(); await heldLost; await route.abort('failed').catch(() => {}); };
+  const checkUrl = '**/api/v1/m/shopping/items/' + fixture.items[apple] + '/actions/check';
+  await page.route(checkUrl, lostOnce);
+  const keepButton = page.getByRole('button', {name: 'Aktuellen Stand behalten', exact: true}), applyButton = page.getByRole('button', {name: 'Geprüft als erledigt markieren', exact: true});
+  await applyButton.click();
+  await within(lostReached, 10000, 'The reviewed write reaches the network');
+  must(await keepButton.isDisabled() && await applyButton.isDisabled(), 'Neither conflict choice is offered while the reviewed write saves');
+  releaseLost();
+  await page.locator('[data-shopping-retry="' + fixture.items[apple] + '"]').waitFor({timeout: 10000});
+  await page.waitForFunction(() => { const button = [...document.querySelectorAll('#shopping-conflict button')].find(b => b.textContent.trim() === 'Geprüft als erledigt markieren'); return button && !button.disabled; });
+  must(await keepButton.isDisabled() && await applyButton.isEnabled(), 'After an unclear result only the retry is offered');
+  await applyButton.click();
+  await pressed(apple, 'true');
+  await page.unroute(checkUrl, lostOnce);
+  must(keys.length === 2 && typeof keys[0] === 'string' && keys[0].length > 0 && keys[0] === keys[1], 'The retry from the comparison sends the same key: ' + keys.length);
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.
@@ -1002,7 +1035,7 @@ async function checkShoppingTimeout(page) {
     await view.route('**' + adds, lostAnswer);
     await input.fill(name);
     await view.locator('#shopping-add').click();
-    await onServer;
+    await within(onServer, 15000, 'The add reaches the server');
     await context.clock.fastForward(20500);
     const shown = await view.locator('#shopping-quick-add > .form-error:not([hidden])').waitFor({timeout: 10000}).then(() => true, () => false);
     await view.unroute('**' + adds, lostAnswer);
@@ -1107,7 +1140,7 @@ async function checkShoppingStaleRow(page) {
   const reloaded = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items');
   await page.route(url, lost);
   await check(eggs).click();
-  await onServer;
+  await within(onServer, 15000, 'The write reaches the server');
   // A reload that lands while the write is in flight already shows the saved check.
   let landed = reloaded();
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -1204,7 +1237,7 @@ async function checkShoppingWriteOrder(page) {
   const url = id => '**/api/v1/m/shopping/items/' + id + '/actions/check';
   await page.route(url(fixture.items[eggs]), late);
   await check(eggs).click();
-  await onServer;
+  await within(onServer, 15000, 'The write reaches the server');
   await other(fixture.items[eggs], false);
   // The reload counts once the page applied it: it announces the household's changes.
   await page.evaluate(() => { document.querySelector('#shopping-message').textContent = ''; });
@@ -1259,7 +1292,7 @@ async function checkShoppingWriteOrder(page) {
   const lateButter = async route => { if (!firstButter) return route.continue(); firstButter = false; const answer = await route.fetch(); savedButter(); await heldButter; await route.fulfill({response: answer}).catch(() => {}); };
   await page.route(url(fixture.items[butter]), lateButter);
   await check(butter).click();
-  await butterOnServer;
+  await within(butterOnServer, 15000, 'The butter write reaches the server');
   await page.evaluate(async ({id}) => {
     const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json()), item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
     const response = await fetch('/api/v1/m/shopping/items/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {note: 'Werkbank neuere Notiz'}, version: item.version, generation: boot.states.shopping.generation})});
