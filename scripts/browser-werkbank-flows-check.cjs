@@ -565,8 +565,15 @@ async function checkFuelCapture(page) {
   await otherCode.waitFor();
   must(await otherCode.evaluate(el => el === document.activeElement) && await currency.inputValue() === 'EUR', '"Andere Währung …" opens the code field and keeps EUR until a code is entered');
   await otherCode.fill('ats');
+  // Found by review: Enter stays in the code field. The hidden review cannot show that: a submission with the amounts still
+  // empty only opens the problem summary, and in Chromium an Enter that is let through reaches the currency choice after
+  // the focus moved there, and opens its menu, which then takes the next key. So count the form's submit events, ahead of
+  // its own handler, and check that the next Tab moves on with the code kept.
+  await form.evaluate(el => { el._fmSubmits = 0; document.addEventListener('submit', event => { if (event.target === el) el._fmSubmits++; }, true); });
   await otherCode.press('Enter');
   must(await currency.inputValue() === 'ATS' && await otherCode.isHidden() && (await currency.locator('option[value="ATS"]').innerText()).includes('(ATS)') && await page.locator('#fm-review').isHidden(), 'Enter makes an entered code the chosen currency without starting the review: ' + await currency.inputValue());
+  await page.keyboard.press('Tab');
+  must(await form.evaluate(el => el._fmSubmits) === 0 && await currency.evaluate(el => el !== document.activeElement) && await currency.inputValue() === 'ATS', 'Enter in the currency code field neither submits the fuel form nor opens the currency menu');
   await currency.selectOption('EUR');
   // Found by review: a browser without its currency list keeps a free ISO code instead of only the common codes.
   const plain = await page.context().newPage();
