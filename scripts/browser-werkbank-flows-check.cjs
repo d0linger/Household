@@ -609,8 +609,21 @@ async function checkFuelCapture(page) {
   must(await link.count() === 1, 'The summary links the missing odometer reading');
   await shot(page, 'fuel-error-summary-desktop-de');
   await axe(page, 'fuel capture error summary, desktop de');
+  // Found by review: the choice shows EUR again while the entry is open, so choosing EUR is no change (only a script can
+  // fire that change); the entry has its own close control, and Escape and a different listed currency close it too.
+  const closeCode = form.getByRole('button', {name: 'Andere Währung abbrechen', exact: true});
+  must(await closeCode.isVisible() && (await closeCode.innerText()).trim() === 'Abbrechen' && (await closeCode.boundingBox()).height >= 44, 'The open code entry offers a 44px "Abbrechen"');
+  await closeCode.click();
+  must(await otherCode.isHidden() && await otherCode.inputValue() === '' && await otherCode.getAttribute('aria-invalid') === null && await form.locator('#' + await otherCode.getAttribute('id') + '-error').count() === 0 && await currency.inputValue() === 'EUR' && await currency.evaluate(el => el === document.activeElement), '"Abbrechen" closes the code entry and its problem and returns to the currency choice');
+  await currency.selectOption({label: 'Andere Währung …'});
+  await otherCode.fill('1');
+  await otherCode.press('Escape');
+  must(await otherCode.isHidden() && await otherCode.inputValue() === '' && await currency.inputValue() === 'EUR' && await currency.evaluate(el => el === document.activeElement), 'Escape closes the code entry');
+  await currency.selectOption({label: 'Andere Währung …'});
+  await currency.selectOption('AUD');
+  must(await otherCode.isHidden() && await currency.inputValue() === 'AUD', 'Choosing a different listed currency closes the code entry');
   await currency.selectOption('EUR');
-  must(await otherCode.isHidden() && await otherCode.inputValue() === '' && await otherCode.getAttribute('aria-invalid') === null && await form.locator('#' + await otherCode.getAttribute('id') + '-error').count() === 0 && await currency.inputValue() === 'EUR', 'Choosing a listed currency closes the code entry and its problem');
+  must(await form.locator('label:has([name=currency_code]) input, label:has([name=currency_code]) button').count() === 0, 'The currency label holds only its own control');
   await link.click();
   must(await odometer.evaluate(el => document.activeElement === el) && await odometer.getAttribute('aria-invalid') === 'true', 'The link focuses the marked field');
   await odometer.fill(reading);

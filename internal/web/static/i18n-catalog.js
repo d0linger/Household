@@ -1055,6 +1055,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Andere Sitzungen beendet": "Other sessions ended",
   "Andere Version: nur mit dieser Version per Wartungsbefehl.": "Other version: restore only with that version through the maintenance command.",
   "Andere Währung …": "Other currency …",
+  "Andere Währung abbrechen": "Cancel other currency",
   "Ändere zuerst dein Startpasswort.": "Change your initial password first.",
   "anderen Lagerort auswählen": "select another storage location",
   "Anderer Grund": "Other reason",
