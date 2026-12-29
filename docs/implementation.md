@@ -4473,3 +4473,16 @@ The other questions were refuted: the appearance controls are looked up with `qu
 Checks:
 
 - Passed: the shopping-reconcile and shopping-conflict flows sections and `npm test`.
+
+## Werkbank redesign: review round 40 (2026-12-29)
+
+The local CodeRabbit review of 9c20861, against `dev` at 013c28f, reported one verified finding and eighteen questions it could not verify. The verified finding was a defect:
+
+- **Cooking, the finish reload error:** when a confirmed finish could not reload, its error asked to reload; a later successful load (the page's lifecycle refresh) hid the refresh button again but left that error. The error is now marked, and a successful load clears it; other errors stay.
+
+The questions were refuted: the security form dispatches `household:security-saved` on the form itself, bubbling; the English catalog build includes `en-werkbank.json` (it validated 9,091 translations); search rows carry the entity key as a string; the checkout link keeps the base's condition (no template); odometer photos produce no date candidates (the capture reader skips date parsing for them), so there is nothing to map to `observed_on`; `HouseholdPending.busy` ignores a non-element; the finance workspace freezes its navigation while a reviewed operation holds its token. Repeats of earlier rounds: preferences sent without a theme (twice), the confirmation dialog's elements, the fixture's household zone, shopping writes with empty bodies, Today and chores after a refusal or a 500 (by design, DESIGN.md), the fuel currency list, the consumed lot's priority fields, cooking stock after a 503 (by design), the expense totals listener, and "Bis zum Tagesende.".
+
+Checks:
+
+- With only its fix reverted, the new cooking test failed at "the finish reload error is gone after a successful load".
+- Passed: the cooking browser check and `npm test`.

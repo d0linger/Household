@@ -130,6 +130,27 @@ test('a finished saved session clears only the unclear-finish error', async () =
   }
 });
 
+// Found by review: after a confirmed finish could not reload, a later successful load (such as the page's lifecycle
+// refresh) clears that error, while the refresh button is hidden again; an unrelated error stays.
+test('a successful load clears the finish reload error', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/cooking.js'), 'utf8').split('\n');
+  const pick = prefix => lines.find(line => line.trimStart().startsWith(prefix));
+  const source = [pick('function error('), pick('function finishReloadFailed('), pick('async function loadSession(')];
+  assert.ok(source.every(Boolean), 'error, finishReloadFailed and loadSession exist');
+  for (const reloadError of [true, false]) {
+    const elements = {};
+    const $ = selector => elements[selector] || (elements[selector] = {hidden: true, textContent: '', dataset: {}, focus() {}, replaceChildren() {}});
+    const context = {$, kind: 'session', rid: 'r1', loadEpoch: 0, locked: false, pageActive: true, session: null, needsRefresh: false, unclearFinish: null,
+      clockBase: null, progressDirty: false, performance, renderSession() {}, _householdText_cooking_js: text => text, api: async () => ({state: 'completed', server_time: '2026-12-29T05:00:00Z'})};
+    vm.createContext(context);
+    vm.runInContext(source.join('\n') + '\nthis.error = error; this.finishReloadFailed = finishReloadFailed; this.loadSession = loadSession;', context);
+    if (reloadError) context.finishReloadFailed(); else context.error('Timer konnte nicht gespeichert werden.');
+    await context.loadSession();
+    assert.equal($('#cooking-error').hidden, reloadError, reloadError ? 'the finish reload error is gone after a successful load' : 'another error stays');
+  }
+});
+
 // Found by review: a reload that settles the first finish while its repeat is in flight makes the repeat's later
 // failure irrelevant, so it shows no "still unclear" error; without such a reload the error is shown.
 test('a repeat failing after a reload settled the finish shows no unclear error', async () => {
