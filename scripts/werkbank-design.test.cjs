@@ -217,7 +217,7 @@ test('shopping saves each item on its own and resends an unresolved write unchan
   assert.doesNotMatch(toggle, /querySelectorAll\('\[data-shopping-check\]'\)/, 'a write never locks every item');
   assert.doesNotMatch(toggle, /\bbusy=true|setAttribute\('aria-busy'/, 'a write takes no list-wide lock');
   assert.match(toggle, /mutate\(actionURL\(row\),\{checked:write\.checked\},write\.version,write\.key\)/, 'the held key, intent and version are sent');
-  assert.match(toggle, /held&&\(retry\|\|held\.checked===checked\)\?held:/, 'a retry reuses the held write');
+  assert.match(toggle, /const reuse=held&&\(retry\|\|held\.checked===checked\)&&!\(panel&&held\.state==='failed'\);\s*const write=reuse\?held:/, 'a retry reuses the held write; only the reviewed apply replaces a rolled-back one');
   assert.match(source, /signal:abort\.signal/, 'a write without an answer times out');
   assert.match(source, /HouseholdPending\?\.busy\(check,true\)/, 'the pending check stays focusable and is marked busy');
 });
@@ -368,8 +368,8 @@ test('an empty meal-plan day shows no zero effort and a zero total is left out (
   const source = read('internal/web/static/planning.js'), start = source.indexOf('const effort=week.effort[day]');
   assert.ok(start >= 0, 'planning.js writes the day effort');
   const statement = source.slice(start, source.indexOf("'fine'));", start) + "'fine'));".length);
-  const run = effort => {
-    const lines = [], context = {week: {effort: {d: effort}}, day: 'd', Number, column: {append: node => lines.push(node.text)}, element: (tag, text) => ({tag, text}), _householdText_planning_js: text => text};
+  const run = (effort, meals = []) => {
+    const lines = [], context = {week: {effort: {d: effort}, meals}, day: 'd', Number, column: {append: node => lines.push(node.text)}, element: (tag, text) => ({tag, text}), _householdText_planning_js: text => text};
     require('node:vm').createContext(context);
     require('node:vm').runInContext(statement, context);
     return lines;
@@ -379,6 +379,14 @@ test('an empty meal-plan day shows no zero effort and a zero total is left out (
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 20, unknown_cook: true}), ['Kochen 20 Min. · Zeiten teilweise offen']);
   assert.deepEqual(run({prep_minutes: 10, cook_minutes: 20}), ['Vorbereitung 10 Min. · Kochen 20 Min.']);
   assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0, unknown_prep: true}), ['Zeiten teilweise offen']);
+  // Found by review: a day with a meal cooked at home shows confirmed zero durations; meals that are cancelled, eaten
+  // out or ordered do not count, as in the server's effort.
+  const cooked = {planned_on: 'd', status: 'planned', kind: 'home', components: [{title: 'Suppe'}]};
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}, [cooked]), ['Vorbereitung 0 Min. · Kochen 0 Min.']);
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0, unknown_prep: 1}, [cooked]), ['Kochen 0 Min. · Zeiten teilweise offen']);
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}, [{...cooked, status: 'cancelled'}, {...cooked, kind: 'out'}, {...cooked, kind: 'order'}, {...cooked, planned_on: 'e'}]), [], 'Only a day with a meal cooked at home shows zero');
+  // Found by review: a meal without components (a free meal) carries no times, so it shows no confirmed zero.
+  assert.deepEqual(run({prep_minutes: 0, cook_minutes: 0}, [{...cooked, kind: 'free', components: []}]), [], 'A meal without components shows no zero');
 });
 
 test('visible copy appends a time zone only through HouseholdZone (F-N12)', () => {
@@ -395,4 +403,100 @@ test('visible copy appends a time zone only through HouseholdZone (F-N12)', () =
   }
   assert.deepEqual(offenders, []);
   assert.match(read('internal/web/static/shopping-repurchase.js'), /HouseholdZone\?\.note\(page\.timezone\)/, 'The repurchase summary names its purchase-date zone only when it differs');
+});
+
+// Found by review: the created-user notice names the account that was sent. The field stays editable while the request
+// runs, so a later edit must not change the stored name.
+test('the created-user notice keeps the submitted username', () => {
+  const vm = require('node:vm'), handlers = {}, stored = {};
+  const listen = target => (type, handler) => { (handlers[target + ':' + type] ||= []).push(handler); };
+  const username = {value: ' anna ', focus() {}};
+  let formBusy = null;
+  const form = {elements: {username}, addEventListener: listen('form'), getAttribute: name => name === 'aria-busy' ? formBusy : null, reset() {}, querySelector: () => ({textContent: '', classList: {remove() {}}})};
+  const dialog = {open: false, querySelector: () => form, querySelectorAll: () => [], addEventListener: listen('dialog'), showModal() {}, close() {}};
+  const opener = {addEventListener: listen('opener'), focus() {}, disabled: true};
+  const context = {
+    document: {querySelector: selector => ({'#new-household-user': dialog, '[data-open-user]': opener, '#users-status': null})[selector]},
+    sessionStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }, removeItem: key => { delete stored[key]; }},
+    addEventListener() {}, Date, JSON, globalThis: {}
+  };
+  vm.createContext(context);
+  vm.runInContext(read('internal/web/static/security-users.js'), context);
+  for (const handler of handlers['form:submit'] || []) handler();
+  username.value = 'bert';
+  // Found by review: a second submit while the first one runs is ignored by the shared handler, so it keeps the name.
+  formBusy = 'true';
+  for (const handler of handlers['form:submit'] || []) handler();
+  for (const handler of handlers['form:household:security-saved']) handler();
+  assert.equal(JSON.parse(stored['household-users-created']).name, 'anna', 'The stored name is the submitted one, also after an ignored second submit');
+});
+
+// Found by review: the browser removes a dialog's `open` attribute at once but fires `close` in a later task. The shared
+// confirmation settles as soon as the dialog is closed, so a press right after Escape asks again, and a late `close`
+// from an earlier question does not answer the next one.
+test('the shared confirmation settles when its dialog closes, not when the close event arrives', async () => {
+  const vm = require('node:vm');
+  const source = read('internal/web/static/app.js');
+  const start = source.indexOf('window.HouseholdConfirm = (() => {');
+  const end = source.indexOf('\n})();', start);
+  assert.ok(start >= 0 && end > start, 'the confirmation helper is found');
+  const element = () => {
+    const listeners = {};
+    return {listeners, textContent: '', hidden: false, className: '', disabled: false, dataset: {}, isConnected: true,
+      addEventListener(type, handler) { (listeners[type] ||= new Set()).add(handler); },
+      removeEventListener(type, handler) { listeners[type]?.delete(handler); },
+      dispatch(type, event = {}) { for (const handler of [...(listeners[type] || [])]) handler(event); },
+      focus() {}, matches: () => false, setAttribute() {}, removeAttribute() {}};
+  };
+  const title = element(), body = element(), accept = element(), dismiss = element(), dialog = element();
+  dialog.open = false;
+  dialog.showModal = () => { if (dialog.open) throw Error('InvalidStateError: the dialog is already open'); dialog.open = true; };
+  // Close events wait in an explicit queue, like the browser's later task, and the test delivers them.
+  const pendingClose = [];
+  dialog.close = () => { if (!dialog.open) return; dialog.open = false; pendingClose.push(() => dialog.dispatch('close')); };
+  const drain = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  dialog.contains = () => false;
+  dialog.querySelector = selector => ({'#confirm-dialog-title': title, '#confirm-dialog-description': body, '#confirm-delete': accept, '[data-close],[data-confirm-cancel]': dismiss})[selector];
+  // Escape: a cancel event, then the browser closes the dialog unless the event was prevented.
+  const escape = () => { let prevented = false; dialog.dispatch('cancel', {preventDefault: () => { prevented = true; }}); if (!prevented) dialog.close(); };
+  const context = {window: {}, document: {getElementById: () => dialog, activeElement: null, body: {}}, HTMLElement: function HTMLElement() {}, setTimeout, Promise, _householdText_app_js: text => text};
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end + 6), context);
+  let first;
+  context.window.HouseholdConfirm({title: 'Eins?'}).then(answer => { first = answer; });
+  await drain();
+  assert.equal(dialog.open, true, 'the first question opens');
+  escape();
+  let second;
+  context.window.HouseholdConfirm({title: 'Zwei?'}).then(answer => { second = answer; });
+  await drain();
+  assert.equal(pendingClose.length, 1, 'the close event of the first question is still pending');
+  assert.equal(first, false, 'Escape settles the first question before its close event arrives');
+  assert.equal(dialog.open, true, 'the next question opens at once');
+  assert.equal(title.textContent, 'Zwei?');
+  pendingClose.shift()();
+  await drain();
+  assert.equal(second, undefined, 'a late close event of the first question does not answer the second');
+  assert.equal(dialog.open, true, 'the second question stays open after that event');
+  accept.dispatch('click');
+  await drain();
+  assert.equal(second, true, 'the second question takes its own answer');
+});
+
+// Found by review: a new save blocked by an unclear operation whose retry was refused with a conflict keeps the
+// comparison (status 409 for error()); after another refusal only the release is offered, as before.
+test('a blocked save after a refused conflict retry keeps the comparison', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/chores-workspace.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function mutate('));
+  const end = lines.findIndex((line, index) => index > start && line === ' }');
+  assert.ok(start >= 0 && end > start, 'mutate exists');
+  for (const [refusedStatus, expected] of [[409, 409], [403, undefined]]) {
+    const context = {S: {pending: {unclear: true, refused: true, refusedStatus}}, _householdText_chores_workspace_js: text => text, current: async () => {}};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end + 1).join('\n') + '\nthis.mutate = mutate;', context);
+    const blocked = await context.mutate('/x', {}, () => {}).then(() => null, error => error);
+    assert.ok(blocked, 'the new save is blocked');
+    assert.equal(blocked.status, expected, 'refused with ' + refusedStatus);
+  }
 });

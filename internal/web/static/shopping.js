@@ -21,7 +21,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   // A list load in flight is dropped before a write starts or lands, so it cannot repaint older state.
   const stopLoad = () => {controller?.abort();++revision;loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;};
   if(window.matchMedia('(max-width:760px)').matches)$('#shopping-filter-panel').open=false;
-  let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', completedOpen = true, resetRequested = false;
+  let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', completedOpen = true, resetRequested = false, reconcileOwed = false;
   // A row checked off here stays in its place for 10 s with its own "Rückgängig" (F-N25), so rows never
   // jump away under the finger. The write itself is sent at once; undo is the audited reverse check action.
   const recent = new Map();
@@ -192,12 +192,14 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       page=result;records=result.records;nextCursor=result.next_cursor;
       // An unresolved write whose intended state is now current (newer version) needs no resend. Its row is repainted
       // even when the list itself is unchanged, and a status still calling it unconfirmed is replaced by the outcome.
-      const dropped=[];
-      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);}}
+      // Focus inside a conflict panel that a confirming reload closes returns to that item's check button.
+      const dropped=[];let panelFocus=null;
+      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);if(conflictOwner===id){if(conflict.contains(document.activeElement))panelFocus=id;closeConflict();}}}
       // Cursor signatures contain an expiry; compare business data only.
       const stable=JSON.stringify([records,result.total,result.completed,result.list,result.context]);
       if(stable!==previousSignature){previousSignature=stable;render();if(quiet&&!settle)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
       else if(dropped.length)render();
+      if(panelFocus&&(document.activeElement===document.body||conflict.contains(document.activeElement)))restorePosition({id:panelFocus,kind:'check'});
       else {more.hidden=!nextCursor;previous.hidden=!history.length;}
       const stale=dropped.find(write=>message.textContent===write.name+': '+globalThis.HouseholdPending?.label(write.state));
       if(stale)announce(stale.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
@@ -215,7 +217,10 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     const request=++conflictRequest;conflictOwner=row.id;
     conflict.replaceChildren();conflict.hidden=false;
     const title=node('h3',_householdText_shopping_js("%s wurde inzwischen geändert",row.name));conflict.append(title);
-    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{const retain=document.activeElement===keep;closeConflict();await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
+    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{if(['saving','unclear'].includes(writes.get(row.id)?.state))return;const retain=document.activeElement===keep;closeConflict();
+      // Keeping the current state discards this item's definitely failed change, so the row no longer offers its retry.
+      if(writes.get(row.id)?.state==='failed'){writes.delete(row.id);render();}
+      await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
     try{
       const response=await fetch('/api/v1/shopping/items/'+row.id,{headers:{Accept:'application/json'}});
       if(request!==conflictRequest)return;
@@ -239,12 +244,19 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       table.append(caption,head,body);conflict.append(table);
       if(['name','quantity','unit_code','note','group_name','availability','product_id','replacement_product_id','assignee_id'].some(field=>String(current[field]??'')!==String(row[field]??''))){conflict.append(node('p',_householdText_shopping_js("Auch Artikeldetails wurden geändert. Prüfe den aktuellen Eintrag vor der Bestätigung.")));const link=node('a',_householdText_shopping_js("Aktuelle Details öffnen"));link.href='/m/shopping/items/'+row.id;conflict.append(link);}
       const actions=node('div',undefined,'actions');
-      const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';apply.disabled=checked&&current.availability==='unavailable';apply.addEventListener('click',()=>void toggle(current,checked));actions.append(keep,apply);conflict.append(actions);
+      const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';const unavailable=checked&&current.availability==='unavailable';apply.disabled=unavailable;
+      // While the reviewed write saves, neither choice is offered: keeping the current state would contradict a write
+      // that may still land. A definite failure offers both again; an unclear one offers only the retry (same key).
+      apply.addEventListener('click',async()=>{keep.disabled=apply.disabled=true;await toggle(current,checked,{panel:true});if(!apply.isConnected)return;apply.disabled=unavailable;keep.disabled=writes.get(row.id)?.state==='unclear';});actions.append(keep,apply);conflict.append(actions);
     }catch(error){if(request!==conflictRequest)return;conflict.append(node('p',error.message),keep);}
     conflict.focus();
   }
   // Each item saves on its own (F-N04): other items stay usable while one write is pending.
-  async function toggle(row,checked,{retry=false}={}) {
+  // The quiet reconciliation after writes (progress, estimate, order) runs only when no write is saving and quick-add
+  // does not hold the list; otherwise it stays owed, and whoever settles last runs it.
+  function reconcile(){if(busy||saving()){reconcileOwed=true;return;}reconcileOwed=false;void load(false,true,true);}
+  // panel: started from the comparison, whose own button is disabled before focus is read (a browser may move focus then).
+  async function toggle(row,checked,{retry=false,panel=false}={}) {
     const held=writes.get(row.id);
     if(held?.state==='saving')return;
     if(performance.now()-(settledAt.get(row.id)??-Infinity)<400)return;
@@ -253,9 +265,12 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     if(!navigator.onLine){announce(_householdText_shopping_js("Offline nicht möglich. Abhaken braucht eine Verbindung."));return;}
     // An unresolved write goes out again unchanged, with the same key, never as a second change. It keeps the row as
     // sent, so a later conflict compares the state the user saw, not a row a reload brought since.
-    const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name,row:{...row}};
+    // The reviewed apply (panel) acts on the version the comparison shows: a rolled-back write of an older version has
+    // nothing to protect and would only meet the same conflict, so it is replaced; an unclear one is still sent again.
+    const reuse=held&&(retry||held.checked===checked)&&!(panel&&held.state==='failed');
+    const write=reuse?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name,row:{...row}};
     write.state='saving';writes.set(row.id,write);
-    const startedFocus=document.activeElement,fromPanel=conflict.contains(startedFocus)||message.contains(startedFocus);
+    const startedFocus=document.activeElement,fromPanel=panel||conflict.contains(startedFocus)||message.contains(startedFocus);
     stopLoad();
     render();
     try{
@@ -276,15 +291,16 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
       // A newer household state stays on screen, so the answer for the older version does not claim its own result.
       announce(newer?_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."):write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
-      // One quiet reconciliation once the last write has settled (progress, estimate, order).
-      if(!saving())void load(false,true,true);
+      // One quiet reconciliation once the last write has settled (progress, estimate, order). With another write still
+      // saving, it is owed and runs when that one settles, also if it fails.
+      reconcile();
     }catch(error){
       // A write that was once unclear stays unclear through a failed resend: it may already be saved.
       const outcome=globalThis.HouseholdPending?.outcome(error);if(outcome==='unclear')write.unclear=true;
       if(outcome){const shown=write.unclear?'unclear':outcome;write.state=shown;render();announce(write.name+': '+HouseholdPending.label(shown));}
       else{writes.delete(row.id);render();if(error.status===409)await showConflict(write.row||row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
     }
-    finally{if(resetRequested&&!saving())void load();schedule();}
+    finally{if(resetRequested&&!saving()&&!busy){reconcileOwed=false;void load();}else if(reconcileOwed)reconcile();schedule();}
   }
   if(form){
     const input=form.elements.name,preview=$('#shopping-parse'),addButton=$('#shopping-add'),applyButton=$('#shopping-apply-parse'),textButton=$('#shopping-plain-text');let suggestion=null,pending=null;
@@ -334,7 +350,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         await mutate(form.action,data,0,pending.key);pending=null;
         const unchanged=JSON.stringify(formState())===before;
         if(unchanged){form.reset();recognise();$('#shopping-details').open=false;}
-        busy=false;await load(true);announce(unchanged?_householdText_shopping_js("Artikel hinzugefügt."):_householdText_shopping_js("Artikel hinzugefügt. Deine inzwischen geänderte Eingabe bleibt erhalten."));
+        busy=false;if(!saving())reconcileOwed=false;await load(true);announce(unchanged?_householdText_shopping_js("Artikel hinzugefügt."):_householdText_shopping_js("Artikel hinzugefügt. Deine inzwischen geänderte Eingabe bleibt erhalten."));
         if(unchanged&&$('#shopping-entry').open)input.focus();
       }
       catch(error){
@@ -344,7 +360,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         errorBox.hidden=false;errorBox.focus();
       }
       // An unclear add reloads quietly, so an item that did arrive shows up in the list.
-      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested)void load();else if(unclear)void load(false,true,true);schedule();}
+      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested){reconcileOwed=false;void load();}else if(unclear){reconcileOwed=false;void load(false,true,true);}else if(reconcileOwed)reconcile();schedule();}
     }
   }
   mode.addEventListener('change',()=>{completedOpen=!mode.checked;if(mode.checked){if($('#shopping-entry'))$('#shopping-entry').open=false;$('#shopping-filter-panel').open=false;}render();});

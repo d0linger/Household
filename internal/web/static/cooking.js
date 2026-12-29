@@ -87,7 +87,8 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
     $('#cooking-sound-status').textContent=state==='active'?_householdText_cooking_js('Ton ist für diese sichtbare Sitzung aktiviert. Beim Verlassen wird er ausgeschaltet.'):state==='unavailable'?_householdText_cooking_js('Ton ist nicht verfügbar. Prüfe die Browserfreigabe; der sichtbare Timer bleibt nutzbar.'):_householdText_cooking_js('Ton ist aus. Aktiviere ihn nur, wenn du hier einen kurzen Hinweis hören möchtest.');
   });
   const status=message=>{$('#cooking-status').textContent=message;};
-  function error(message){$('#cooking-error').textContent=message;$('#cooking-error').hidden=false;$('#cooking-error').focus();if(kind==='session')$('#cooking-refresh').hidden=false;}
+  // data-finish marks the error of an unclear finish, which a saved terminal session settles (loadSession).
+function error(message){delete $('#cooking-error').dataset.finish;delete $('#cooking-error').dataset.reload;$('#cooking-error').textContent=message;$('#cooking-error').hidden=false;$('#cooking-error').focus();if(kind==='session')$('#cooking-refresh').hidden=false;}
   async function api(url,options){const response=await fetch(url,{cache:'no-store',credentials:'same-origin',...options});let data;try{data=await response.json();}catch{throw Error(_householdText_cooking_js("Antwort konnte nicht gelesen werden. Noch nicht bestätigte Eingaben bleiben erhalten."));}if(!response.ok){if(response.status===401||response.status===403)lockAccount();const failure=Error(data.error||_householdText_cooking_js("Anfrage fehlgeschlagen"));failure.status=response.status;throw failure;}return data;}
   function button(text,fn){const node=document.createElement('button');node.type='button';node.textContent=text;node.addEventListener('click',fn);return node;}
   function link(text,url){const a=document.createElement('a');a.textContent=text;a.href=url;return a;}
@@ -122,16 +123,18 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
     finally{setBusy(false);if(applied&&focus)$(focus)?.focus();}
   }
   // A confirmed finish whose reload failed: the outcome is known, the screen still shows the old state.
-  function finishReloadFailed(){needsRefresh=true;error(_householdText_cooking_js("Zubereitung bestätigt. Der gespeicherte Stand konnte danach nicht geladen werden; lade ihn, bevor du weitermachst."));}
+  function finishReloadFailed(){needsRefresh=true;error(_householdText_cooking_js("Zubereitung bestätigt. Der gespeicherte Stand konnte danach nicht geladen werden; lade ihn, bevor du weitermachst."));$('#cooking-error').dataset.reload='';}
   async function repeatFinish(){
     const sent=unclearFinish;if(!sent||busy||locked)return false;setBusy(true);
     try{
       let result;
       try{result=await api(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':sent.key},body:sent.body});}
       catch(e){
+        // A reload that finished meanwhile settled the first finish (loadSession): this repeat's failure no longer applies.
+        if(unclearFinish!==sent)return true;
         // Only a definite answer settles the first finish: a repeat that failed or went unanswered leaves it unclear.
         const outcome=globalThis.HouseholdPending?.outcome(e);if(outcome==='unclear')return false;
-        if(outcome==='failed'){error(e.message+_householdText_cooking_js(" Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal."));return false;}
+        if(outcome==='failed'){error(e.message+_householdText_cooking_js(" Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal."));$('#cooking-error').dataset.finish='';return false;}
         needsRefresh=true;unclearFinish=null;error(e.message+_householdText_cooking_js(" Lade den gespeicherten Stand und prüfe ihn: Nicht gespeicherte Schritte und Häkchen werden dabei ersetzt. Deine Portions- und Abschlussentwürfe bleiben erhalten."));return true;}
       // The repeat settled the first finish: an earlier "still unclear" error no longer applies.
       unclearFinish=null;pending=null;progressDirty=false;if(result.state!=='active')finishTouched=false;$('#cooking-error').hidden=true;
@@ -179,7 +182,8 @@ const _householdText_cooking_js = (source, ...args) => { const i18n = globalThis
     $('#cooking-terminal').hidden=active;if(!active){$('#cooking-terminal').replaceChildren(paragraph(session.state==='completed'?_householdText_cooking_js("Zubereitung bestätigt. Alle Timer dieser Sitzung sind beendet."):_householdText_cooking_js("Sitzung verworfen. Es wurde keine Zubereitung in den Kochverlauf eingetragen.")));if(session.result_id)$('#cooking-terminal').append(link(_householdText_cooking_js("Bestätigten Verlauf ansehen"),'/m/recipes/cooking/history/'+session.result_id));releaseWake();sound.disable();}
     setBusy(busy);tick();status(active?_householdText_cooking_js("Fortschritt und Timer werden nach jeder bestätigten Aktion gespeichert."):_householdText_cooking_js("Diese Sitzung ist beendet."));
   }
-  async function loadSession(){const mine=++loadEpoch,data=await api('/api/v1/cooking/'+rid);if(mine!==loadEpoch||locked||!pageActive)return;session=data;needsRefresh=false;if(unclearFinish&&data.state!=='active')unclearFinish=null;if(!unclearFinish)$('#cooking-unclear').replaceChildren();clockBase={time:Date.parse(data.server_time),monotonic:performance.now()};renderSession();if(!unclearFinish)$('#cooking-refresh').hidden=true;progressDirty=false;}
+  // A successful load also answers the reload a confirmed finish could not do (dataset.reload); other errors stay.
+  async function loadSession(){const mine=++loadEpoch,data=await api('/api/v1/cooking/'+rid);if(mine!==loadEpoch||locked||!pageActive)return;session=data;needsRefresh=false;if(unclearFinish&&data.state!=='active'){unclearFinish=null;if('finish'in $('#cooking-error').dataset){delete $('#cooking-error').dataset.finish;$('#cooking-error').hidden=true;}}if('reload'in $('#cooking-error').dataset){delete $('#cooking-error').dataset.reload;$('#cooking-error').hidden=true;}if(!unclearFinish)$('#cooking-unclear').replaceChildren();clockBase={time:Date.parse(data.server_time),monotonic:performance.now()};renderSession();if(!unclearFinish)$('#cooking-refresh').hidden=true;progressDirty=false;}
   function stopAlerts(){sound.disable();foregroundReceiver.stop();clearInterval(clockTimer);clockTimer=null;}
   function startClock(){if(kind==='session'&&!clockTimer&&pageActive&&!locked&&!document.hidden)clockTimer=setInterval(tick,500);}
   function lockAccount(){

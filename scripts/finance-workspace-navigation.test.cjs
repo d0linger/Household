@@ -101,3 +101,14 @@ test('Finance drops recognised receipt suggestions when access ends during the r
  await apply();
  assert.deepEqual({forms:forms.length,changes,lines:S.receiptView.source.lines?.length},{forms:1,changes:1,lines:1},'A yes under unchanged access applies the suggestions');
 });
+// Found by review: with unsaved inputs, an entry action asks the discard question once. openAction hands entry
+// actions to openEntry before its own question, and openEntry asks.
+test('Finance asks the discard question once before opening another entry',async()=>{
+ const S={view:{generation:1,can_write:true},denied:false,epoch:4,dirty:true,pending:null};let questions=0;const opened=[];
+ const environment={S,fail:message=>{throw Error(message);},_householdText_finance_workspace_js:text=>text,
+  HouseholdConfirm:()=>{questions++;return Promise.resolve(true);},openEntry:async(row,action)=>{if(S.dirty&&!await environment.ask({title:'Ungespeicherte Eingaben verwerfen?'}))return;opened.push(action);}};
+ environment.ask=asyncQuestionPart(asyncQuestionSource(),'async function ask(question){','}',environment);
+ const openAction=asyncQuestionPart(asyncQuestionSource(),'async function openAction(resource,action,row={}){','\n }\n',environment);
+ for(const action of ['save','post','refund','correct']){questions=0;await openAction('entries',action,{id:'00000000-0000-4000-8000-000000000003'});assert.equal(questions,1,'One discard question for '+action);}
+ assert.deepEqual(opened,['save','post','refund','correct']);
+});
