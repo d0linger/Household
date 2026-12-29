@@ -4594,3 +4594,15 @@ Checks:
 - With only the fix reverted, the fuel-capture flows section failed at ""Abbrechen" keeps EUR also after a valid code: ATS".
 - Passed: `npm test` (755), the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (113 checks, 6 axe scans), the Werkbank browser check (475 checks, 56 axe scans) and the theme check (204 checks).
 - My review-wait script had counted CodeRabbit's reviews on the default page of 30. Its own thread replies also create reviews, so the count stopped changing and the review at 16:56Z went unnoticed for 45 minutes. Counts now request 100 per page.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #68, round 50 (2026-12-29)
+
+CodeRabbit's follow-up review of part A (#68, at 8c9646c, reviewing round 49) raised one thread about the browser step of round 49: Enter in the currency code field must not submit the fuel form, but the step only checked that the review stayed hidden. A submission with the amounts still empty only opens the problem summary, so that check could not see one.
+
+- The step now counts the form's submit events from a capture listener ahead of the form's own handler, as the review proposed. After the Enter it presses Tab and checks that the focus moves on with ATS kept.
+- The revert proof found more than the counter shows. With only `preventDefault()` removed from the code field's Enter, Chromium did not submit: the handler had already moved the focus to the currency choice, so the key's keypress reached the choice, which opened its menu. The menu then took a later key and chose another currency. A minimal page shows the same: after an Enter that is let through, ArrowDown no longer changes the closed choice, and a Tab stays on it. The counter alone stayed at 0 on that revert, so the Tab check is what fails; the counter covers browsers that submit instead. The app code is unchanged.
+
+Checks:
+
+- With only `preventDefault()` removed, the fuel-capture flows section failed at "Enter in the currency code field neither submits the fuel form nor opens the currency menu". With the counter alone it had failed only much later, at "Leaving the entry past its close control makes a valid code the chosen currency: EUR", where the still open menu took a Tab.
+- Passed: the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (114 checks, 6 axe scans), and `npm test` (755).
