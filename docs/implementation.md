@@ -4606,3 +4606,33 @@ Checks:
 
 - With only `preventDefault()` removed, the fuel-capture flows section failed at "Enter in the currency code field neither submits the fuel form nor opens the currency menu". With the counter alone it had failed only much later, at "Leaving the entry past its close control makes a valid code the chosen currency: EUR", where the still open menu took a Tab.
 - Passed: the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (114 checks, 6 axe scans), and `npm test` (755).
+
+## Werkbank redesign: CodeRabbit follow-up on PR #68 and #69, round 51 (2026-12-29)
+
+Before the merge, every CodeRabbit review body on both drafts was read again in full, together with both Change Stack pages. Two minor comments in the body of part A's round 43 review (#68, at 5743610) had never been answered. They were not threads, and only unresolved threads had been counted. Both still applied at fca52f4. Part B's Change Stack architecture review (#69) raised a third point, rated low.
+
+- **Cooking, pending timer row:** a session read that began before a timer was added could answer while the timer was being saved. One example is the reload when the page becomes visible again. Its render replaced the timer list and removed the "Wird gestartet …" row while the write was still open. Rendering now keeps the rows of timers still being started, and addTimer removes its row once its own write has answered.
+- **Shopping checkout, success answer that cannot be read:** a success answer the page could not show, such as `{}`, cleared the stored request and hid the reviewed form before the completed view failed. The unclear slip then sat in the hidden review, and its repeat had nothing to send. The completed view is now built before anything on screen changes. An answer it cannot read counts as unclear, because the purchase may be saved: the review, its slip, the locked form and the stored request with its key stay for the same repeat. A completed checkout that loads but cannot be read now says "Antwort konnte nicht gelesen werden." instead of showing a raw parse error.
+- **Today, unsent completion of a chore that left the list:** Today treated a chore missing from a complete list as no longer open, and dropped its failed or unclear completion together with its retry. But the list shows only the member's own chores, and a chore counts as the member's only while it is assigned to them or their claim on it is live. A chore can therefore leave the list while still open, for example when the claim that put it there ran out. An unsent completion now leaves only when its chore is among today's completed chores or a resend settles it. Until then it keeps its row below the shown chores, as beyond a cut list. A local CodeRabbit review of the first version found that a refresh during such a row's resend still removed the row, so a resend that failed again had nowhere to offer its retry. Every held completion outside the shown chores now keeps its row unless its chore is among today's completed chores. A waiting completion whose chore left a complete list is still cancelled, and Today says so. DESIGN.md now describes this.
+- **Checked, no change:** part A's first review also had six further comments in its body. They were answered in the first round together with its threads, nine fixed and eight needing part B's templates. One of the fixed ones is the shopping reconciliation after a failing last write, which the shopping-reconcile flows section pins. The Change Stack pages still list concerns whose threads were resolved after their fix: the allocation warning from a refreshed lot, the Today sign-in budget, reselecting EUR, and part B's CSV export on empty lists. Each fix is still in place at the head, with its check: the cooking-stock unit test for the refreshed lot, the Werkbank check's own editor account, the "Abbrechen" steps of the fuel-capture section, and the shopping-export steps for empty pages. The other part A entries need templates from part B, so they hold only on the full tree, which CI checks.
+- The comment above the shopping export check said the export shows only when there is something to export. The export stays on an empty page, as that check itself shows, and the comment now says so.
+
+Checks:
+
+- With only its fix reverted, each new step failed:
+  - `browser-cooking-check` at "A session read that began before the timer was added keeps its pending row".
+  - `browser-shopping-checkout-check` at "A success answer that cannot be shown keeps the unclear slip, the visible review and the locked form".
+  - The `today-unsent-beyond` flows section, with `today.js` from fca52f4, at "A failed completion whose chore is missing from a complete list keeps its row with "Erneut versuchen" below the shown chores".
+  - The same section, with the first round 51 version, at "A refresh while the kept row resends keeps the row: row gone".
+- The `change()` helper of `browser-cooking-check` arms its wait before the action, and now also handles that wait if the action fails first. In the first cooking revert run, the wait's rejection on the closed page ended Node before the failing step could be reported. The run was repeated with the helper fixed.
+- Passed:
+  - `browser-cooking-check`: 201 checks, 20 axe scans.
+  - `browser-shopping-checkout-check`: 47 checks, 5 axe scans.
+  - The today-unsent-beyond, today-layout and shopping-export flows sections: 80 checks, 6 axe scans.
+  - The Werkbank check: 475 checks, 56 axe scans.
+  - `npm test` (755), `go vet` and `go test ./internal/web/`.
+- The localization unit test runs the completed view's first line; it now gets a document fragment stub for the line's new form.
+- Local CodeRabbit deep review (fresh, against fca52f4):
+  - The first round 51 commit had one finding, the resend gap above, fixed in the second commit.
+  - The review of the second commit found nothing in the 8 changed files.
+- Gemini did not run.

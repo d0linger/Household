@@ -456,7 +456,8 @@ async function checkShoppingConflictOwner(page) {
   await panel.waitFor({state: 'hidden'});
 }
 
-// Item 8 / F-N25: export sits below the list, only when there is something to export.
+// Item 8 / F-N25: export sits below the list as a text action. It exports the whole entity, so it stays when the page
+// shows no records (checked below).
 async function checkShoppingExport(page) {
   await shoppingList(page, 'Werkbank Export ' + Date.now().toString(36), []);
   await page.goto(base + '/m/shopping/lists');
@@ -1633,7 +1634,8 @@ async function checkFuelCounterFollows(page) {
 }
 
 // Review of 12954f4, finding 9: a held completion whose chore falls beyond Today's six rows keeps its row below them,
-// so an unsent one can still be resent; an unsent one leaves only when its chore is no longer open.
+// so an unsent one can still be resent; an unsent one leaves only when its chore is among today's completed chores or
+// a resend settles it.
 async function checkTodayUnsentBeyond(page) {
   const ids = Array.from({length: 9}, () => crypto.randomUUID()), title = id => 'Werkbank Reihe ' + (ids.indexOf(id) + 1);
   let open = ids.slice(0, 8), done = [], stall = null, breakLoad = null;
@@ -1652,9 +1654,12 @@ async function checkTodayUnsentBeyond(page) {
   };
   // Synthetic chores: every completion is answered here and never reaches the server.
   const sends = [], answers = [];
-  const occurrence = route => {
+  // gate, when set, holds every answer until it resolves.
+  let gate = null;
+  const occurrence = async route => {
     sends.push({id: new URL(route.request().url()).pathname.split('/').pop(), key: route.request().headers()['idempotency-key'], body: route.request().postData()});
     const status = answers.shift() ?? 200;
+    if (gate) await gate;
     return status === 0 ? route.abort('connectionreset') : route.fulfill({status, contentType: 'application/json', body: status === 200 ? '{}' : '{"error":"synthetic outage"}'});
   };
   const visibility = state => page.evaluate(value => {
@@ -1705,12 +1710,36 @@ async function checkTodayUnsentBeyond(page) {
     done = [second];
     await back();
     must(await row(second).count() === 0 && await notice() === '', 'An unclear completion whose chore is among today\'s completed chores leaves without a row');
-    // A failed send whose chore is missing from a complete list is no longer open and leaves.
+    // Found by review (CodeRabbit on #69): a chore missing from a complete list may still be open, for example once the
+    // claim that put it on Today ran out, so its failed completion keeps its row.
     await unsent(third, 503);
     open = ids.slice(3, 8);
     done = [];
     await back();
-    must(await row(third).count() === 0 && await notice() === '', 'A failed completion whose chore is missing from a complete list leaves');
+    const keptRetry = row(third).getByRole('button', {name: 'Erneut versuchen: ' + title(third), exact: true});
+    must(await keptRetry.count() === 1 && await notice() === '' && await page.locator('#today-tasks li').last().getAttribute('data-task') === third, 'A failed completion whose chore is missing from a complete list keeps its row with "Erneut versuchen" below the shown chores');
+    // Found by review (local CodeRabbit, round 51): the kept row stays while its resend is on its way, also through a
+    // refresh, so a resend that fails again offers its retry at once.
+    let openGate;
+    gate = new Promise(resolve => { openGate = resolve; });
+    answers.push(503);
+    await keptRetry.click();
+    for (let wait = 0; wait < 100 && sends.filter(send => send.id === third).length < 2; wait++) await page.waitForTimeout(50);
+    await page.locator('#today-refresh').click();
+    await ready();
+    must(await row(third).count() === 1 && (await row(third).locator('.today-task-note').textContent()).startsWith('Wird gespeichert'), 'A refresh while the kept row resends keeps the row: ' + await row(third).innerText().catch(() => 'row gone'));
+    const failedAgain = page.waitForResponse(response => response.url().endsWith('/' + third) && response.status() === 503);
+    openGate();
+    gate = null;
+    await failedAgain;
+    await keptRetry.waitFor();
+    must((await row(third).locator('.today-task-note').textContent()) === 'Nicht gespeichert.', 'A resend that fails again offers "Erneut versuchen" in the kept row at once');
+    // A resend refused because the chore changed meanwhile settles the kept row, and says so.
+    answers.push(409);
+    await keptRetry.click();
+    await page.waitForFunction(id => !document.querySelector('#today-tasks li[data-task="' + id + '"]'), third);
+    const thirdSends = sends.filter(send => send.id === third);
+    must(thirdSends.length === 3 && thirdSends.every(send => send.key === thirdSends[0].key && send.body === thirdSends[0].body) && (await notice()).startsWith('Eine Aufgabe wurde inzwischen geändert'), 'Its resend, refused because the chore changed, settles the kept row and says so: ' + await notice());
     // Found while fixing: a refresh during the window keeps the held row with "Rückgängig" beyond the six rows too.
     open = ids.slice(3, 9);
     await page.locator('#today-refresh').click();

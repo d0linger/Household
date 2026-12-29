@@ -87,6 +87,13 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.waitForFunction(()=>document.querySelector('#checkout-review .slip-unclear button')?.getAttribute('aria-busy')!=='true');
   must(await unclear.count()===1&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A failed repeat keeps the unclear slip and the locked form');
   await page.unroute('**/api/v1/shopping/lists/*/checkout',failOnce);
+  // Found by review (CodeRabbit on #68, round 43): a success answer that cannot be shown settles nothing either. The
+  // review keeps its unclear slip and the locked form, and the next repeat sends the stored request again.
+  let emptyKey='',answerEmpty=true;const emptyOnce=route=>{if(route.request().method()==='POST'&&answerEmpty){answerEmpty=false;emptyKey=route.request().headers()['idempotency-key'];return route.fulfill({status:200,contentType:'application/json',body:'{}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',emptyOnce);
+  const emptied=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===200);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await emptied;
+  await page.waitForFunction(()=>document.querySelector('#checkout-review .slip-unclear button')?.getAttribute('aria-busy')!=='true');
+  must(emptyKey===lostKey&&await unclear.count()===1&&await page.locator('#checkout-review').isVisible()&&!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A success answer that cannot be shown keeps the unclear slip, the visible review and the locked form');
+  await page.unroute('**/api/v1/shopping/lists/*/checkout',emptyOnce);
   const repeated=page.waitForRequest(request=>request.url().endsWith('/checkout')&&request.method()==='POST');await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();const again=await repeated;
   must(lostKey&&again.headers()['idempotency-key']===lostKey&&again.postData()===lostBody,'The repeat sends the same idempotency key and byte-identical body');await page.locator('#checkout-completed:not([hidden])').waitFor();
   must(await page.locator('#checkout-completed').evaluate(el=>el===document.activeElement),'Completed checkout receives keyboard focus');
