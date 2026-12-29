@@ -30,7 +30,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
   async function settled(){await page.waitForFunction(()=>!document.querySelector('#cooking-controls').disabled);}
   async function state(){return page.evaluate(async()=>fetch('/api/v1/cooking/'+document.querySelector('#cooking').dataset.id).then(r=>r.json()));}
-  async function change(action){const response=page.waitForResponse(r=>r.url().startsWith(base+'/api/v1/cooking/')&&r.request().method()==='POST');await action();const r=await response;if(!r.ok())throw Error(await r.text());await settled();}
+  // The wait is armed before the action. If the action fails first, the wait is handled here, so the action's own error
+  // is reported instead of the closed page.
+  async function change(action){const response=page.waitForResponse(r=>r.url().startsWith(base+'/api/v1/cooking/')&&r.request().method()==='POST');response.catch(()=>{});await action();const r=await response;if(!r.ok())throw Error(await r.text());await settled();}
   await page.goto(base+'/m/recipes/recipes');const cookingNavigation=page.locator('.workspace-primary').getByRole('link',{name:'Kochen',exact:true});must(await cookingNavigation.count()===1&&await cookingNavigation.getAttribute('href')==='/m/recipes/cooking','Cooking overview discoverable in primary recipe navigation');
   await cookingNavigation.click();must(new URL(page.url()).pathname==='/m/recipes/cooking','Primary Cooking navigation opens the session overview');
   await page.goto(base+'/m/recipes/cook/'+fixture.id);await page.locator('#cooking-source:not([hidden])').waitFor();await page.locator('#cooking-start-form input').fill('1');
