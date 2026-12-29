@@ -210,7 +210,7 @@ test('applying a receipt currency missing from the list keeps that currency',()=
  const source=[pick('function take('),pick('function currencyOption(')];
  assert.ok(source.every(Boolean),'take and currencyOption exist');
  const options=[{value:'EUR'}],events=[];
- const select={tagName:'SELECT',options,_value:'EUR',get value(){return this._value;},set value(v){this._value=options.some(o=>o.value===v)?v:'';},append(o){options.push(o);},dispatchEvent(e){events.push(e.type);}};
+ const select={tagName:'SELECT',options,_value:'EUR',get value(){return this._value;},set value(v){this._value=options.some(o=>o.value===v)?v:'';},append(o){options.push(o);},querySelector:()=>null,insertBefore(o,before){options.splice(before?options.indexOf(before):options.length,0,o);},dispatchEvent(e){events.push(e.type);}};
  const context={node:(tag,text)=>({tag,text,value:''}),Intl,Event:class{constructor(type){this.type=type;}},globalThis:{}};
  vm.createContext(context);vm.runInContext(source.join('\n')+'\nthis.take=take;',context);
  context.take(select,'XTS');

@@ -558,6 +558,16 @@ async function checkFuelCapture(page) {
   must(await currency.evaluate(el => el.tagName) === 'SELECT' && await currency.inputValue() === 'EUR', 'Currency is a choice that defaults to EUR');
   // Found by review: the choice keeps every ISO currency the browser knows, not only the common ones.
   must(await currency.locator('option[value="AUD"]').count() === 1 && await currency.locator('option[value="CAD"]').count() === 1, 'Currencies beyond the common ones stay available');
+  // Found by review: a code the browser's list omits (a withdrawn currency on an old receipt) can still be entered; the
+  // choice keeps its value until a valid code becomes its own option.
+  await currency.selectOption({label: 'Andere Währung …'});
+  const otherCode = form.locator('[data-fm-currency-code]');
+  await otherCode.waitFor();
+  must(await otherCode.evaluate(el => el === document.activeElement) && await currency.inputValue() === 'EUR', '"Andere Währung …" opens the code field and keeps EUR until a code is entered');
+  await otherCode.fill('ats');
+  await otherCode.press('Tab');
+  must(await currency.inputValue() === 'ATS' && await otherCode.isHidden() && (await currency.locator('option[value="ATS"]').innerText()).includes('(ATS)'), 'An entered code becomes the chosen currency: ' + await currency.inputValue());
+  await currency.selectOption('EUR');
   // Found by review: a browser without its currency list keeps a free ISO code instead of only the common codes.
   const plain = await page.context().newPage();
   try {
@@ -1584,6 +1594,7 @@ async function checkTodayUnsentBeyond(page) {
     const response = await route.fetch();
     const json = await response.json();
     if (stall) await stall;
+    if (breakLoad === 'account') { breakLoad = null; json.user = crypto.randomUUID(); }
     json.tasks = {state: 'ready', more: open.length > 6, generation: 7, items: open.slice(0, 6).map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: '', version: 3, required_open: required[id] ?? 0, prerequisites_met: true}))};
     if (breakLoad === 'tasks') { breakLoad = null; json.tasks = {state: 'error'}; }
     json.completed = {state: 'ready', more: false, items: done.map(id => ({id, title: title(id), url: '/m/chores/workspace/work/' + id, meta: 'Erledigt', read: true}))};
@@ -1903,6 +1914,18 @@ async function checkTodayUnsentBeyond(page) {
     await undoClick(doneHeld);
     await page.locator('#today-refresh').click();
     await ready();
+    // Found by review: another account signed in on this device since the page loaded. The refresh shows none of the
+    // previous account's held completions and sends none (the reload hides Today, which would send waiting ones); the
+    // page reloads for the current account.
+    const accountHeld = open[0], sentBeforeAccount = sends.length;
+    await hold(accountHeld);
+    breakLoad = 'account';
+    const reloaded = page.waitForEvent('load', {timeout: 15000});
+    await page.locator('#today-refresh').click();
+    await reloaded;
+    await ready();
+    must(sends.length === sentBeforeAccount, 'A held completion of the previous account is not sent after another account signed in: ' + JSON.stringify(sends.slice(sentBeforeAccount)));
+    must(await undo(accountHeld).count() === 0, 'After the reload no completion of the previous account is held');
   } finally {
     await page.unroute('**/api/v1/core/today', shape);
     await page.unroute('**/api/v1/chores/occurrences/*', occurrence);

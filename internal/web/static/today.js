@@ -246,6 +246,9 @@ const _householdText_today_js=(source,...args)=>{
       if(request!==sequence)return;
       if(!response.ok||response.redirected){denied=response.status===401||response.status===403||response.redirected;$('today-login').hidden=!denied;throw new Error('request');}
       const data=await response.json();if(request!==sequence)return;
+      // Another account signed in on this device since the page loaded: none of the previous account's completions is shown
+      // or sent (a reload hides Today, which would send waiting ones), and the page reloads for the current account.
+      if(data.user!==document.body.dataset.user||data.household!==document.body.dataset.household){for(const write of [...held.values()]){clearTimeout(write.timer);write.resolve?.();}held.clear();clearSections(tr('Ein anderes Konto ist angemeldet. Die Seite wird neu geladen.'));location.reload();return;}
       const label=dayLabel(data.day,document.documentElement.lang||'de');const device=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}})();
       $('today-date').textContent=dateLine(label,String(data.timezone||''),device)||tr('Der Haushaltstag ist gerade nicht verfügbar.');
       // A quiet load replaces rows under the user's focus: keep it on the same row and control, or the same link.

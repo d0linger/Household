@@ -4509,3 +4509,18 @@ The local CodeRabbit review of d9ec50c, against `dev` at 013c28f, reported no ve
 - Repeats of earlier rounds: preferences sent without a theme (twice), 500 and 503 shown as "Nicht gespeichert." (by design, DESIGN.md), the unchecked check icon, `HouseholdPending.busy` with `null` and its `aria-disabled`, the consumed lot's priority fields, the offline page's confirmation dialog, and the cancel locator.
 
 Gemini did not run locally (its CLI needs a browser sign-in).
+
+## Werkbank redesign: CodeRabbit on PR #68, round 43 (2026-12-29)
+
+After the local loop, `feat/werkbank-dev` (259ddb4) went to PR #67 and its review drafts #68 and #69. The eleven open threads of the earlier #68 review were answered and resolved: four were artifacts of the split (their fixes are in part B's templates), seven had been fixed in local rounds. CodeRabbit's full review of part A (#68, at 5743610) then raised four threads, all defects:
+
+- **Finance, a confirmed navigation that does not happen:** both discard questions before navigating cleared the draft's unsaved state before `location.assign`. With a reviewed draft, the browser's own leave prompt still appeared; cancelling it and choosing "Weiter bearbeiten" left the draft without any leave protection. A confirmed navigation now skips the page's leave question once and keeps the draft unsaved; the next press or key on the page restores the question.
+- **Fuel, a currency the browser does not list:** the currency choice offered only codes from `Intl.supportedValuesOf('currency')`, so a withdrawn code such as ATS on an old receipt, which the server accepts, could not be entered. "Andere Währung …" now opens a three-letter field whose code becomes its own option; the choice keeps its value until a valid code is entered (German and English).
+- **Users, the created-account notice:** the name was taken from the submit event, but a retry after a fresh sign-in rebuilds the request from the field without one, so an edit meanwhile created one account and announced another. The shared security handler now names each request it sends (`household:security-sending`), and the notice uses the name of the request that succeeded.
+- **Today, another account signing in on the device:** a refresh after a sign-in as another account in another tab kept the previous account's held completions and could render their rows beyond a cut list. Today's answer now names its account (`user`, `household`); when it differs from the page's, the page drops every held completion, sends none (a reload hides Today, which would send waiting ones) and reloads for the current account.
+
+Checks:
+
+- With only its fix reverted, each new check failed: the Today section waiting for the reload after the account change, the fuel-capture section at the "Andere Währung …" choice, the users test at "The stored name is the one sent, not a later edit of the field", and the finance navigation test at "A confirmed plain navigation navigates without marking the inputs saved" (the new finance test needs the reset line, so it cannot run against the old file).
+- Two older unit fixtures were updated, their assertions kept: the security events now start with `household:security-sending`, and the receipt-currency fixture gained `querySelector` and `insertBefore`.
+- Passed: `npm test` (755), `go test ./internal/web/`, the today-unsent-beyond, today-layout and fuel-capture flows sections (109 checks), the Werkbank browser check (475 checks) and the theme check (204 checks).

@@ -71,6 +71,8 @@
       return;
     }
     const body = new URLSearchParams(new FormData(form));
+    // Each request that is actually sent, a retry after a fresh sign-in included, names its values to the page.
+    form.dispatchEvent(new CustomEvent('household:security-sending', { bubbles: true, detail: body }));
     busy(form, true);
     const activity = status(form, t('Wird gespeichert …'));
     try {
