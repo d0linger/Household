@@ -4486,3 +4486,17 @@ Checks:
 
 - With only its fix reverted, the new cooking test failed at "the finish reload error is gone after a successful load".
 - Passed: the cooking browser check and `npm test`.
+
+## Werkbank redesign: review round 41 (2026-12-29)
+
+The local CodeRabbit review of e5d2228, against `dev` at 013c28f, reported one verified finding and eighteen questions it could not verify. The verified finding was a defect:
+
+- **Today, a double click on "Rückgängig":** the undo guarded against the second click of the completing double click, but not the reverse. After an undo, the second click of a double click on "Rückgängig" landed on the restored "Erledigt" and scheduled the completion again. Completing a task now waits 400 ms after its undo; a deliberate completion afterwards still works.
+
+The questions were refuted: the check icon in module and related rows is hidden while unchecked (`.check-button:not(.checked) svg`); no script hides or replaces `#shopping-live-activity`; `Record` is an alias of `map[string]any`, so the claimed task's detail keeps its type; `HouseholdPending.busy` sets `aria-disabled`, not `disabled`, so it removes nothing from the focus order; the module data generation in Today's frozen request only changes on a module purge; receipt candidates are de-duplicated and capped at sixteen per field on the server; the cooking page's refresh waits while a timer is being added (`mutate` sets `busy`); the local scan reset deletes every local scan row on the device, as its confirmation says, whoever owns them. Repeats of earlier rounds: preferences sent without a theme, the confirmation dialog's elements and cancel locator, the checkout test's context, the offline page's confirmation dialog, Today and fuel after a refusal, the consumed lot's priority fields, the finance check's zones, and the pantry test's context.
+
+Checks:
+
+- With only its fix reverted, the new Today test failed at "the second click of the double click schedules nothing".
+- The today-unsent-beyond section first failed at two of its own steps that completed a task again within 400 ms of its undo, faster than a person and than the new guard. Its `hold` helper now waits past the guard after the section's own undo of that task, as the shopping steps do.
+- Passed: the today-unsent-beyond and today-layout flows sections, the Werkbank browser check and `npm test`.

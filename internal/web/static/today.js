@@ -57,7 +57,7 @@ const _householdText_today_js=(source,...args)=>{
   // while "Rückgängig" is offered: the write is frozen at the click (key, generation,
   // version) and sent once when the window ends, the page is hidden or left. An
   // unclear or rolled-back send keeps its key and body for "Erneut senden".
-  const canWrite=root.dataset.canWrite==='true',taskStatus=$('today-task-status'),held=new Map(),rows=new WeakMap(),holdFor=10000,resubmitted=new WeakSet();
+  const canWrite=root.dataset.canWrite==='true',taskStatus=$('today-task-status'),held=new Map(),undoneAt=new Map(),rows=new WeakMap(),holdFor=10000,resubmitted=new WeakSet();
   function announce(text,visible,kind){taskStatus.textContent=text;taskStatus.classList.toggle('sr-only',!visible);taskStatus.dataset.kind=visible?kind||'':'';}
   function taskRow(id){return id?$('today-tasks').querySelector('li[data-task="'+id+'"]'):null;}
   function control(text,label,handler){const button=document.createElement('button');button.type='button';button.className='today-task-action';button.textContent=text;button.setAttribute('aria-label',label);button.addEventListener('click',handler);return button;}
@@ -87,6 +87,8 @@ const _householdText_today_js=(source,...args)=>{
   function repaint(write){const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation);}
   function hold(item,generation){
     if(held.has(item.id)||!canWrite)return;
+    // The second click of a double click on "Rückgängig" lands on the restored "Erledigt"; it must not complete again.
+    if(performance.now()-(undoneAt.get(item.id)??-Infinity)<400)return;
     // The request (body and key) is frozen at the click; latest holds the newest facts a refresh showed for the task,
     // which a row kept beyond a cut list and an undo use.
     let resolve;const write={id:item.id,title:item.title,item,generation,latest:{item,generation},key:crypto.randomUUID(),body:JSON.stringify({generation,version:item.version,action:'complete',actual_minutes:null}),state:'waiting',started:performance.now(),settled:new Promise(done=>{resolve=done;})};
@@ -103,7 +105,7 @@ const _householdText_today_js=(source,...args)=>{
   function undo(write){
     // The second click of a double click lands on "Rückgängig"; it must not undo.
     if(write.state!=='waiting'||performance.now()-write.started<400)return;
-    cancel(write);
+    cancel(write);undoneAt.set(write.id,performance.now());
     const li=taskRow(write.id),data=li&&rows.get(li);if(data)paintTask(li,data.item,data.generation).querySelector('button')?.focus();
     announce(tr('Rückgängig gemacht. %s bleibt offen.',write.title),false);
   }

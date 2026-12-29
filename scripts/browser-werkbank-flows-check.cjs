@@ -1605,7 +1605,11 @@ async function checkTodayUnsentBeyond(page) {
   const row = id => page.locator('#today-tasks li[data-task="' + id + '"]');
   const notice = () => page.locator('#today-task-status').evaluate(status => status.classList.contains('sr-only') ? '' : status.textContent);
   const undo = id => row(id).getByRole('button', {name: title(id) + ': Erledigung rückgängig machen', exact: true});
-  const hold = async id => { await row(id).getByRole('button', {name: title(id) + ' als erledigt markieren', exact: true}).click(); await undo(id).waitFor(); };
+  // Today ignores a completion within 400 ms of its undo (the second click of a double click); a person's next tap on
+  // the same task comes later, so hold waits past that guard after this section's own undo.
+  const undoneAt = new Map();
+  const undoClick = async id => { await undo(id).click(); undoneAt.set(id, Date.now()); };
+  const hold = async id => { await page.waitForTimeout(Math.max(0, 450 - (Date.now() - (undoneAt.get(id) ?? -Infinity)))); await row(id).getByRole('button', {name: title(id) + ' als erledigt markieren', exact: true}).click(); await undo(id).waitFor(); };
   // Sends a held chore at once by hiding Today; the answer arrives while no row is shown.
   const unsent = async (id, status) => {
     answers.push(status);
@@ -1656,7 +1660,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     must(await undo(fourth).count() === 1, 'A refresh that moves a held chore beyond the six rows keeps its row and "Rückgängig"');
     await page.waitForTimeout(450);
-    await undo(fourth).click();
+    await undoClick(fourth);
     await row(fourth).getByRole('button', {name: title(fourth) + ' als erledigt markieren', exact: true}).waitFor();
     must(!sends.some(send => send.id === fourth), 'The chore undone in its window sent nothing');
     // Found by review: a completion refused because the session ended reloads nothing, so it repaints its row itself.
@@ -1696,7 +1700,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     // Today ignores an undo within 400 ms of the hold (the second click of a double click), so wait past that guard.
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - heldAt)));
-    await undo(seventh).click();
+    await undoClick(seventh);
     const after = page.locator('#today-tasks li', {hasText: title(seventh)});
     await after.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
     must(await after.locator('.today-task-verb').count() === 1 && (await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing: ' + JSON.stringify({row: await after.innerText().catch(() => 'gone'), html: await after.evaluate(el => el.className + ' ' + (el.dataset.task || '')).catch(() => ''), sent: sends.filter(send => send.id === seventh).length, held: await undo(seventh).count()}));
@@ -1716,7 +1720,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     must(await undo(seventh).count() === 1, 'A refresh whose tasks part fails keeps a waiting completion and its "Rückgängig"');
     await page.waitForTimeout(450);
-    await undo(seventh).click();
+    await undoClick(seventh);
     must(!sends.some(send => send.id === seventh), 'The completion undone after the failed refreshes was never sent');
     // Found by review: a refresh that shows a waiting completion's task as done elsewhere cancels that completion,
     // which can no longer be undone once its row is gone.
@@ -1849,7 +1853,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     must(await undo(movedRow).count() === 1, 'The held completion keeps its row and "Rückgängig" beyond the cut list');
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - movedAt)));
-    await undo(movedRow).click();
+    await undoClick(movedRow);
     const moved = page.locator('#today-tasks li', {hasText: title(movedRow)});
     await moved.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
     must(await moved.locator('.today-task-verb').count() === 1 && (await moved.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await moved.getByRole('button', {name: title(movedRow) + ' als erledigt markieren', exact: true}).count() === 0, 'An undo beyond the cut list uses the newest facts and offers "Abarbeiten": ' + await moved.innerText().catch(() => ''));
@@ -1873,7 +1877,7 @@ async function checkTodayUnsentBeyond(page) {
     must(focusedTask.includes(title(focusRow)), 'A quiet refresh that removes the focused direct completion keeps focus on that task: ' + focusedTask);
     required[focusRow] = 0;
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - otherAt)));
-    await undo(otherRow).click();
+    await undoClick(otherRow);
     await page.locator('#today-refresh').click();
     await ready();
     // Found by review: focus on a task row without a direct completion ("Abarbeiten") follows that task too. When the task
@@ -1896,7 +1900,7 @@ async function checkTodayUnsentBeyond(page) {
     must(linkFocus.open && linkFocus.tag === 'A', 'A quiet refresh after the focused link-only task was completed elsewhere moves focus to an open task link: ' + JSON.stringify(linkFocus));
     required[linkRow] = 0;
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - doneHeldAt)));
-    await undo(doneHeld).click();
+    await undoClick(doneHeld);
     await page.locator('#today-refresh').click();
     await ready();
   } finally {
