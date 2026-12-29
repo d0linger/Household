@@ -169,21 +169,22 @@ const _householdText_today_js=(source,...args)=>{
     if(taskStatus.classList.contains('sr-only'))taskStatus.textContent='';
     for(const name of Object.keys(descriptions)){if(keepTasks&&name==='tasks')continue;const target=$('today-'+name);target.replaceChildren(paragraph(message,'today-empty'));target.setAttribute('aria-busy','false');}}
   // An unsent completion (failed or unclear) is dropped only once its task is among today's completed tasks. A task
-  // missing from the open list may still be open: beyond a cut list ("more"), or for example once the claim that put
-  // it on Today ran out. So every unsent completion outside the shown tasks keeps a row of its own below them (returned here) with
-  // its "Erneut senden" or "Erneut versuchen", which settles it, and the generic unsent notice can go.
+  // missing from the open list may still be open: beyond a cut list ("more"), or for example once the claim that put it
+  // on Today ran out. So every held completion of such a task keeps a row of its own below the shown tasks (returned
+  // here), also while its resend is on its way: an unsent one offers "Erneut senden" or "Erneut versuchen", which
+  // settles it. Each unsent completion then has a row, and the generic unsent notice can go.
   function dropSettled(model,completed){
     const open=new Set(model.items.map(item=>item.id)),done=new Set(sectionModel(completed,6).items.map(item=>item.id));
-    const gone=id=>!open.has(id)&&(!model.more||done.has(id)),unsent=write=>write.state==='failed'||write.state==='unclear';
     // A waiting completion whose task left a complete list is cancelled before it can send a completion the user can
     // no longer undo.
+    const gone=id=>!open.has(id)&&(!model.more||done.has(id));
     let cancelled=false;
     for(const [id,write] of held){
-      if(unsent(write)&&done.has(id))held.delete(id);
+      if((write.state==='failed'||write.state==='unclear')&&done.has(id))held.delete(id);
       else if(write.state==='waiting'&&gone(id)){cancel(write);cancelled=true;}}
     if(taskStatus.dataset.kind==='unsent')announce('',false);
     if(cancelled)announce(tr('Eine Aufgabe wurde inzwischen geändert und ist nicht als erledigt gespeichert. Öffne sie, um den aktuellen Stand zu sehen.'),true,'refused');
-    return [...held.values()].filter(write=>!open.has(write.id)&&(unsent(write)||!gone(write.id)));
+    return [...held.values()].filter(write=>!open.has(write.id)&&!done.has(write.id));
   }
   function taskItem(li,a,text,item,generation){
     // Every task row keeps the task's identity, also when it offers no direct completion, so focus can stay on it.
