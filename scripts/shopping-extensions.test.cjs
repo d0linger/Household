@@ -427,3 +427,47 @@ test('a failing deferred offline check keeps the action failure',async()=>{
  await context.action(async()=>{throw Error('Neuer Fehler.');});
  assert.equal(error.textContent,'Neuer Fehler.','a new action without kept error shows only its own failure');
 });
+
+// Found by review: a device change (lock) while "Kopie ersetzen?" is open cancels the yes; without one the copy is replaced.
+test('a device change during the replace question cancels the replacement',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith("$('so-refresh-current').addEventListener("));
+ assert.ok(source,'the replace handler exists');
+ for(const lockedMeanwhile of [true,false]){
+  const listeners={},calls=[];let failure=null;
+  const context={snapshot:{id:'list-1'},sequence:4,lease:null,
+   $:id=>({addEventListener:(type,fn)=>{listeners[id]=fn;}}),
+   action:async fn=>{try{await fn();}catch(error){failure=error;}},
+   U:{error:(code,message)=>Object.assign(new Error(message),{code})},
+   _householdText_shopping_offline_js:text=>text,
+   HouseholdConfirm:async()=>{if(lockedMeanwhile)context.sequence++;return true;},
+   fresh:()=>calls.push('fresh'),client:{refresh:async()=>calls.push('refresh')},
+   saveCopy:async()=>{calls.push('save');return {lease:'l'};},open:async()=>calls.push('open'),message:()=>{},D:{}};
+  vm.createContext(context);vm.runInContext(source,context);
+  listeners['so-refresh-current']();
+  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+  if(lockedMeanwhile){assert.deepEqual(calls,[],'nothing is fetched or saved after a device change');assert.equal(failure?.code,'STALE');}
+  else assert.deepEqual(calls,['fresh','refresh','save','open'],'an unchanged device replaces the copy');
+ }
+});
+
+// Found by review: a connection settled by another tab while "Gerät neu verbinden?" is open is not discarded by the yes.
+test('a connection settled during the reconnect question is kept',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
+ const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('ticket=await stage('));
+ assert.ok(start>=0&&stop>start,'connect and its reconnect branch exist');
+ for(const settledMeanwhile of [true,false]){
+  const calls=[];let local={owner:false,vapid_key_id:'old'};
+  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1'},status:()=>{},
+   load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+   inspect:async()=>local,nativeSubscription:async()=>({endpoint:'https://push.invalid/a'}),
+   U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
+   HouseholdConfirm:async()=>{if(settledMeanwhile)local={owner:true,vapid_key_id:'k1'};return true;},
+   reset:async()=>calls.push('reset')};
+  vm.createContext(context);
+  vm.runInContext(lines.slice(start,stop).join('\n')+'\n return "reached";}\nthis.connect=connect;',context);
+  let outcome;try{outcome=await context.connect('granted');}catch(error){outcome=error.code;}
+  if(settledMeanwhile){assert.equal(outcome,'STALE');assert.deepEqual(calls,[],'the settled connection is not reset');}
+  else{assert.equal(outcome,'reached');assert.deepEqual(calls,['reset'],'the old connection is discarded');}
+ }
+});

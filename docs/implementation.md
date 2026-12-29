@@ -4347,3 +4347,17 @@ Checks:
 
 - With only its fix reverted, each new test failed: offline copies at "both failures stay, the action failure first", documents at "a saved draft is not announced as kept", the currency test (only the option step removed) at "the receipt currency stays chosen". The changed rounding wording is asserted by the fuel-capture flows step.
 - Passed: the fuel-capture and fuel-suggestions flows sections, the shopping extensions browser check, and `npm test`.
+
+## Werkbank redesign: review round 32 (2026-12-29)
+
+The local CodeRabbit review of 9bbebb7, against `dev` at 013c28f, reported no verified finding and eighteen questions it could not verify. Two were defects, both against the rule that a yes counts only for the state it was asked about:
+
+- **Offline shopping copies, "Kopie ersetzen?":** a device change in another tab (the lock event) while the question was open did not cancel it, so a yes fetched and stored the copy again, possibly one the other tab had just deleted. The yes now needs the unchanged device view; otherwise the action reports "Geräteansicht hat sich geändert."
+- **Push device, "Gerät neu verbinden?":** if another tab settled or replaced the browser's connection while the question was open, the yes discarded that connection and connected anew. The yes now discards only the connection it was asked about; otherwise it reports "Gerätestand wurde geändert."
+
+The rest were refuted: Today's renderer fills `#today-completed-list` and keeps the disclosure; the confirmation dialog has one cancel button (`data-close`); the shared backdrop policy keeps a tray with an unsaved appearance choice open; signed-in pages render only the tray's appearance form; module actions always answer with a JSON body; every chores write, Today's completions included, looks up its idempotency key before applying anything, and a failed write stores no record, so a same-key retry after a 500 runs anew and a lost answer is replayed rather than refused; the fuel select offers every currency the browser knows, and editing keeps a stored code the list lacks ("Gespeicherter Wert · aktuell prüfen"). Repeats of earlier rounds: shopping item versions (JSON numbers), preferences sent without a theme (twice), Today's 409, the consumed lot's priority fields, refused fuel operations, and 500/503 as "Nicht gespeichert" (by design, see round 31).
+
+Checks:
+
+- With only its fix reverted, each new test failed: the replace question at "nothing is fetched or saved after a device change", the reconnect question because the settled connection was reset.
+- Passed: the shopping extensions browser check (offline copies and push device) and `npm test`.
