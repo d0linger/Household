@@ -84,6 +84,12 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const refused=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===403);await neverSlip.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await refused;
   await page.waitForFunction(()=>!document.querySelector('#checkout-review .slip-unclear'));await page.unroute('**/api/v1/shopping/lists/*/checkout',refuseOnce);
   must(refusedKey===neverKey&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isEnabled()&&!await page.locator('#checkout-completed').isVisible()&&(await page.locator('#checkout-message').innerText()).includes('Lade den aktuellen Vergleich'),'A refused repeat keeps the review locked and asks for the current checkout to be loaded');
+  // Found by review (local CodeRabbit, round 52): a reload that cannot finish, here because its receipt list fails, keeps
+  // the review locked and the reload available.
+  let failReceipts=true;const receiptsOnce=route=>{if(route.request().method()==='GET'&&failReceipts){failReceipts=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Belege vorübergehend nicht verfügbar."}'});}return route.continue();};await page.route('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
+  const receiptsFailed=page.waitForResponse(response=>response.url().endsWith('/attachments')&&response.status()===503);await page.locator('#checkout-refresh').click();await receiptsFailed;await page.waitForFunction(()=>!document.querySelector('#checkout-refresh').disabled);
+  await page.unroute('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
+  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&(await page.locator('#checkout-message').innerText()).includes('Belege vorübergehend nicht verfügbar'),'A reload that cannot finish keeps the review locked and the reload available');
   await page.locator('#checkout-refresh').click();await page.locator('#checkout-editor:not([hidden])').waitFor();
   must(!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isEnabled()&&await page.locator('#checkout-edit').isEnabled(),'Reading the current checkout, still open, releases the review');
   await reviewAll();

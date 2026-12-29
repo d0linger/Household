@@ -156,8 +156,6 @@ if(typeof document!=='undefined')(() => {
     if(busy)return;retain();busy=true;$('#checkout-refresh').disabled=true;
     try{
       const result=await request(url);if(result.completed){const view=completedView(result.completed);reread=false;completed(view);return;}
-      // The current checkout is read and still open: a review locked after a refused repeat (sendPending) is released.
-      if(reread){reread=false;lockConfirm(false);}
       if(root.dataset.canWrite!=='true'){say(_householdText_shopping_checkout_js("Zum Abschließen ist eine Schreibberechtigung erforderlich."));return;}
       if(!result.items.length){retain();source=result;position=0;$('#checkout-editor').hidden=true;$('#checkout-review').hidden=true;$('#checkout-completed').hidden=true;$('#checkout-changes').hidden=true;say(_householdText_shopping_checkout_js("Die Liste enthält keine Positionen mehr. Über „Zur Liste“ neue Artikel ergänzen."),true);return;}
       receiptRows=await request('/api/v1/m/shopping/lists/'+root.dataset.list+'/attachments');
@@ -167,6 +165,9 @@ if(typeof document!=='undefined')(() => {
       if(!confirmForm.elements.received_on.value)confirmForm.elements.received_on.value=result.today;
       confirmForm.elements.received_on.max=result.today;
       say(draft.size?_householdText_shopping_checkout_js("Aktueller Vergleich geladen. Dein Entwurf bleibt erhalten; jede Position erneut prüfen."):_householdText_shopping_checkout_js("Für jede Position eine Entscheidung treffen."));show();
+      // The current comparison is installed and shown: a review locked after a refused repeat (sendPending) is released.
+      // A reload that fails before this point (the receipt list, for example) keeps it locked.
+      if(reread){reread=false;lockConfirm(false);}
     }catch(error){say(error.message+_householdText_shopping_checkout_js(" Deine Eingaben bleiben erhalten."),true);}finally{busy=false;$('#checkout-refresh').disabled=false;}
   }
   fields.decision.addEventListener('change',decision);
