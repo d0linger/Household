@@ -379,9 +379,10 @@ const _householdText_finance_workspace_js = (source, ...args) => { const i18n = 
  function actionState(resource,action,row={}){return{resource,action,id:row.id?V.uuid(row.id):crypto.randomUUID(),version:row.version||0,access_version:row.access_version||S.view.access_version,row};}
  async function openAction(resource,action,row={}){
   if(!S.view||S.denied)fail(_householdText_finance_workspace_js("Aktuellen Finanzstand zuerst laden."));if(S.pending?.unknown)fail(_householdText_finance_workspace_js("Ungeklärten Vorgang zuerst prüfen."));
+  // Entry actions go to openEntry before the discard question here: it asks once itself.
+  if(resource==='entries'&&['save','post','refund','correct'].includes(action)){await openEntry(row.id?row:null,action);return;}
   // The question is asynchronous: a denial or an identity change while it is open ends the action.
   if(S.dirty&&!await ask({title:_householdText_finance_workspace_js("Bisherige ungespeicherte Eingaben verwerfen?"),confirm:_householdText_finance_workspace_js("Verwerfen")}))return;if(!S.view)return;if(S.pending?.unknown)fail(_householdText_finance_workspace_js("Ungeklärten Vorgang zuerst prüfen."));
-  if(resource==='entries'&&['save','post','refund','correct'].includes(action)){await openEntry(row.id?row:null,action);return;}
   if(resource==='cash'&&action==='income'&&row.id){const epoch=S.epoch,result=await request(url({pane:'entries',section:'ledger',id:V.uuid(row.id)}));if(epoch!==S.epoch||S.denied)return;const detail=result.detail;if(detail?.resource!=='cash'||detail.record?.state!=='draft'||!detail.record.available_actions?.includes('income'))fail(_householdText_finance_workspace_js("Dieser aktuelle Einnahmeentwurf kann nicht gebucht werden."));row={...detail.record,payment:detail.payment,_full:true};}
   if(resource==='contributions'&&row.id){
    const epoch=S.epoch,fromGoal=row.resource==='goals',kind=fromGoal?'goals':'contributions',result=await request(url({pane:'planning',section:kind,id:V.uuid(row.id)}));if(epoch!==S.epoch||S.denied)return;

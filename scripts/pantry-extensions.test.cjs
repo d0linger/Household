@@ -252,3 +252,21 @@ test('Deleting a scan draft or its saved copy stops when the device locked while
   }
  }
 });
+// Found by review: the yes to deleting all local scan lines counts only for the device state it was asked about. A lock
+// or an owner change in another tab while the question is open makes it stale.
+test('a stale yes to deleting all local scan lines deletes nothing',async()=>{
+ const vm=require('node:vm');
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../internal/web/static/pantry-scans.js'),'utf8');
+ const start=source.indexOf("$('#ps-reset').addEventListener");
+ const end=source.indexOf('}));',source.indexOf('Lokale Scandaten gelöscht',start))+4;
+ assert.ok(start>=0&&end>start,'the reset handler exists');
+ for(const lockedWhileAsked of [true,false]){
+  let handler,resets=0;
+  const context={localRevision:3,pending:null,$:()=>({addEventListener:(type,fn)=>{handler=fn;}}),work:fn=>fn(),status(){},_householdText_pantry_scans_js:text=>text,
+   D:{reset:async()=>{resets++;}},HouseholdConfirm:async()=>{if(lockedWhileAsked)context.hide();return true;}};
+  context.hide=()=>{context.localRevision++;};
+  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
+  handler();for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(resets,lockedWhileAsked?0:1,lockedWhileAsked?'a lock during the question makes the yes stale':'an unchanged yes deletes the local scan lines');
+ }
+});

@@ -197,6 +197,11 @@ async function checkConfirmations(page, fixture) {
     await deleteHeld;
     return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Vorübergehend nicht erreichbar'})});
   };
+  // Found by review: two queued questions are answered one after the other; the second opens the same dialog at once.
+  const queued = page.evaluate(async () => [await globalThis.HouseholdConfirm({title: 'Erste Frage?', confirm: 'Ja'}), await globalThis.HouseholdConfirm({title: 'Zweite Frage?', confirm: 'Ja'})]);
+  const firstQueued = page.evaluate(() => globalThis.HouseholdConfirm({title: 'Dritte Frage?', confirm: 'Ja'}));
+  must(await answerConfirm(page, true, 'Erste Frage?') === 'Erste Frage?' && await answerConfirm(page, false, 'Dritte Frage?') === 'Dritte Frage?' && await answerConfirm(page, true, 'Zweite Frage?') === 'Zweite Frage?', 'Queued questions are answered in turn');
+  must(JSON.stringify(await queued) === '[true,true]' && await firstQueued === false, 'Each queued question gets its own answer');
   await page.route('**/api/v1/m/shopping/stores/' + fixture.disposable, failDelete);
   const deleting = page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/v1/m/shopping/stores/' + fixture.disposable));
   await page.locator('[data-delete]').click();
@@ -350,7 +355,11 @@ async function checkPendingStates(page) {
   await checked('Linsen');
   const linsen = seen[fixture.items.Linsen];
   must(linsen.length === 2 && linsen[0].committed >= 200 && linsen[0].committed < 300 && linsen[0].key === linsen[1].key && linsen[0].body === linsen[1].body, 'The resend repeats the committed but unanswered write with the identical key and body');
-  must(await check('Linsen').evaluate(el => document.activeElement === el), 'Focus returns to the item after the resend');
+  // The settling reload after the resend repaints the list and restores focus; a slower machine can still be in it,
+  // so the check waits for focus to arrive and names where it is if it does not.
+  const focusBack = await page.waitForFunction(id => document.activeElement === document.querySelector('[data-shopping-check="' + id + '"]'), fixture.items.Linsen, {timeout: 3000}).then(() => true, () => false);
+  const focusedNow = await page.evaluate(() => { const el = document.activeElement; return el ? el.tagName + ' ' + (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 80) : 'none'; });
+  must(focusBack, 'Focus returns to the item after the resend: ' + focusedNow);
 
   plans[fixture.items.Kaffee] = ['fail'];
   await page.getByRole('button', {name: 'Erledigen: ' + name('Kaffee'), exact: true}).click();
@@ -568,7 +577,7 @@ async function checkAccountTray(page) {
       const fit = await control.evaluate(node => {
         const rect = node.getBoundingClientRect(), dialog = node.closest('dialog');
         const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        return {height: rect.height, inside: rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth, uncovered: Boolean(hit && node.contains(hit)), sideways: dialog.scrollWidth - dialog.clientWidth};
+        return {height: rect.height, inside: rect.left >= 0 && rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth, uncovered: Boolean(hit && node.contains(hit)), sideways: dialog.scrollWidth - dialog.clientWidth};
       });
       must(fit.height >= 44 && fit.inside && fit.uncovered && fit.sideways <= 1, 'Tray control reachable at ' + width + 'px: ' + selector + ' ' + JSON.stringify(fit));
     }
@@ -648,18 +657,41 @@ async function checkPublicPages(browser) {
 // Item 7, decision 1: direct completion of simple chores on Today. Its own
 // context has no catch-all route, so sends during unload and logout are judged
 // by server state, not by request interception.
-async function checkTodayCompletion(browser) {
+async function checkTodayCompletion(browser, adminPage) {
+  // Found by review: the suite's earlier components use up the bootstrap account's hourly sign-in budget (20 per account
+  // and network), and this check signs in twice more (its own session, and again after the logout test). It therefore
+  // signs in with an editor account of its own, created here. The first sign-in changes the password, as the server
+  // requires for a new account, so this account uses three of its own sign-ins and none of the bootstrap account's.
+  const todayUser = 'werkbank_heute_' + Date.now().toString(36), firstPassword = 'Werkbank Heute ' + crypto.randomUUID(), password = 'Werkbank Heute ' + crypto.randomUUID();
+  await adminPage.goto(base + '/settings/users');
+  await adminPage.locator('[data-open-user]').click();
+  const createUser = adminPage.locator('form[action="/settings/users"]');
+  await createUser.locator('[name=username]').fill(todayUser);
+  await createUser.locator('[name=display_name]').fill('Werkbank Heute');
+  await createUser.locator('[name=password]').fill(firstPassword);
+  await createUser.locator('[name=role]').selectOption('editor');
+  await createUser.getByRole('button', {name: 'Benutzer anlegen', exact: true}).click();
+  await adminPage.locator('.security-user').filter({hasText: todayUser}).waitFor();
   const context = await browser.newContext({viewport: viewports.desktop, colorScheme: 'light', serviceWorkers: 'block'});
   const page = await context.newPage();
   page.on('pageerror', error => report.errors.push(String(error)));
   page.on('request', request => { const url = new URL(request.url()); if (/^https?:$/.test(url.protocol) && url.origin !== target.origin) report.externalRequests.push(url.href); });
   const sends = [];
   page.on('request', request => { const url = new URL(request.url()); if (request.method() === 'POST' && url.pathname.startsWith('/api/v1/chores/occurrences/')) sends.push({id: url.pathname.split('/').pop(), key: request.headers()['idempotency-key'], body: request.postData()}); });
+  let changed = false;
   const signIn = async () => {
     await page.goto(base + '/login');
-    await page.locator('[name=username]').fill('bootstrap');
-    await page.locator('[name=password]').fill(process.env.HOUSEHOLD_BROWSER_PASSWORD || 'Browser review only 1234');
+    await page.locator('[name=username]').fill(todayUser);
+    await page.locator('[name=password]').fill(changed ? password : firstPassword);
     await Promise.all([page.waitForURL(url => url.pathname !== '/login'), page.getByRole('button', {name: /^Anmelden/}).click()]);
+    if (new URL(page.url()).pathname === '/change-password') {
+      must(!changed, 'The Today account changes its password only once');
+      await page.locator('[name=current]').fill(firstPassword);
+      await page.locator('[name=next]').fill(password);
+      await Promise.all([page.waitForURL(url => url.pathname === '/login'), page.getByRole('button', {name: 'Passwort speichern'}).click()]);
+      changed = true;
+      await signIn();
+    }
   };
   const facts = async () => { const today = await api(page, 'GET', '/api/v1/core/today'); must(today.status === 200, 'Today API answers'); return today.json; };
   const completedOnServer = async id => {
@@ -686,6 +718,12 @@ async function checkTodayCompletion(browser) {
   }, state);
   // The status region is visually hidden (sr-only) unless it carries a visible notice.
   const notice = () => page.locator('#today-task-status').evaluate(status => status.classList.contains('sr-only') ? '' : status.textContent);
+  // Cleanup after a scan: the row's own window may end at any moment, so undo is tried once and expiry is accepted.
+  // Today ignores an undo within 400 ms of the completion; that wait only applies when the scan was fast, far from expiry.
+  const cleanUp = async (button, reopened, since = 0) => {
+    await page.waitForTimeout(Math.max(0, since + 450 - Date.now()));
+    if (await button.click({timeout: 2000}).then(() => true, () => false)) await reopened.waitFor();
+  };
   const hold = async title => { await completeButton(title).click(); await undoButton(title).waitFor(); await page.waitForTimeout(450); };
   try {
     await signIn();
@@ -693,9 +731,15 @@ async function checkTodayCompletion(browser) {
     const run = Date.now().toString(36);
     const boot = await api(page, 'GET', '/api/v1/core/bootstrap');
     let today = await facts();
-    // Leftovers of interrupted runs would push the new chores past Today's six rows.
+    // Today lists at most six open tasks of this member, earliest due first, ties in random id order. Any open task there,
+    // a leftover of an interrupted run or (found by review) one an earlier check in the full suite left in this shared
+    // household, could push a new chore past the six rows, so every task Today lists is skipped first.
     const skip = item => api(page, 'POST', '/api/v1/chores/occurrences/' + item.id, {generation: today.tasks.generation, version: item.version, action: 'skip'});
-    for (const item of today.tasks?.items || []) if (item.title.startsWith('Werkbank Aufgabe ') && Number.isInteger(item.version)) await skip(item);
+    for (let pass = 0; pass < 10 && (today.tasks?.items || []).some(item => Number.isInteger(item.version)); pass++) {
+      for (const item of today.tasks.items) if (Number.isInteger(item.version)) await skip(item);
+      today = await facts();
+    }
+    must(!(today.tasks?.items || []).length, 'Setup starts with no open task on Today: ' + (today.tasks?.items || []).map(item => item.title).join(', '));
     const create = async (title, checklist = []) => {
       // The series decoder wants every field, as the chores workspace sends them. The areas view also names the
       // generation, so the setup works on builds whose Today API does not carry it yet.
@@ -710,14 +754,30 @@ async function checkTodayCompletion(browser) {
     };
     const [undoTitle, expiryTitle, retryTitle, logoutTitle, linkTitle, leaveTitle] = ['Rückgängig', 'Ablauf', 'Erneut', 'Abmelden', 'Link', 'Verlassen'].map(name => `Werkbank Aufgabe ${name} ${run}`);
     const stepsTitle = `Werkbank Aufgabe Pflicht ${run}`;
-    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle]) await create(title);
+    // Screenshots and axe scans of held rows use chores of their own: a slow scan may use up the ten-second window, and
+    // the timed assertions must not depend on how long it took.
+    const viewTitle = `Werkbank Aufgabe Ansicht ${run}`;
+    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle, viewTitle]) await create(title);
     await create(stepsTitle, [{key: '', title: 'Pflichtschritt', required: true}]);
     today = await facts();
     const byTitle = Object.fromEntries((today.tasks?.items || []).map(item => [item.title, item]));
     await page.goto(base + '/');
     await ready();
-    sends.length = 0; // setup writes (leftover skips) are not Today's
-    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle]) must(await row(title).count() === 1, 'Today lists the new chore ' + title + ' (at most six open tasks)');
+    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle, viewTitle]) must(await row(title).count() === 1, 'Today lists the new chore ' + title + ' (at most six open tasks)');
+    // A held row for the screenshot and the axe scan. Its own window may expire during the scan; then it is saved,
+    // and the facts and the page are read again before the timed checks.
+    const pictured = async (title, name) => {
+      await hold(title);
+      await shot(page, name);
+      await axe(page, name.replaceAll('-', ' '));
+      await cleanUp(undoButton(title), completeButton(title));
+    };
+    await pictured(viewTitle, 'today-held-completion');
+    today = await facts();
+    for (const item of today.tasks?.items || []) byTitle[item.title] = item;
+    await page.goto(base + '/');
+    await ready();
+    sends.length = 0; // setup writes (leftover skips, the pictured chore) are not Today's
     must(await row(undoTitle).evaluate(li => li.matches('.today-task-direct') && li.children[0].tagName === 'A' && li.children[1].matches('.today-task-control') && !li.children[0].querySelector('button')), 'A simple chore row keeps its link and its action side by side');
     must(await completeButton(undoTitle).count() === 1 && (await completeButton(undoTitle).textContent()).trim() === 'Erledigt', 'A simple chore offers "Erledigt" on Today');
     must(await row(stepsTitle).locator('button').count() === 0 && (await row(stepsTitle).locator('.today-task-verb').textContent()) === 'Abarbeiten', 'A chore with an open required step offers no direct completion, only "Abarbeiten"');
@@ -741,8 +801,6 @@ async function checkTodayCompletion(browser) {
     await page.locator('#today-refresh').click();
     await ready();
     must(await undoButton(expiryTitle).count() === 1, 'A refresh during the window keeps the held row and its "Rückgängig"');
-    await shot(page, 'today-held-completion');
-    await axe(page, 'today held completion');
     must(sends.length === 0, 'Nothing is sent while "Rückgängig" is offered');
     // A second chore held shortly before the first saves keeps focus through the settle load.
     await page.waitForTimeout(Math.max(0, heldAt + 7000 - Date.now()));
@@ -851,15 +909,21 @@ async function checkTodayCompletion(browser) {
     await ready();
     await saved(hiddenTitle, byTitle[hiddenTitle].id);
 
-    // German held rows on phones.
+    // German held rows on phones, each on a chore of its own (see pictured above).
+    const phoneTitles = {390: `Werkbank Aufgabe Telefon 390 ${run}`, 320: `Werkbank Aufgabe Telefon 320 ${run}`};
+    for (const title of Object.values(phoneTitles)) await create(title);
+    today = await facts();
+    for (const item of today.tasks?.items || []) byTitle[item.title] = item;
+    await page.goto(base + '/');
+    await ready();
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 760});
-      await hold(phoneTitle);
+      const title = phoneTitles[width];
+      await hold(title);
       must(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `The held row fits ${width}px`);
       await shot(page, `today-held-completion-${width}`);
       if (width === 320) await axe(page, 'today held completion 320');
-      await undoButton(phoneTitle).click();
-      await completeButton(phoneTitle).waitFor();
+      await cleanUp(undoButton(title), completeButton(title));
     }
 
     // English labels and the phone layout ("Erledigt" is "Completed" throughout the English interface).
@@ -869,17 +933,17 @@ async function checkTodayCompletion(browser) {
     await ready();
     const done = row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true});
     must(await done.count() === 1 && (await done.textContent()).trim() === 'Completed', 'English Today offers "Completed" with a name that contains it');
+    const doneAt = Date.now();
     await done.click();
     const undo = row(phoneTitle).getByRole('button', {name: `${phoneTitle}: undo completion`, exact: true});
     await undo.waitFor();
     must((await undo.textContent()).trim() === 'Undo' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'English Today offers "Undo" and the held row fits the phone width');
     await shot(page, 'today-held-completion-phone-en');
     await axe(page, 'today held completion phone en');
-    await page.waitForTimeout(450);
-    await undo.click();
-    await row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}).waitFor();
+    // The window may have ended during the scan; the English undo is cleanup, so expiry is accepted.
+    await cleanUp(undo, row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}), doneAt);
     today = await facts();
-    for (const item of today.tasks.items) if ([phoneTitle, stepsTitle].includes(item.title)) await skip(item);
+    for (const item of today.tasks.items) if ([phoneTitle, stepsTitle, viewTitle, ...Object.values(phoneTitles)].includes(item.title)) await skip(item);
     await setLocale(page, 'de');
   } finally {
     await context.close();
@@ -894,8 +958,11 @@ async function checkTodayCompletion(browser) {
     const context = await browser.newContext({viewport: viewports.desktop, colorScheme: 'light', serviceWorkers: 'block', ...(shared ? {storageState: handoff} : {})});
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
-      if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort(); }
-      return route.continue();
+      // A request a page-level route of a step has already answered (or one whose page closed) cannot be continued
+      // here; that is expected and must not end the run. Any other failure is reported.
+      const settle = failure => { if (!/already handled|closed/i.test(String(failure?.message))) report.errors.push('Route ' + url.pathname + ': ' + String(failure?.message || failure)); };
+      if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort().catch(settle); }
+      return route.continue().catch(settle);
     });
     const page = await context.newPage();
     page.on('pageerror', error => report.errors.push(String(error)));
@@ -923,17 +990,18 @@ async function checkTodayCompletion(browser) {
     await checkPublicPages(browser);
     await checkSearch(page);
     await checkEmptyStates(page);
-    await checkTodayCompletion(browser);
+    await checkTodayCompletion(browser, page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
-    report.passed = true;
+    // Passed only once the handoff for the next check is saved too.
     if (handoff) await context.storageState({path: handoff});
+    report.passed = true;
     console.log(`Werkbank browser check passed: ${report.checks.length} checks, ${report.accessibility.length} axe scans`);
   } catch (error) {
     report.failure = String(error);
     throw error;
   } finally {
-    await fsp.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
-    await browser.close();
+    // The browser closes even when the report cannot be written, so a failed write cannot leave the run waiting.
+    try { await fsp.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2)); } finally { await browser.close(); }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

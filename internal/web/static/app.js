@@ -48,15 +48,17 @@ window.HouseholdConfirm = (() => {
       accept.className = danger ? 'danger' : 'primary';
       accept.disabled = false;
       dismiss.textContent = cancel || _householdText_app_js('Abbrechen');
-      let answer = false;
-      const yes = () => { answer = true; dialog.close(); };
-      const no = () => dialog.close();
-      accept.addEventListener('click', yes);
-      dismiss.addEventListener('click', no);
+      let answer = false, settled = false;
       const restore = () => { if (opener instanceof HTMLElement && opener.isConnected && !opener.matches(':disabled')) opener.focus({preventScroll: true}); };
-      dialog.addEventListener('close', () => {
+      // The browser removes `open` at once but fires `close` in a later task, so the question settles as soon as the
+      // dialog is closed: a press right after it, or the next queued question, does not wait for the event.
+      const settle = () => {
+        if (settled || dialog.open) return;
+        settled = true;
         accept.removeEventListener('click', yes);
         dismiss.removeEventListener('click', no);
+        dialog.removeEventListener('cancel', cancelled);
+        dialog.removeEventListener('close', closed);
         restore();
         resolve(answer);
         // A guard may keep its opener disabled until the answer settles; return
@@ -65,7 +67,17 @@ window.HouseholdConfirm = (() => {
           const active = document.activeElement;
           if (!active || active === document.body || active === dialog || dialog.contains(active)) restore();
         });
-      }, {once: true});
+      };
+      const yes = () => { answer = true; dialog.close(); settle(); };
+      const no = () => { dialog.close(); settle(); };
+      const cancelled = event => { event.preventDefault(); dialog.close(); settle(); };
+      // Any other close (Escape without a cancel event, a page-wide close button) settles here. A late `close` from
+      // an earlier question finds the dialog open again for this one and is ignored by settle().
+      const closed = () => settle();
+      accept.addEventListener('click', yes);
+      dismiss.addEventListener('click', no);
+      dialog.addEventListener('cancel', cancelled);
+      dialog.addEventListener('close', closed);
       dialog.showModal();
       // The safe answer has the initial focus, so Enter never confirms by accident.
       dismiss.focus();

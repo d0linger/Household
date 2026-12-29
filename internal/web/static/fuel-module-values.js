@@ -24,9 +24,15 @@ const HouseholdFuelModuleValues=(()=>{
   const show=(n,digits)=>{const raw=n.toString().padStart(digits+1,'0'),whole=raw.slice(0,raw.length-digits),fraction=(digits?raw.slice(-digits):'').replace(/0+$/,'');return fraction?whole+sep+fraction:whole;};
   const q=parse(quantity,6),p=parse(unitPrice,6),t=parse(total,2),given=[q,p,t];
   if(given.includes(undefined)||given.filter(Boolean).length!==2||given.some(v=>v&&v.n===0n))return null;
-  if(!t){const num=q.n*p.n*100n,den=pow(q.s+p.s),minor=half(num,den);return minor===0n?null:{field:'total_minor',value:show(minor,2),exact:show(q.n*p.n,q.s+p.s),rounded:num%den!==0n};}
-  const minor=t.n*pow(2-t.s),other=q||p,num=minor*pow(other.s)*pow(6),den=100n*other.n,value=half(num,den);
-  return value===0n?null:{field:q?'unit_price':'quantity',value:show(value,6),rounded:num%den!==0n};
+  // A total above the server's limit (fuelModuleMaxMinor, 1,000,000,000,000 minor units) would be refused, so it gets no
+  // hint, whether it is derived or entered.
+  const maxMinor=1000000000000n;
+  if(!t){const num=q.n*p.n*100n,den=pow(q.s+p.s),minor=half(num,den);return minor===0n||minor>maxMinor?null:{field:'total_minor',value:show(minor,2),exact:show(q.n*p.n,q.s+p.s),rounded:num%den!==0n};}
+  const minor=t.n*pow(2-t.s);if(minor>maxMinor)return null;
+  const other=q||p,num=minor*pow(other.s)*pow(6),den=100n*other.n,value=half(num,den);
+  // The server checks a derived quantity or unit price like an entered one, with at most 12 integer digits, so a larger
+  // result gets no hint (value carries six decimals).
+  return value===0n||value>=pow(18)?null:{field:q?'unit_price':'quantity',value:show(value,6),rounded:num%den!==0n};
  }
  return{decimal,majorToMinor,minorToMajor,exact,civil,validateUUID,integer,text,unit,canonical,commandBytes,chartPoints,derive};
 })();

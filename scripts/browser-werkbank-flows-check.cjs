@@ -18,6 +18,9 @@ const output = path.resolve('outputs/werkbank-flows-review');
 const handoff = process.env.HOUSEHOLD_BROWSER_HANDOFF;
 const report = {checks: [], screenshots: [], accessibility: [], errors: [], externalRequests: [], sections: [], passed: false};
 const must = (condition, message) => { if (!condition) throw Error(message); report.checks.push(message); };
+// A barrier for a request to reach the server or a route: a regression that never sends it, or a route handler that
+// fails before it signals, ends the check with a named failure instead of hanging before the report and cleanup.
+const within = (promise, ms, label) => { let timer; return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error(label + ': not within ' + ms + ' ms')), ms); })]).finally(() => clearTimeout(timer)); };
 const desktop = {width: 1440, height: 900}, phone = {width: 390, height: 844};
 
 async function axe(page, name) {
@@ -111,15 +114,16 @@ async function checkShoppingUndo(page) {
   const undo = name => row(name).getByRole('button', {name: name + ': Abhaken rückgängig machen', exact: true});
   await undo(brot).waitFor();
   must(await row(brot).evaluate(el => !el.closest('.shopping-completed') && el.classList.contains('is-recent')), 'A checked row stays in its group instead of jumping to the completed list');
-  // Text and size are read in one step: a list refresh may replace the row between two separate reads.
-  const undoShape = await undo(brot).evaluate(el => ({text: el.textContent.trim(), height: el.getBoundingClientRect().height}));
-  must(undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
+  // Lookup, text and size in one page call: a list refresh may replace the row between steps, and a locator resolves
+  // the element before it evaluates, so a replaced (detached) button would read its text with a height of 0.
+  const undoShape = await page.evaluate(({id, label}) => {
+    const el = [...document.querySelectorAll('[data-shopping-item="' + id + '"] button')].find(button => button.getAttribute('aria-label') === label);
+    return el ? {text: el.textContent.trim(), height: el.getBoundingClientRect().height, connected: el.isConnected} : null;
+  }, {id: fixture.items[brot], label: brot + ': Abhaken rückgängig machen'});
+  must(undoShape && undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
   must(await check(brot).evaluate(el => el === document.activeElement), 'Focus stays on the checked item');
   must(await page.locator('#shopping-message button').count() === 0 && (await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.'), 'The status only announces; undo is no longer a detached message button');
-  await axe(page, 'shopping row held in place, desktop de');
-  await shot(page, 'shopping-undo-held-desktop-de');
-  // A person's next tap on the same item comes later than the 400 ms double-tap guard after the confirmed check; the
-  // scan and screenshot above take no fixed minimum time.
+  // A person's next tap on the same item comes later than the 400 ms double-tap guard after the confirmed check.
   await page.waitForTimeout(Math.max(0, 450 - (Date.now() - checkedAt)));
   await undo(brot).click();
   await pressed(brot, 'false');
@@ -129,6 +133,10 @@ async function checkShoppingUndo(page) {
   await check(milch).click();
   await pressed(milch, 'true');
   await undo(milch).focus();
+  // The scan and screenshot of a held row use this item, whose window only has to expire: a slow scan cannot make the
+  // undo above fail, and focus stays on its undo for the expiry check.
+  await axe(page, 'shopping row held in place, desktop de');
+  await shot(page, 'shopping-undo-held-desktop-de');
   await page.waitForFunction(id => document.querySelector('[data-shopping-item="' + id + '"]')?.closest('.shopping-completed'), fixture.items[milch], {timeout: 14000});
   must(await undo(milch).count() === 0, 'After about 10 s the row moves to the completed list without its undo');
   must(await page.evaluate(() => Boolean(document.activeElement?.dataset.shoppingCheck)), 'Focus on an expired undo moves to an item, never to the page');
@@ -137,10 +145,13 @@ async function checkShoppingUndo(page) {
   await page.route('**/' + fixture.items[butter] + '/actions/check', lost);
   await check(butter).click();
   await page.waitForFunction(() => (document.querySelector('#shopping-message')?.textContent || '').includes('Vielleicht schon gespeichert'));
+  const lostAt = Date.now();
   await page.unroute('**/' + fixture.items[butter] + '/actions/check', lost);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await undo(butter).waitFor({timeout: 8000});
   must(await row(butter).evaluate(el => !el.closest('.shopping-completed')), 'A lost check that a reload confirms stays in place with its undo');
+  // Found by review: like the undo above, the tap comes after the 400 ms double-tap guard of the settled check.
+  await page.waitForTimeout(Math.max(0, 450 - (Date.now() - lostAt)));
   await undo(butter).click();
   await pressed(butter, 'false');
   await page.setViewportSize(phone);
@@ -326,7 +337,20 @@ async function checkShoppingConflict(page) {
   await change({note: 'Neu'});
   await check(apple).click();
   await panel.locator('table').waitFor();
+  // Found by review: a list tap during the comparison whose write the server rolls back (503) leaves a failed write of
+  // the older version the list still shows; the reviewed apply then writes against the version the comparison shows.
+  const itemCheck = '**/' + fixture.items[apple] + '/actions/check';
+  let rollBackUsed = false;
+  const rollBack = route => { if (rollBackUsed) return route.fallback(); rollBackUsed = true; return route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"synthetic outage"}'}); };
+  await page.route(itemCheck, rollBack);
+  await check(apple).click();
+  await page.locator('[data-shopping-retry="' + fixture.items[apple] + '"]').waitFor();
+  await page.unroute(itemCheck, rollBack);
+  const shownVersion = await page.evaluate(id => fetch('/api/v1/m/shopping/items/' + id).then(r => r.json()).then(item => item.version), fixture.items[apple]);
+  const applied = page.waitForRequest(request => request.url().endsWith('/' + fixture.items[apple] + '/actions/check') && request.method() === 'POST');
   await page.getByRole('button', {name: 'Geprüft als erledigt markieren', exact: true}).click();
+  const appliedVersion = JSON.parse((await applied).postData() || '{}').version;
+  must(appliedVersion === shownVersion, 'The reviewed apply writes the shown version ' + shownVersion + ', not the rolled-back one: ' + appliedVersion);
   await pressed(apple, 'true');
   must(await panel.isHidden(), 'A reviewed confirmation writes against the current version');
   await page.setViewportSize(phone);
@@ -344,6 +368,70 @@ async function checkShoppingConflict(page) {
   await axe(page, 'shopping conflict comparison, phone en');
   await setLocale(page, 'de');
   await page.setViewportSize(desktop);
+  // Found by review: while the reviewed write saves, "Aktuellen Stand behalten" is not offered; after an unclear
+  // result only the retry is, and it sends the same key.
+  await open();
+  await change({note: 'Zwischen'});
+  await page.waitForTimeout(450);
+  await check(apple).click();
+  await panel.locator('table').waitFor();
+  const keys = [];
+  let releaseLost, reachedLost;
+  const heldLost = new Promise(resolve => { releaseLost = resolve; }), lostReached = new Promise(resolve => { reachedLost = resolve; });
+  let first = true;
+  const lostOnce = async route => { keys.push(route.request().headers()['idempotency-key']); if (!first) return route.continue(); first = false; reachedLost(); await heldLost; await route.abort('failed').catch(() => {}); };
+  const checkUrl = '**/api/v1/m/shopping/items/' + fixture.items[apple] + '/actions/check';
+  await page.route(checkUrl, lostOnce);
+  const keepButton = page.getByRole('button', {name: 'Aktuellen Stand behalten', exact: true}), applyButton = page.getByRole('button', {name: 'Geprüft als erledigt markieren', exact: true});
+  await applyButton.click();
+  await within(lostReached, 10000, 'The reviewed write reaches the network');
+  must(await keepButton.isDisabled() && await applyButton.isDisabled(), 'Neither conflict choice is offered while the reviewed write saves');
+  releaseLost();
+  await page.locator('[data-shopping-retry="' + fixture.items[apple] + '"]').waitFor({timeout: 10000});
+  await page.waitForFunction(() => { const button = [...document.querySelectorAll('#shopping-conflict button')].find(b => b.textContent.trim() === 'Geprüft als erledigt markieren'); return button && !button.disabled; });
+  must(await keepButton.isDisabled() && await applyButton.isEnabled(), 'After an unclear result only the retry is offered');
+  await applyButton.click();
+  await pressed(apple, 'true');
+  await page.unroute(checkUrl, lostOnce);
+  must(keys.length === 2 && typeof keys[0] === 'string' && keys[0].length > 0 && keys[0] === keys[1], 'The retry from the comparison sends the same key: ' + keys.length);
+  // Found by review: keeping the current state after a definite failure of the reviewed write discards that change, so
+  // the row no longer offers its retry.
+  const retry = page.locator('[data-shopping-retry="' + fixture.items[apple] + '"]'), reopen = page.getByRole('button', {name: 'Geprüft wieder öffnen', exact: true});
+  await open();
+  await change({note: 'Abgelehnt'});
+  await page.waitForTimeout(450);
+  await check(apple).click();
+  await panel.locator('table').waitFor();
+  let refusedUsed = false;
+  const refusedOnce = async route => { if (refusedUsed) return route.continue(); refusedUsed = true; await route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"Service Unavailable"}'}); };
+  await page.route(checkUrl, refusedOnce);
+  await reopen.click();
+  await retry.waitFor({timeout: 10000});
+  await page.unroute(checkUrl, refusedOnce);
+  await page.waitForFunction(() => { const button = [...document.querySelectorAll('#shopping-conflict button')].find(b => b.textContent.trim() === 'Aktuellen Stand behalten'); return button && !button.disabled; });
+  await keepButton.click();
+  await panel.waitFor({state: 'hidden'});
+  await page.waitForFunction(() => !document.querySelector('#shopping-refresh').disabled);
+  must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'true', 'Keeping the current state after a failed reviewed write discards that change and its retry');
+  // Found by review: a reload that confirms an unclear reviewed write closes its comparison.
+  await change({note: 'Bestätigt'});
+  await page.waitForTimeout(450);
+  await check(apple).click();
+  await panel.locator('table').waitFor();
+  let lostUsed = false;
+  const savedButLost = async route => { if (lostUsed) return route.continue(); lostUsed = true; const answer = await route.fetch(); if (!answer.ok()) throw Error('Reviewed write failed on the server: ' + answer.status()); await route.fulfill({status: 504, contentType: 'application/json', body: '{"error":"Gateway Timeout"}'}); };
+  await page.route(checkUrl, savedButLost);
+  await reopen.click();
+  await retry.waitFor({timeout: 10000});
+  await page.unroute(checkUrl, savedButLost);
+  must(await panel.isVisible() && await keepButton.isDisabled(), 'An unclear reviewed write keeps its comparison until the result is known');
+  // Found by review: focus inside the comparison that the confirming reload closes returns to the item's check button.
+  await reopen.focus();
+  must(await reopen.evaluate(el => el === document.activeElement), 'The reviewed apply button holds focus before the reload');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await panel.waitFor({state: 'hidden', timeout: 10000});
+  must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'false', 'A reload that confirms the unclear reviewed write closes its comparison');
+  must(await check(apple).evaluate(el => el === document.activeElement), 'Focus returns from the closed comparison to the item: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)));
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.
@@ -470,6 +558,21 @@ async function checkFuelCapture(page) {
   must(await currency.evaluate(el => el.tagName) === 'SELECT' && await currency.inputValue() === 'EUR', 'Currency is a choice that defaults to EUR');
   // Found by review: the choice keeps every ISO currency the browser knows, not only the common ones.
   must(await currency.locator('option[value="AUD"]').count() === 1 && await currency.locator('option[value="CAD"]').count() === 1, 'Currencies beyond the common ones stay available');
+  // Found by review: a browser without its currency list keeps a free ISO code instead of only the common codes.
+  const plain = await page.context().newPage();
+  try {
+    const plainErrors = [];
+    plain.on('pageerror', error => plainErrors.push(String(error)));
+    await plain.addInitScript(() => { delete Intl.supportedValuesOf; });
+    await plain.goto(base + '/m/fuel/workspace/capture');
+    const plainCurrency = plain.locator('form[data-action="fillup.save"] [name=currency_code]');
+    await plainCurrency.waitFor({timeout: 20000});
+    must(await plainCurrency.evaluate(el => el.tagName) === 'INPUT' && await plainCurrency.inputValue() === 'EUR', 'Without the browser\'s currency list the currency stays a free code that defaults to EUR');
+    await plainCurrency.fill('CAD');
+    must(await plainCurrency.inputValue() === 'CAD' && plainErrors.length === 0, 'Without the browser\'s currency list any ISO code can be entered: ' + plainErrors.join(' | '));
+  } finally {
+    await plain.close();
+  }
   // Checked after review: with a currency choice, the amount and unit price labels name no fixed currency.
   must((await form.innerText()).includes('Betrag in der angegebenen Währung') && (await form.innerText()).includes('Preis je Einheit in der angegebenen Währung') && !/(Betrag|Preis je Einheit) in EUR/.test(await form.innerText()), 'Amount labels follow the chosen currency instead of naming EUR');
   await form.locator('[name=fuel_type]').selectOption('diesel');
@@ -498,7 +601,9 @@ async function checkFuelCapture(page) {
   await page.locator('#fm-review:not([hidden]), form[data-action="fillup.save"] [data-fm-problems]:not([hidden]), #fm-error:not([hidden])').first().waitFor();
   must(await page.locator('#fm-review').isVisible(), 'The review opens: ' + (await summary.isVisible() ? await summary.innerText() : '') + (await page.locator('#fm-error').isVisible() ? await page.locator('#fm-error').innerText() : ''));
   const reviewText = await page.locator('#fm-review').innerText(), hint = await page.locator('#fm-review-warnings').innerText();
-  must(hint.includes('Auf Cent gerundet') && !/exakt|Differenz/.test(hint), 'The rounding hint is plain language: ' + hint.slice(0, 300) + ' | ' + (reviewText.match(/.{0,80}exakt.{0,80}/)?.[0] || ''));
+  // Found by review: the server rounds a total to the cent and a derived quantity or unit price to six decimals, and its
+  // warning does not say which, so the hint names both.
+  must(hint.includes('Auf Cent beziehungsweise sechs Nachkommastellen gerundet') && !/exakt|Differenz/.test(hint), 'The rounding hint is plain language and names both roundings: ' + hint.slice(0, 300) + ' | ' + (reviewText.match(/.{0,80}exakt.{0,80}/)?.[0] || ''));
   await page.locator('#fm-review-ack').click();
   const first = page.locator('#fm-review-warnings input[data-warning]').first();
   must(await first.evaluate(el => document.activeElement === el) && await page.locator('#fm-review-ack-error').isVisible() && await page.locator('#fm-error').isHidden(), 'A missing acknowledgement focuses the first unticked hint inside the review');
@@ -1002,7 +1107,7 @@ async function checkShoppingTimeout(page) {
     await view.route('**' + adds, lostAnswer);
     await input.fill(name);
     await view.locator('#shopping-add').click();
-    await onServer;
+    await within(onServer, 15000, 'The add reaches the server');
     await context.clock.fastForward(20500);
     const shown = await view.locator('#shopping-quick-add > .form-error:not([hidden])').waitFor({timeout: 10000}).then(() => true, () => false);
     await view.unroute('**' + adds, lostAnswer);
@@ -1107,7 +1212,7 @@ async function checkShoppingStaleRow(page) {
   const reloaded = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items');
   await page.route(url, lost);
   await check(eggs).click();
-  await onServer;
+  await within(onServer, 15000, 'The write reaches the server');
   // A reload that lands while the write is in flight already shows the saved check.
   let landed = reloaded();
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -1129,6 +1234,56 @@ async function checkShoppingStaleRow(page) {
 
 // Found by review: an answer that arrives after a reload showed a newer version leaves that version in place, and a
 // write that was once unclear stays unclear when its resend fails with a server error.
+// Found by review: a write that succeeds while another is still saving owes the quiet reconciliation (progress,
+// estimate, order). It runs as soon as the other write settles, also when that one fails, instead of waiting for the
+// next poll; the failed write keeps its retry.
+async function checkShoppingReconcile(page) {
+  const suffix = Date.now().toString(36), slow = 'Reis ' + suffix, quick = 'Nudeln ' + suffix, beans = 'Bohnen ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Abgleich ' + suffix, [{name: slow}, {name: quick}, {name: beans}]);
+  const {check, open} = shoppingPage(page, fixture);
+  await open();
+  const url = id => '**/api/v1/m/shopping/items/' + id + '/actions/check';
+  let releaseSlow;
+  const heldSlow = new Promise(resolve => { releaseSlow = resolve; });
+  const failLate = async route => { await heldSlow; await route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})}).catch(() => {}); };
+  await page.route(url(fixture.items[slow]), failLate, {times: 1});
+  await check(slow).click();
+  await check(quick).click();
+  await page.waitForFunction(id => document.querySelector('[data-shopping-check="' + id + '"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('[data-shopping-item="' + id + '"].is-pending'), fixture.items[quick]);
+  // Found by review: the check waits for the reconciliation's own response (bounded), not a fixed time.
+  const listReload = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items' && response.request().method() === 'GET', {timeout: 10000}).then(() => true, () => false);
+  const reconciled = listReload();
+  releaseSlow();
+  await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').waitFor({timeout: 10000});
+  must(await reconciled, 'A failed last write still runs the reconciliation the earlier success owed');
+  must(await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').count() === 1, 'The failed write keeps its retry through the reconciliation');
+  // Found by review: a write that succeeds while quick-add holds the list keeps the reconciliation owed; it runs when
+  // quick-add settles, also when the add is refused.
+  let releaseBeans, releaseAdd;
+  const heldBeans = new Promise(resolve => { releaseBeans = resolve; }), heldAdd = new Promise(resolve => { releaseAdd = resolve; });
+  const lateBeans = async route => { await heldBeans; await route.continue().catch(() => {}); };
+  let addHeld = false;
+  const refusedAdd = async route => { if (route.request().method() !== 'POST' || addHeld) return route.continue(); addHeld = true; await heldAdd; await route.fulfill({status: 400, contentType: 'application/json', body: JSON.stringify({error: 'Name ist ungültig.'})}).catch(() => {}); };
+  await page.route(url(fixture.items[beans]), lateBeans, {times: 1});
+  await page.route('**/api/v1/m/shopping/items', refusedAdd);
+  await check(beans).click();
+  await page.locator('#shopping-quick-add [name=name]').fill('Brot ' + suffix);
+  await page.waitForTimeout(300);
+  if (await page.locator('#shopping-add').isVisible()) await page.locator('#shopping-add').click(); else await page.getByRole('button', {name: 'Als Text', exact: true}).click();
+  await page.waitForFunction(() => document.querySelector('#shopping-add')?.disabled === true);
+  const beansSaved = page.waitForResponse(response => response.url().endsWith('/' + fixture.items[beans] + '/actions/check') && response.request().method() === 'POST');
+  releaseBeans();
+  await beansSaved;
+  await page.waitForFunction(id => !document.querySelector('[data-shopping-item="' + id + '"].is-pending'), fixture.items[beans]);
+  const owedReload = listReload();
+  releaseAdd();
+  await page.locator('#shopping-quick-add .form-error:not(.reference-error):not([hidden])').waitFor({timeout: 10000});
+  const owed = await owedReload;
+  await page.unroute('**/api/v1/m/shopping/items', refusedAdd);
+  must(addHeld, 'The add request was held and refused');
+  must(owed, 'A refused add runs the reconciliation a write owed while quick-add held the list');
+}
+
 async function checkShoppingWriteOrder(page) {
   const suffix = Date.now().toString(36), eggs = 'Eier ' + suffix, flour = 'Mehl ' + suffix;
   const milk = 'Milch ' + suffix, oat = 'Hafermilch ' + suffix, butter = 'Butter ' + suffix;
@@ -1149,7 +1304,7 @@ async function checkShoppingWriteOrder(page) {
   const url = id => '**/api/v1/m/shopping/items/' + id + '/actions/check';
   await page.route(url(fixture.items[eggs]), late);
   await check(eggs).click();
-  await onServer;
+  await within(onServer, 15000, 'The write reaches the server');
   await other(fixture.items[eggs], false);
   // The reload counts once the page applied it: it announces the household's changes.
   await page.evaluate(() => { document.querySelector('#shopping-message').textContent = ''; });
@@ -1204,7 +1359,7 @@ async function checkShoppingWriteOrder(page) {
   const lateButter = async route => { if (!firstButter) return route.continue(); firstButter = false; const answer = await route.fetch(); savedButter(); await heldButter; await route.fulfill({response: answer}).catch(() => {}); };
   await page.route(url(fixture.items[butter]), lateButter);
   await check(butter).click();
-  await butterOnServer;
+  await within(butterOnServer, 15000, 'The butter write reaches the server');
   await page.evaluate(async ({id}) => {
     const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json()), item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
     const response = await fetch('/api/v1/m/shopping/items/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data: {note: 'Werkbank neuere Notiz'}, version: item.version, generation: boot.states.shopping.generation})});
@@ -1450,7 +1605,11 @@ async function checkTodayUnsentBeyond(page) {
   const row = id => page.locator('#today-tasks li[data-task="' + id + '"]');
   const notice = () => page.locator('#today-task-status').evaluate(status => status.classList.contains('sr-only') ? '' : status.textContent);
   const undo = id => row(id).getByRole('button', {name: title(id) + ': Erledigung rückgängig machen', exact: true});
-  const hold = async id => { await row(id).getByRole('button', {name: title(id) + ' als erledigt markieren', exact: true}).click(); await undo(id).waitFor(); };
+  // Today ignores a completion within 400 ms of its undo (the second click of a double click); a person's next tap on
+  // the same task comes later, so hold waits past that guard after this section's own undo.
+  const undoneAt = new Map();
+  const undoClick = async id => { await undo(id).click(); undoneAt.set(id, Date.now()); };
+  const hold = async id => { await page.waitForTimeout(Math.max(0, 450 - (Date.now() - (undoneAt.get(id) ?? -Infinity)))); await row(id).getByRole('button', {name: title(id) + ' als erledigt markieren', exact: true}).click(); await undo(id).waitFor(); };
   // Sends a held chore at once by hiding Today; the answer arrives while no row is shown.
   const unsent = async (id, status) => {
     answers.push(status);
@@ -1501,7 +1660,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     must(await undo(fourth).count() === 1, 'A refresh that moves a held chore beyond the six rows keeps its row and "Rückgängig"');
     await page.waitForTimeout(450);
-    await undo(fourth).click();
+    await undoClick(fourth);
     await row(fourth).getByRole('button', {name: title(fourth) + ' als erledigt markieren', exact: true}).waitFor();
     must(!sends.some(send => send.id === fourth), 'The chore undone in its window sent nothing');
     // Found by review: a completion refused because the session ended reloads nothing, so it repaints its row itself.
@@ -1541,7 +1700,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     // Today ignores an undo within 400 ms of the hold (the second click of a double click), so wait past that guard.
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - heldAt)));
-    await undo(seventh).click();
+    await undoClick(seventh);
     const after = page.locator('#today-tasks li', {hasText: title(seventh)});
     await after.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
     must(await after.locator('.today-task-verb').count() === 1 && (await after.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await after.getByRole('button', {name: title(seventh) + ' als erledigt markieren', exact: true}).count() === 0 && !sends.some(send => send.id === seventh), 'An undo after the task gained an open step offers "Abarbeiten" and sent nothing: ' + JSON.stringify({row: await after.innerText().catch(() => 'gone'), html: await after.evaluate(el => el.className + ' ' + (el.dataset.task || '')).catch(() => ''), sent: sends.filter(send => send.id === seventh).length, held: await undo(seventh).count()}));
@@ -1561,7 +1720,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     must(await undo(seventh).count() === 1, 'A refresh whose tasks part fails keeps a waiting completion and its "Rückgängig"');
     await page.waitForTimeout(450);
-    await undo(seventh).click();
+    await undoClick(seventh);
     must(!sends.some(send => send.id === seventh), 'The completion undone after the failed refreshes was never sent');
     // Found by review: a refresh that shows a waiting completion's task as done elsewhere cancels that completion,
     // which can no longer be undone once its row is gone.
@@ -1694,7 +1853,7 @@ async function checkTodayUnsentBeyond(page) {
     await ready();
     must(await undo(movedRow).count() === 1, 'The held completion keeps its row and "Rückgängig" beyond the cut list');
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - movedAt)));
-    await undo(movedRow).click();
+    await undoClick(movedRow);
     const moved = page.locator('#today-tasks li', {hasText: title(movedRow)});
     await moved.locator('.today-task-verb').waitFor({timeout: 5000}).catch(() => {});
     must(await moved.locator('.today-task-verb').count() === 1 && (await moved.locator('.today-task-verb').innerText()) === 'Abarbeiten' && await moved.getByRole('button', {name: title(movedRow) + ' als erledigt markieren', exact: true}).count() === 0, 'An undo beyond the cut list uses the newest facts and offers "Abarbeiten": ' + await moved.innerText().catch(() => ''));
@@ -1710,12 +1869,38 @@ async function checkTodayUnsentBeyond(page) {
     await row(focusRow).getByRole('button', {name: title(focusRow) + ' als erledigt markieren', exact: true}).focus();
     required[focusRow] = 1;
     await visibility('visible');
+    // The refresh must actually take the direct completion away; an idle page that skipped it would keep focus anyway.
+    const removed = await row(focusRow).getByRole('button', {name: title(focusRow) + ' als erledigt markieren', exact: true}).waitFor({state: 'detached', timeout: 10000}).then(() => true, () => false);
+    must(removed, 'The quiet refresh takes the focused task\'s direct completion away');
     await ready();
     const focusedTask = await page.evaluate(() => document.activeElement?.closest('#today-tasks li')?.textContent || document.activeElement?.tagName || '');
     must(focusedTask.includes(title(focusRow)), 'A quiet refresh that removes the focused direct completion keeps focus on that task: ' + focusedTask);
     required[focusRow] = 0;
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - otherAt)));
-    await undo(otherRow).click();
+    await undoClick(otherRow);
+    await page.locator('#today-refresh').click();
+    await ready();
+    // Found by review: focus on a task row without a direct completion ("Abarbeiten") follows that task too. When the task
+    // was completed elsewhere, a quiet refresh moves focus to an open task link, not to its link in the closed done list.
+    const doneHeld = open[0], linkRow = open[1];
+    required[linkRow] = 1;
+    await page.locator('#today-refresh').click();
+    await ready();
+    const linkOnly = page.locator('#today-tasks li[data-task-id="' + linkRow + '"]');
+    must(await linkOnly.locator('.today-task-verb').count() === 1 && await linkOnly.getByRole('button').count() === 0, 'The task row offers no direct completion');
+    await hold(doneHeld);
+    const doneHeldAt = Date.now();
+    await linkOnly.locator('a').focus();
+    open = open.filter(id => id !== linkRow);
+    done = [...done, linkRow];
+    await visibility('visible');
+    await linkOnly.waitFor({state: 'detached', timeout: 10000});
+    await ready();
+    const linkFocus = await page.evaluate(() => { const el = document.activeElement; return {open: Boolean(el?.closest('#today-tasks')), tag: el?.tagName || '', done: Boolean(el?.closest('#today-completed'))}; });
+    must(linkFocus.open && linkFocus.tag === 'A', 'A quiet refresh after the focused link-only task was completed elsewhere moves focus to an open task link: ' + JSON.stringify(linkFocus));
+    required[linkRow] = 0;
+    await page.waitForTimeout(Math.max(0, 600 - (Date.now() - doneHeldAt)));
+    await undoClick(doneHeld);
     await page.locator('#today-refresh').click();
     await ready();
   } finally {
@@ -1736,6 +1921,7 @@ const sections = {
   'shopping-double-tap': checkShoppingDoubleTap,
   'shopping-stale-row': checkShoppingStaleRow,
   'shopping-write-order': checkShoppingWriteOrder,
+  'shopping-reconcile': checkShoppingReconcile,
   'fuel-counter-follows': checkFuelCounterFollows,
   'today-unsent-beyond': checkTodayUnsentBeyond,
   'fuel-capture': checkFuelCapture,
@@ -1784,14 +1970,15 @@ const sections = {
     }
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
-    report.passed = true;
+    // Passed only once the handoff for the next check is saved too.
     if (handoff) await context.storageState({path: handoff});
+    report.passed = true;
     console.log(`Werkbank flows check passed (${wanted.join(', ')}): ${report.checks.length} checks, ${report.accessibility.length} axe scans`);
   } catch (error) {
     report.failure = String(error);
     throw error;
   } finally {
-    await fsp.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
-    await browser.close();
+    // The browser closes even when the report cannot be written, so a failed write cannot leave the run waiting.
+    try { await fsp.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2)); } finally { await browser.close(); }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

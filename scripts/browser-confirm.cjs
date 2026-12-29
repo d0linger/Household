@@ -11,8 +11,20 @@ async function answerConfirm(page, accept, expectedTitle) {
   await dialog.waitFor();
   const title = (await dialog.locator('#confirm-dialog-title').textContent()).trim();
   if (expectedTitle !== undefined && title !== expectedTitle) throw Error('Unexpected confirmation: ' + title);
+  // Waits for this question's own close event, not for a hidden dialog: a queued next question opens the same dialog at
+  // once, so the dialog might never be seen hidden in between.
+  // The listener is registered (awaited) before the click, so a close right after the click cannot be missed; it records
+  // its own token in the page, which the wait below reads.
+  const token = await dialog.evaluate(el => {
+    const id = Math.random().toString(36).slice(2);
+    window.__householdConfirmClosed ||= new Set();
+    el.addEventListener('close', () => window.__householdConfirmClosed.add(id), {once: true});
+    return id;
+  });
   await dialog.locator(accept ? '#confirm-delete' : '[data-close],[data-confirm-cancel]').click();
-  await dialog.waitFor({state: 'hidden'});
+  // An answer that navigates replaces the document, and with it the dialog: a new document has no token set at all.
+  await page.waitForFunction(id => !window.__householdConfirmClosed || window.__householdConfirmClosed.has(id), token, {timeout: 30000})
+    .catch(() => { throw Error('The answered confirmation did not close: ' + title); });
   return title;
 }
 

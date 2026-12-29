@@ -633,3 +633,55 @@ test('Reminders without a responsible person are refused, as on the server',asyn
  await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Fristhinweise speichern');
  assert.match(String(ui.error),/Zuständige Person für Fristhinweise auswählen/);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,false);
 });
+// Found by review: the discard question is asynchronous. A batch save that finishes while it is open removes the batch
+// form, so a "no" then says nothing about keeping a batch that no longer exists.
+test('Clearing a selection keeps quiet about a batch that a save removed while the question was open',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),start=source.indexOf('async function clearSelection(){'),end=source.indexOf('\n',start);
+ assert.ok(start>=0,'clearSelection exists');
+ for(const saved of [false,true]){
+  const batch={isConnected:true},said=[];
+  const context={$:()=>({querySelector:()=>batch.isConnected?batch:null}),dirtyForms:new Set([batch]),say:text=>said.push(text),clean(){},selection(){},S:{selected:new Set(['a'])},
+   _householdText_documents_workspace_js:text=>text,globalThis:{HouseholdConfirm:async()=>{if(saved)batch.isConnected=false;return false;}}};
+  vm.createContext(context);vm.runInContext(source.slice(start,end)+'\nthis.clearSelection=clearSelection;',context);
+  await context.clearSelection();
+  assert.deepEqual(said,saved?[]:['Auswahl und Stapeländerung bleiben erhalten.'],saved?'A removed batch is not announced as kept':'A kept batch is announced');
+ }
+});
+
+// Found by review: declining the discard question after a save removed the draft (while the question was open) keeps
+// the refreshed status; with the draft still there, declining announces that it is kept.
+test('a declined discard question announces kept drafts only while they exist', async () => {
+  const vm = require('node:vm');
+  const lines = require('node:fs').readFileSync(require('node:path').join(__dirname, '../internal/web/static/documents-workspace.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function keepDrafts('));
+  const end = lines.findIndex((line, index) => index > start && line.trimStart().startsWith('async function load('));
+  assert.ok(start >= 0 && end > start, 'keepDrafts exists');
+  for (const savedMeanwhile of [true, false]) {
+    const said = [];
+    const context = {S: {dirty: true, notificationDirty: false}, say: text => said.push(text), _householdText_documents_workspace_js: text => text,
+      HouseholdConfirm: async () => { if (savedMeanwhile) context.S.dirty = false; return false; }};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end).join('\n') + '\nthis.keepDrafts = keepDrafts;', context);
+    assert.equal(await context.keepDrafts(''), true, 'a declined question does not reload');
+    assert.deepEqual(said, savedMeanwhile ? [] : ['Ansicht nicht neu geladen. Ungespeicherte Angaben bleiben erhalten.'], savedMeanwhile ? 'a saved draft is not announced as kept' : 'a kept draft is announced');
+  }
+});
+
+// Found by review: a reload after a saved change (a rule save, refreshReview) kept that change's message only hidden;
+// it now stays visible, and an ordinary reload is still announced quietly.
+test('a reload after a saved change keeps its message visible', async () => {
+  const vm = require('node:vm');
+  const lines = require('node:fs').readFileSync(require('node:path').join(__dirname, '../internal/web/static/documents-workspace.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function load('));
+  const end = lines.findIndex((line, index) => index > start && line === ' }');
+  assert.ok(start >= 0 && end > start, 'load exists');
+  for (const done of ['Vorgang gespeichert.', '']) {
+    const said = [];
+    const context = {S: {pane: 'rules'}, keepDrafts: async () => false, reset() {}, get: async () => ({}), selection() {}, rules: async () => {},
+      root: {querySelectorAll: () => [], setAttribute() {}}, say: (text, quiet = false) => said.push([text, quiet]), _householdText_documents_workspace_js: text => text};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end + 1).join('\n') + '\nthis.load = load;', context);
+    assert.equal(await context.load(done), true);
+    assert.deepEqual(said, done ? [[done, false]] : [['Aktueller Stand geladen.', true]], done ? 'the saved change stays visible' : 'an ordinary reload is quiet');
+  }
+});

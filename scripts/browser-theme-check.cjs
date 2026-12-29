@@ -192,6 +192,9 @@ async function screenshot(page, name) {
             await page.locator('.navigation-trigger').click();
             must(await page.locator('#more-dialog').evaluate(el => el.open), 'Native settings tray opens');
             await appearance(page, mode);
+            // The tray fades in (dialog[open] animation): contrast is measured once it is settled, not while it is still
+            // partly transparent, which made this scan fail in a different theme from run to run.
+            await page.locator('#more-dialog').evaluate(el => Promise.all(el.getAnimations({subtree: true}).map(animation => animation.finished)));
             await axe(page, mode + '/mobile/more-dialog');
             await page.keyboard.press('Escape');
             must(await page.locator('#more-dialog').evaluate(el => !el.open), 'Escape closes native More dialog');
@@ -201,6 +204,8 @@ async function screenshot(page, name) {
       await visit(context, '/m/shopping/lists', mode + '/' + size + '/create-dialog', mode, async page => {
         await page.locator('[data-open="create-dialog"]').first().click();
         must(await page.locator('#create-dialog').evaluate(el => el.open), 'Native create form opens');
+        // Measured once the dialog's fade-in has settled, like the tray above.
+        await page.locator('#create-dialog').evaluate(el => Promise.all(el.getAnimations({subtree: true}).map(animation => animation.finished)));
         await axe(page, mode + '/' + size + '/create-dialog');
         await appearance(page, mode);
         await page.keyboard.press('Escape');

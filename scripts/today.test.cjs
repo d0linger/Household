@@ -78,3 +78,29 @@ test('Today offers a direct completion only for writers on simple, unblocked tas
  assert.equal(strings.version,null);assert.equal(strings.requiredOpen,null);assert.equal(strings.prerequisitesMet,null);assert.equal(taskAction(strings,5,true),'view');
  for(const generation of [-1,0,1.5,'5',undefined])assert.equal(sectionModel({state:'ready',generation,items:[]},6).generation,null);
 });
+
+// Found by review: the second click of a double click on "Rückgängig" lands on the restored "Erledigt"; it must not
+// schedule the completion again, while a deliberate later completion still works.
+test('a double click on "Rückgängig" does not complete the task again', () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/today.js'), 'utf8').split('\n');
+  const block = prefix => { const start = lines.findIndex(line => line.trimStart().startsWith(prefix)); const end = lines.findIndex((line, index) => index >= start && (line === '  }' || index === start && line.trimEnd().endsWith('}'))); return start >= 0 && end >= start ? lines.slice(start, end + 1).join('\n') : ''; };
+  const source = [block('function hold('), block('function cancel('), block('function undo(')];
+  assert.ok(source.every(Boolean), 'hold, cancel and undo exist');
+  let now = 1000;
+  const context = {held: new Map(), undoneAt: new Map(), canWrite: true, holdFor: 10000, performance: {now: () => now}, taskRow: () => null,
+    paintTask() {}, announce() {}, tr: text => text, setTimeout: () => 1, clearTimeout() {}, crypto: {randomUUID: () => 'k'}, send() {}, JSON, Promise};
+  vm.createContext(context);
+  vm.runInContext(source.join('\n') + '\nthis.hold = hold; this.undo = undo;', context);
+  const item = {id: 't1', title: 'Synthetic', version: '1'};
+  context.hold(item, 1);
+  now += 500;
+  context.undo(context.held.get('t1'));
+  assert.equal(context.held.size, 0, 'the undo cancels the waiting completion');
+  now += 100;
+  context.hold(item, 1);
+  assert.equal(context.held.size, 0, 'the second click of the double click schedules nothing');
+  now += 400;
+  context.hold(item, 1);
+  assert.equal(context.held.size, 1, 'a deliberate completion afterwards is scheduled');
+});
