@@ -4636,3 +4636,32 @@ Checks:
   - The first round 51 commit had one finding, the resend gap above, fixed in the second commit.
   - The review of the second commit found nothing in the 8 changed files.
 - Gemini did not run.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #68, round 52 (2026-12-29)
+
+CodeRabbit's follow-up review of part A (#68, at 62a4d92, reviewing round 51) raised one minor comment, in its review body only (no thread). The Change Stack's security architecture review of the same run noted a low-rated reliability concern. Both were valid and are fixed. The local CodeRabbit review of the first fix found one gap in it, also fixed.
+
+- **Cooking, a success answer that cannot be read:** a repeat of an unclear finish that was answered 200 with `null` cleared the stored finish before it read the answer. The slip then stayed, but its next repeat sent nothing.
+  - Cooking's request helper now treats a success answer that is not a JSON object or list like a body that does not parse. The outcome stays open, so the slip keeps its request and key.
+  - The first finish, the start and the reads read the answer the same way, so the helper covers them too. A first finish answered with `null` is now unclear and offers the same submission. Before, it said "Zubereitung bestätigt.".
+  - Every cooking success answer of the server is an object or a list (`internal/store`: `MutateCooking`, and the session, source, record and list reads), so no valid answer is refused. Error answers are unchanged.
+- **Checkout, a refused repeat after an unclear answer:** the repeat of an unclear checkout could be refused, for example with 403 once write permission was withdrawn. That removed the slip and released the review for editing, although the first submission may be saved: the store checks write permission and the module generation before it looks up the saved answer.
+  - The review now stays locked, "Aktuellen Vergleich laden" becomes available, and the message says "Die erste Übermittlung kann gespeichert sein. Lade den aktuellen Vergleich, bevor du weitermachst."
+  - A reload that finds the checkout saved shows it. One that finds it still open releases the review, but only once the current comparison is installed and shown.
+  - The local CodeRabbit review of the first version found that it released the review as soon as the checkout itself was read. A receipt list that then failed left the previous review editable. A reload that fails before the comparison is shown now keeps the review locked, with the reload available.
+  - The cooking page already worked this way. DESIGN.md's review slip rule now says so for both, and the English catalog has the new text.
+- **Checked, no change:** the Change Stack's merge risk still lists earlier concerns, each already answered:
+  - Split artifacts, because the templates and the Go API are in part B: the suite's failures against part A's tree, the changed selectors and the receipt-row class. The same holds for Today's completion facts, which part B's `today_completion_test.go` and the integrated browser checks cover.
+  - Items fixed earlier: the shopping reconcile (round 1), the sign-in budget (the Werkbank check's own editor account), the EUR reselection and its synthetic check (both replaced by "Abbrechen" in round 47), and the Enter assertion (round 50).
+
+Checks:
+
+- Passed: `npm test` (755 tests), `go vet ./internal/web/`, `go test ./internal/web/`, `node scripts/check-localization.cjs`, `node scripts/build-localization.cjs --check`, `browser-cooking-check` (206 checks, 20 axe scans) and `browser-shopping-checkout-check` (58 checks, 5 axe scans).
+- Revert proofs, each with only one fix reverted and the file restored afterwards:
+  - Without the cooking helper's check, the cooking check failed at "A first finish whose success answer cannot be read is unclear and offers the same submission".
+  - Run without those first-finish steps, it failed at "After an answer that could not be read, the slip still repeats the stored request with the same key and body". The step before that passes on this revert, because the reverted code also leaves the slip and the lock in place; the proof is the next repeat.
+  - With round 51's checkout code, the checkout check failed at "A refused repeat keeps the review locked and asks for the current checkout to be loaded".
+  - With the first version of the checkout fix, it failed at "A reload that cannot finish keeps the review locked and the reload available".
+- The first browser run of the checkout check failed at its new step for a reason in the run itself: I had changed the message text after that run had built its server. A diagnostic rerun passed every condition, and the run listed above used one build.
+- Local CodeRabbit deep reviews (fresh) against 83d59d1: of c83a873 one finding, the reload gap above, fixed in 7b9c48b; of 7b9c48b no findings in the 7 changed files.
+- Gemini did not run.
