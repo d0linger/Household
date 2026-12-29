@@ -128,8 +128,15 @@ const responseIs=(response,url,method='POST')=>new URL(response.url()).pathname=
   await workflow('FU02','Personal quick-entry defaults are suggestions, then reviewed entry',async()=>{
    const desktop=page.viewportSize();await page.setViewportSize({width:390,height:844});
    try{
-    await go('capture');await page.locator('#fm-start-capture').click();
-    must(await page.locator('#fm-vehicle').evaluate(el=>el===document.activeElement),'Starting a fill-up prompts for an available vehicle when none is selected');
+    // The Werkbank preselects the only active vehicle (and its counter), so starting a fill-up then opens the form. With
+    // several active vehicles nothing is preselected and starting a fill-up asks for one.
+    await go('capture');must(await page.locator('#fm-vehicle').inputValue()===fixture.vehicle,'The only active vehicle is preselected for a fill-up');
+    const severalVehicles=url=>url.origin===base&&url.pathname==='/api/v1/fuel/module'&&url.searchParams.get('pane')==='capture'&&!url.searchParams.get('vehicle');
+    const addSecond=async route=>{const response=await route.fetch(),json=await response.json();const own=(json.options?.vehicles||[])[0];json.options={...json.options,vehicles:[...(json.options?.vehicles||[]),{...own,id:'00000000-0000-4000-8000-00000000f0e1',name:label('Zweitwagen')}]};await route.fulfill({response,json});};
+    await page.route(severalVehicles,addSecond);
+    try{await go('capture');must(await page.locator('#fm-vehicle').inputValue()==='','Several active vehicles: none is preselected');await page.locator('#fm-start-capture').click();
+     must(await page.locator('#fm-vehicle').evaluate(el=>el===document.activeElement),'Starting a fill-up prompts for an available vehicle when none is selected');}
+    finally{await page.unroute(severalVehicles,addSecond);}
     await go('capture',fixture.vehicle);
     const start=page.getByRole('button',{name:'Tankdaten eingeben',exact:true});
     must(await start.evaluate(el=>el.getBoundingClientRect().bottom<=document.querySelector('.mobile-nav').getBoundingClientRect().top),'Mobile quick capture starts above the module rail');
