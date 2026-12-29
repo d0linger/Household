@@ -4213,3 +4213,15 @@ Checks:
 - The flows section `shopping-reconcile` gained a quick-add case and passed (8 checks); with only the shopping fix reverted it failed with 0 reloads. The first run of the new case failed because its route was used up by an earlier request to the same path; the route now holds only the add.
 - Passed: the Werkbank browser check with the reworked Today section (472 checks, 56 axe scans) and `npm test` (733 tests).
 - Passed: every shopping section of the Werkbank flows check, and the shopping extensions browser check.
+
+## Werkbank redesign: review round 24 (2026-12-29)
+
+The local CodeRabbit review of 29a5735, against `dev` at 013c28f, found one weakness in a test:
+
+- **Today flows check, focus after a quiet refresh:** the check that a refresh removing the focused task's direct completion keeps focus on that task did not confirm that the refresh had removed the button, so it would also pass if Today skipped the refresh. It now waits until the button is gone before checking focus.
+
+Checks:
+
+- `today-unsent-beyond` passed (36 checks). Against a deliberate break that skips the refresh while a row is held and a direct completion has focus, the new check failed at that assertion, and the previous check passed (35 checks). A first, broader break was caught by an earlier assertion in the section and proved nothing about this one.
+
+Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4, 1, 1, 0, 2, 3, 3 and 1 defects; the CodeRabbit PR review of part A found 9 and one more turned up while checking them.

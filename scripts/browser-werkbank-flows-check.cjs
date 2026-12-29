@@ -1765,6 +1765,9 @@ async function checkTodayUnsentBeyond(page) {
     await row(focusRow).getByRole('button', {name: title(focusRow) + ' als erledigt markieren', exact: true}).focus();
     required[focusRow] = 1;
     await visibility('visible');
+    // The refresh must actually take the direct completion away; an idle page that skipped it would keep focus anyway.
+    const removed = await row(focusRow).getByRole('button', {name: title(focusRow) + ' als erledigt markieren', exact: true}).waitFor({state: 'detached', timeout: 10000}).then(() => true, () => false);
+    must(removed, 'The quiet refresh takes the focused task\'s direct completion away');
     await ready();
     const focusedTask = await page.evaluate(() => document.activeElement?.closest('#today-tasks li')?.textContent || document.activeElement?.tagName || '');
     must(focusedTask.includes(title(focusRow)), 'A quiet refresh that removes the focused direct completion keeps focus on that task: ' + focusedTask);
