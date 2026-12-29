@@ -1511,5 +1511,6 @@
   "← Zur Übersicht": "← Back to overview",
   "← Zurück": "← Back",
   "＋ Hinzufügen": "＋ Add",
-  "Code nicht unterstützt. Die Kamera sucht weiter nach einem Barcode.": "Code not supported. The camera keeps looking for a barcode."
+  "Code nicht unterstützt. Die Kamera sucht weiter nach einem Barcode.": "Code not supported. The camera keeps looking for a barcode.",
+  " Die erste Übermittlung kann gespeichert sein. Lade den aktuellen Vergleich, bevor du weitermachst.": " The first submission may be saved. Load the current comparison before you continue."
 }
