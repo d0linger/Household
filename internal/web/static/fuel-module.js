@@ -241,8 +241,14 @@ function currencyOther(select){
  code._fmCommit=()=>{if(entry.hidden)return true;const value=code.value.trim().toUpperCase();if(!/^[A-Z]{3}$/.test(value)){code.setCustomValidity(_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));return false;}
   code.setCustomValidity('');currencyOption(select,value);select.value=value;previous=value;code.value='';entry.hidden=true;select.dispatchEvent(new Event('input',{bubbles:true}));return true;};
  select.addEventListener('change',()=>{if(select.selectedOptions[0]!==other){previous=select.value;code._fmCancel();return;}select.value=previous;entry.hidden=false;code.focus();});
- code.addEventListener('change',()=>{if(code._fmCommit())select.focus();else code.reportValidity();});
- const leave=()=>{code._fmCancel();select.focus();};close.addEventListener('click',leave);code.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();leave();}});
+ // The entry decides when focus leaves it or on Enter. Moving to its own close control, by pointer, touch or Tab, decides
+ // nothing, so "Abbrechen" keeps the previous currency also after a valid code. An invalid code left behind stays marked
+ // without taking focus back; the form's check names it.
+ let pressing=false;const release=()=>{setTimeout(()=>{pressing=false;});removeEventListener('pointerup',release,true);removeEventListener('pointercancel',release,true);};
+ close.addEventListener('pointerdown',()=>{pressing=true;addEventListener('pointerup',release,true);addEventListener('pointercancel',release,true);});
+ entry.addEventListener('focusout',e=>{if(pressing||entry.hidden||entry.contains(e.relatedTarget))return;code._fmCommit();});
+ const leave=()=>{code._fmCancel();select.focus();};close.addEventListener('click',leave);
+ code.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();leave();}else if(e.key==='Enter'){e.preventDefault();if(code._fmCommit())select.focus();else code.reportValidity();}});
  select._fmOtherCode=code;
 }
  // Instants read in the household's zone, which the page status names; an unknown zone keeps the explicit ISO text.

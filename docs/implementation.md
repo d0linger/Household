@@ -4580,3 +4580,17 @@ Checks:
 CodeRabbit's follow-up review of part B (#69, at 138a014, reviewing rounds 46 and 47) raised one minor thread: the check of the occurrence due exactly at the pause pinned its version but accepted any open required count and any prerequisite value. It now also asserts no open required step and met prerequisites, like its neighbors. The new English string of round 47 drew no comment.
 
 Checks: `go vet` and `go test ./internal/web/` passed. This tightens an assertion of existing behavior, so there is no failing previous version to show.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #68, round 49 (2026-12-29)
+
+CodeRabbit's follow-up review of part A (#68, at 9333ee6, reviewing round 47) raised one thread, a defect of round 47: the code field still decided on its own `change` event. Typing a valid code (`ATS`) and clicking "Abbrechen" first moved focus to the button, so the field's `change` chose ATS and closed the entry before the click ran, and the cancel then had nothing left to cancel. Tabbing to the button decided the same way.
+
+- The entry now decides only when focus leaves the whole entry, or on Enter (which no longer starts the review). Moving to its own close control decides nothing: by Tab (the focus stays inside the entry), by mouse or touch (a press on the control is noted before the field loses focus, also in browsers that do not focus buttons on click).
+- An invalid code left behind stays open and marked without taking the focus back; the form's check names it as before.
+- The browser step now covers a valid code closed with "Abbrechen" by mouse, Tab to "Abbrechen" and Enter, leaving the entry past its close control (which chooses the code), and an invalid code left behind. The first code is now confirmed with Enter.
+
+Checks:
+
+- With only the fix reverted, the fuel-capture flows section failed at ""Abbrechen" keeps EUR also after a valid code: ATS".
+- Passed: `npm test` (755), the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (113 checks, 6 axe scans), the Werkbank browser check (475 checks, 56 axe scans) and the theme check (204 checks).
+- My review-wait script had counted CodeRabbit's reviews on the default page of 30. Its own thread replies also create reviews, so the count stopped changing and the review at 16:56Z went unnoticed for 45 minutes. Counts now request 100 per page.
