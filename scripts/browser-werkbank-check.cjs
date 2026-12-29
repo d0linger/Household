@@ -713,6 +713,12 @@ async function checkTodayCompletion(browser, adminPage) {
   }, state);
   // The status region is visually hidden (sr-only) unless it carries a visible notice.
   const notice = () => page.locator('#today-task-status').evaluate(status => status.classList.contains('sr-only') ? '' : status.textContent);
+  // Cleanup after a scan: the row's own window may end at any moment, so undo is tried once and expiry is accepted.
+  // Today ignores an undo within 400 ms of the completion; that wait only applies when the scan was fast, far from expiry.
+  const cleanUp = async (button, reopened, since = 0) => {
+    await page.waitForTimeout(Math.max(0, since + 450 - Date.now()));
+    if (await button.click({timeout: 2000}).then(() => true, () => false)) await reopened.waitFor();
+  };
   const hold = async title => { await completeButton(title).click(); await undoButton(title).waitFor(); await page.waitForTimeout(450); };
   try {
     await signIn();
@@ -753,7 +759,7 @@ async function checkTodayCompletion(browser, adminPage) {
       await hold(title);
       await shot(page, name);
       await axe(page, name.replaceAll('-', ' '));
-      if (await undoButton(title).count()) { await undoButton(title).click(); await completeButton(title).waitFor(); }
+      await cleanUp(undoButton(title), completeButton(title));
     };
     await pictured(viewTitle, 'today-held-completion');
     today = await facts();
@@ -906,7 +912,7 @@ async function checkTodayCompletion(browser, adminPage) {
       must(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `The held row fits ${width}px`);
       await shot(page, `today-held-completion-${width}`);
       if (width === 320) await axe(page, 'today held completion 320');
-      if (await undoButton(title).count()) { await undoButton(title).click(); await completeButton(title).waitFor(); }
+      await cleanUp(undoButton(title), completeButton(title));
     }
 
     // English labels and the phone layout ("Erledigt" is "Completed" throughout the English interface).
@@ -916,18 +922,15 @@ async function checkTodayCompletion(browser, adminPage) {
     await ready();
     const done = row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true});
     must(await done.count() === 1 && (await done.textContent()).trim() === 'Completed', 'English Today offers "Completed" with a name that contains it');
+    const doneAt = Date.now();
     await done.click();
     const undo = row(phoneTitle).getByRole('button', {name: `${phoneTitle}: undo completion`, exact: true});
     await undo.waitFor();
     must((await undo.textContent()).trim() === 'Undo' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'English Today offers "Undo" and the held row fits the phone width');
     await shot(page, 'today-held-completion-phone-en');
     await axe(page, 'today held completion phone en');
-    // The window may have ended during the scan; the English undo is only cleaned up while it is still offered.
-    if (await undo.count()) {
-      await page.waitForTimeout(450);
-      await undo.click();
-      await row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}).waitFor();
-    }
+    // The window may have ended during the scan; the English undo is cleanup, so expiry is accepted.
+    await cleanUp(undo, row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}), doneAt);
     today = await facts();
     for (const item of today.tasks.items) if ([phoneTitle, stepsTitle, viewTitle, ...Object.values(phoneTitles)].includes(item.title)) await skip(item);
     await setLocale(page, 'de');

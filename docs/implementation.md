@@ -4252,3 +4252,15 @@ Checks:
 
 - The new cooking-stock test failed with only its fix reverted.
 - Passed: the cooking stock browser check (38 checks), the `shopping-undo` flows section (18 checks) and `npm test` (734 tests).
+
+## Werkbank redesign: review round 27 (2026-12-29)
+
+The local CodeRabbit review of 3a4eaaa, against `dev` at 013c28f, found two defects:
+
+- **Fuel, impossible calendar days:** the date formatter checked only the `YYYY-MM-DD` shape. For an OCR candidate such as 2026-13-01 it threw and stopped the capture job from opening, and 2026-02-30 was shown as 2 March because `Date` rolls it over. A value that is not a calendar day is now shown as written.
+- **Today browser check, undo cleanup after a scan:** the English cleanup found Undo and then waited 450 ms before clicking, so the window could end in between; the round 23 helpers had the same gap between checking and clicking. Cleanup now tries the undo once and accepts expiry, and waits for Today's 400 ms undo guard only as far as the completion click requires.
+
+Checks:
+
+- The new fuel test failed with only its fix reverted, at "2026-02-30 is shown as written".
+- Passed: the Werkbank browser check (472 checks, 56 axe scans), the `fuel-capture` and `fuel-suggestions` flows sections (76 checks) and `npm test` (735 tests).

@@ -185,3 +185,15 @@ test('Fuel rounding hint keeps a nonzero difference below the shown precision',(
   assert.equal(context.roundingCents('-12.000000','-12'),'12','A whole difference is shown as such');
  }
 });
+// Found by review: an ISO-shaped OCR candidate that is not a calendar day is shown as written. Date rolls 2026-02-30
+// over to 2 March and cannot read 2026-13-01, which made the formatter throw.
+test('Fuel shows impossible calendar days as written',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const line=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8').split('\n').find(text=>text.trimStart().startsWith('function civilText('));
+ assert.ok(line,'civilText exists');
+ const context={globalThis:{HouseholdI18n:{locale:()=>'de-AT'}},Intl,Date,Number,String};
+ vm.createContext(context);vm.runInContext(line+'\nthis.civilText=civilText;',context);
+ for(const day of ['2026-02-30','2026-13-01','2026-02-29','2026-00-10'])assert.equal(context.civilText(day),day,day+' is shown as written');
+ assert.equal(context.civilText('2024-02-29'),new Intl.DateTimeFormat('de-AT',{dateStyle:'medium',timeZone:'UTC'}).format(new Date('2024-02-29T00:00:00Z')),'a real leap day is formatted');
+ assert.equal(context.civilText('fehlt'),'fehlt');assert.equal(context.civilText(''),'');
+});
