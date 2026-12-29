@@ -130,6 +130,8 @@ function error(message){delete $('#cooking-error').dataset.finish;$('#cooking-er
       let result;
       try{result=await api(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf(),'Idempotency-Key':sent.key},body:sent.body});}
       catch(e){
+        // A reload that finished meanwhile settled the first finish (loadSession): this repeat's failure no longer applies.
+        if(unclearFinish!==sent)return true;
         // Only a definite answer settles the first finish: a repeat that failed or went unanswered leaves it unclear.
         const outcome=globalThis.HouseholdPending?.outcome(e);if(outcome==='unclear')return false;
         if(outcome==='failed'){error(e.message+_householdText_cooking_js(" Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal."));$('#cooking-error').dataset.finish='';return false;}

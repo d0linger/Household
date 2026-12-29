@@ -129,3 +129,26 @@ test('a finished saved session clears only the unclear-finish error', async () =
     assert.equal($('#cooking-error').hidden, finishError, finishError ? 'the settled finish error is gone' : 'another error stays');
   }
 });
+
+// Found by review: a reload that settles the first finish while its repeat is in flight makes the repeat's later
+// failure irrelevant, so it shows no "still unclear" error; without such a reload the error is shown.
+test('a repeat failing after a reload settled the finish shows no unclear error', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/cooking.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function repeatFinish('));
+  const end = lines.findIndex((line, index) => index > start && line === '  }');
+  assert.ok(start >= 0 && end > start, 'repeatFinish exists');
+  for (const settledMeanwhile of [true, false]) {
+    const errors = [];
+    const element = {hidden: true, dataset: {}, textContent: '', focus() {}, replaceChildren() {}, remove() {}};
+    const context = {unclearFinish: {url: '/x', key: 'k', body: '{}'}, busy: false, locked: false, setBusy() {}, csrf: () => 't',
+      $: () => element, document: {querySelector: () => null},
+      error: message => errors.push(message), _householdText_cooking_js: text => text,
+      HouseholdPending: {outcome: () => 'failed'},
+      api: async () => { if (settledMeanwhile) context.unclearFinish = null; throw Object.assign(Error('Serverfehler.'), {status: 503}); }};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end + 1).join('\n') + '\nthis.repeatFinish = repeatFinish;', context);
+    await context.repeatFinish();
+    assert.equal(errors.length, settledMeanwhile ? 0 : 1, settledMeanwhile ? 'a settled finish shows no repeat error' : 'an unsettled finish reports the failed repeat');
+  }
+});

@@ -4393,3 +4393,21 @@ Checks:
 
 - With only its fix reverted, each new check failed: the offline focus test at "the re-check keeps the error", the cooking test at "the settled finish error is gone", and the shopping-conflict section (only the focus return removed) at "Focus returns from the closed comparison to the item".
 - Passed: the shopping-conflict flows section, the cooking and shopping extensions browser checks, and `npm test`.
+
+## Werkbank redesign: review round 35 (2026-12-29)
+
+The local CodeRabbit review of 4b2910f, against `dev` at 013c28f, reported two verified findings and sixteen it could not verify. Both verified findings were defects:
+
+- **Browser checks, answering a confirmation:** `answerConfirm` started registering its `close` listener without awaiting it and clicked at once, so a dialog closing before the listener was attached left the check waiting 30 seconds and failing after a correct answer. The listener is now registered first; the check then waits for that listener's own token.
+- **Chores, a save blocked after a refused conflict retry:** pressing Save cleared the error panel, and the block ("Zuerst den noch unklaren Vorgang … prüfen") restored only the release control, not the comparison the 409 refusal had offered. A refused retry now keeps its status, and a block after a 409 carries it, so the panel shows the comparison and the release again.
+
+Of the sixteen questions, one was a defect:
+
+- **Cooking, a repeat that fails after a reload settled the finish:** a reload that found the session finished while a repeat was in flight cleared the unclear finish; the repeat's later 503 then showed "Die erste Übermittlung bleibt unklar" with no repeat control and no reload that could clear it. A repeat whose finish was settled meanwhile now reports nothing.
+
+The rest were refuted: the unclear slip is a direct child of `#checkout-review`, outside the confirm form, so `lockConfirm` never disables its button; the pantry check installs `acceptConfirmations` before its first navigation; the priority endpoint always answers with `today`. Repeats of earlier rounds: the tray's backdrop guards, the tray's appearance form (twice), preferences sent without a theme (twice), the confirmation dialog's cancel button, `HouseholdPending.busy` being aria-only, checkout and Today after a refused retry, refused fuel operations, the consumed lot's priority fields, and 500/503 as "Nicht gespeichert" (twice, by design, see round 31).
+
+Checks:
+
+- With only its fix reverted, each new test failed: the chores test at "refused with 409", the cooking test at "a settled finish shows no repeat error".
+- Passed: the chores workspace, cooking, Werkbank and theme browser checks, the fuel-capture, shopping-conflict and today-unsent-beyond flows sections (all answering confirmations through the changed helper), and `npm test`.

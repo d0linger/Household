@@ -81,7 +81,8 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
  function pendingText(state){const P=globalThis.HouseholdPending;return P?{label:P.label(state),retry:P.retryLabel(state)}:state==='unclear'?{label:_householdText_chores_workspace_js("Nicht bestätigt. Vielleicht schon gespeichert."),retry:_householdText_chores_workspace_js("Erneut senden")}:{label:_householdText_chores_workspace_js("Nicht gespeichert."),retry:_householdText_chores_workspace_js("Erneut versuchen")};}
  async function mutate(path,payload,after){
   // Only an unclear operation blocks new ones; a rolled-back one is replaced by the new submit.
-  if(S.pending?.unclear)throw Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));await current();
+  // The block keeps what the refused retry offered: after a conflict (409) the comparison as well as the release.
+  if(S.pending?.unclear){const blocked=Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));if(S.pending.refusedStatus===409)blocked.status=409;throw blocked;}await current();
   if(S.pending){S.pending=null;$('retry').hidden=true;}
   const operation={url:api+path,body:structuredClone(payload),key:crypto.randomUUID(),after,unclear:false};S.pending=operation;
   let result;
@@ -104,7 +105,7 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
   catch(err){
    const sent=typeof err.status==='number',outcome=outcomeOf(err);
    if(outcome==='unclear')pending.unclear=true;
-   if(sent&&!outcome&&pending.unclear)pending.refused=true;
+   if(sent&&!outcome&&pending.unclear){pending.refused=true;pending.refusedStatus=err.status;}
    if(sent&&!outcome&&!pending.unclear){S.pending=null;status(pendingText('failed').label);throw err;}
    {const text=pendingText(pending.unclear?'unclear':'failed');status(text.label);$('retry').textContent=text.retry;}
    throw err;}

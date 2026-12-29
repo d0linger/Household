@@ -480,3 +480,21 @@ test('the shared confirmation settles when its dialog closes, not when the close
   await drain();
   assert.equal(second, true, 'the second question takes its own answer');
 });
+
+// Found by review: a new save blocked by an unclear operation whose retry was refused with a conflict keeps the
+// comparison (status 409 for error()); after another refusal only the release is offered, as before.
+test('a blocked save after a refused conflict retry keeps the comparison', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/chores-workspace.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function mutate('));
+  const end = lines.findIndex((line, index) => index > start && line === ' }');
+  assert.ok(start >= 0 && end > start, 'mutate exists');
+  for (const [refusedStatus, expected] of [[409, 409], [403, undefined]]) {
+    const context = {S: {pending: {unclear: true, refused: true, refusedStatus}}, _householdText_chores_workspace_js: text => text, current: async () => {}};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end + 1).join('\n') + '\nthis.mutate = mutate;', context);
+    const blocked = await context.mutate('/x', {}, () => {}).then(() => null, error => error);
+    assert.ok(blocked, 'the new save is blocked');
+    assert.equal(blocked.status, expected, 'refused with ' + refusedStatus);
+  }
+});
