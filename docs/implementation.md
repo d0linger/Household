@@ -4555,3 +4555,9 @@ Checks:
 
 - With only the fix reverted, the fuel-capture flows section failed at "An invalid currency code blocks the review as a problem of its own" (its summary named only the missing odometer reading).
 - Passed: `npm test` (755), the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (104 checks, 6 axe scans, including an axe scan with the invalid code field marked), the Werkbank browser check (475 checks, 56 axe scans) and the theme check (204 checks).
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 46 (2026-12-29)
+
+CodeRabbit's follow-up review of part B (#69, at 88f833d, reviewing the round 44 changes) opened no thread. Its summary named one minor coverage gap in `TestTodayCompletionFactsKeepZeroAndUnmetValues`: the paused-series fixtures covered occurrences due at and after the pause but not before it, and only a task with met prerequisites was serialized. The test now adds an occurrence due before the pause (it keeps its version, its open required step and its unmet prerequisites), and checks that unmet prerequisites stay an explicit `false` in the JSON while unknown ones stay absent.
+
+Checks: with the pause rule of before round 44, the test fails (the occurrences due at and before the pause lose their facts). The JSON assertions are coverage of existing behavior and pass on both versions. `go vet` and `go test ./internal/web/` passed.
