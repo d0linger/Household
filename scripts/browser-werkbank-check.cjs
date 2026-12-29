@@ -350,7 +350,11 @@ async function checkPendingStates(page) {
   await checked('Linsen');
   const linsen = seen[fixture.items.Linsen];
   must(linsen.length === 2 && linsen[0].committed >= 200 && linsen[0].committed < 300 && linsen[0].key === linsen[1].key && linsen[0].body === linsen[1].body, 'The resend repeats the committed but unanswered write with the identical key and body');
-  must(await check('Linsen').evaluate(el => document.activeElement === el), 'Focus returns to the item after the resend');
+  // The settling reload after the resend repaints the list and restores focus; a slower machine can still be in it,
+  // so the check waits for focus to arrive and names where it is if it does not.
+  const focusBack = await page.waitForFunction(id => document.activeElement === document.querySelector('[data-shopping-check="' + id + '"]'), fixture.items.Linsen, {timeout: 3000}).then(() => true, () => false);
+  const focusedNow = await page.evaluate(() => { const el = document.activeElement; return el ? el.tagName + ' ' + (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 80) : 'none'; });
+  must(focusBack, 'Focus returns to the item after the resend: ' + focusedNow);
 
   plans[fixture.items.Kaffee] = ['fail'];
   await page.getByRole('button', {name: 'Erledigen: ' + name('Kaffee'), exact: true}).click();
@@ -648,18 +652,41 @@ async function checkPublicPages(browser) {
 // Item 7, decision 1: direct completion of simple chores on Today. Its own
 // context has no catch-all route, so sends during unload and logout are judged
 // by server state, not by request interception.
-async function checkTodayCompletion(browser) {
+async function checkTodayCompletion(browser, adminPage) {
+  // Found by review: the suite's earlier components use up the bootstrap account's hourly sign-in budget (20 per account
+  // and network), and this check signs in twice more (its own session, and again after the logout test). It therefore
+  // signs in with an editor account of its own, created here. The first sign-in changes the password, as the server
+  // requires for a new account, so this account uses three of its own sign-ins and none of the bootstrap account's.
+  const todayUser = 'werkbank_heute_' + Date.now().toString(36), firstPassword = 'Werkbank Heute ' + crypto.randomUUID(), password = 'Werkbank Heute ' + crypto.randomUUID();
+  await adminPage.goto(base + '/settings/users');
+  await adminPage.locator('[data-open-user]').click();
+  const createUser = adminPage.locator('form[action="/settings/users"]');
+  await createUser.locator('[name=username]').fill(todayUser);
+  await createUser.locator('[name=display_name]').fill('Werkbank Heute');
+  await createUser.locator('[name=password]').fill(firstPassword);
+  await createUser.locator('[name=role]').selectOption('editor');
+  await createUser.getByRole('button', {name: 'Benutzer anlegen', exact: true}).click();
+  await adminPage.locator('.security-user').filter({hasText: todayUser}).waitFor();
   const context = await browser.newContext({viewport: viewports.desktop, colorScheme: 'light', serviceWorkers: 'block'});
   const page = await context.newPage();
   page.on('pageerror', error => report.errors.push(String(error)));
   page.on('request', request => { const url = new URL(request.url()); if (/^https?:$/.test(url.protocol) && url.origin !== target.origin) report.externalRequests.push(url.href); });
   const sends = [];
   page.on('request', request => { const url = new URL(request.url()); if (request.method() === 'POST' && url.pathname.startsWith('/api/v1/chores/occurrences/')) sends.push({id: url.pathname.split('/').pop(), key: request.headers()['idempotency-key'], body: request.postData()}); });
+  let changed = false;
   const signIn = async () => {
     await page.goto(base + '/login');
-    await page.locator('[name=username]').fill('bootstrap');
-    await page.locator('[name=password]').fill(process.env.HOUSEHOLD_BROWSER_PASSWORD || 'Browser review only 1234');
+    await page.locator('[name=username]').fill(todayUser);
+    await page.locator('[name=password]').fill(changed ? password : firstPassword);
     await Promise.all([page.waitForURL(url => url.pathname !== '/login'), page.getByRole('button', {name: /^Anmelden/}).click()]);
+    if (new URL(page.url()).pathname === '/change-password') {
+      must(!changed, 'The Today account changes its password only once');
+      await page.locator('[name=current]').fill(firstPassword);
+      await page.locator('[name=next]').fill(password);
+      await Promise.all([page.waitForURL(url => url.pathname === '/login'), page.getByRole('button', {name: 'Passwort speichern'}).click()]);
+      changed = true;
+      await signIn();
+    }
   };
   const facts = async () => { const today = await api(page, 'GET', '/api/v1/core/today'); must(today.status === 200, 'Today API answers'); return today.json; };
   const completedOnServer = async id => {
@@ -923,7 +950,7 @@ async function checkTodayCompletion(browser) {
     await checkPublicPages(browser);
     await checkSearch(page);
     await checkEmptyStates(page);
-    await checkTodayCompletion(browser);
+    await checkTodayCompletion(browser, page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
     report.passed = true;

@@ -307,7 +307,7 @@ test('a focus check keeps the offline library open after leaving a copy',async()
  const sections={'so-library':{hidden:false},'so-view':{hidden:true}};
  for(const viewing of [false,true]){
   sections['so-library'].hidden=viewing;sections['so-view'].hidden=!viewing;let renders=0;
-  const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:false},D:{},U:{error:Error},
+  const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:false},D:{valid:async()=>{}},U:{error:Error},
    panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],readCopies:async()=>{},fresh(){},_householdText_shopping_offline_js:text=>text,
    render:async()=>{renders++;sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
    action:async fn=>{await fn();}};
@@ -323,7 +323,7 @@ test('a failed focus check keeps the offline copy for the next successful one',a
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
  const sections={'so-library':{hidden:true},'so-view':{hidden:false}};let renders=0,fail=true;
- const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:true},D:{},U:{error:Error},
+ const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:true},D:{valid:async()=>{}},U:{error:Error},
   panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],fresh(){},_householdText_shopping_offline_js:text=>text,
   readCopies:async()=>{if(fail)throw Error('offline');},
   render:async()=>{renders++;sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
@@ -333,4 +333,28 @@ test('a failed focus check keeps the offline copy for the next successful one',a
  assert.deepEqual({renders,library:sections['so-library'].hidden,view:sections['so-view'].hidden},{renders:0,library:true,view:true},'A failed check keeps the private sections hidden');
  fail=false;context.revalidate();await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual({renders,library:sections['so-library'].hidden,view:sections['so-view'].hidden},{renders:1,library:true,view:false},'The next successful check opens the copy again');
+});
+// Found by review: the remembered view is dropped only after it was shown again. A render that fails keeps it for the
+// next check, and the library comes back only after the device lease is checked again, so an expired lease reveals no
+// stored list names.
+test('a focus check keeps the view through a failed render and checks the lease before the library',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
+ const sections={'so-library':{hidden:true},'so-view':{hidden:false}};let renderFails=true,renders=0,leaseValid=true;
+ const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:false},U:{error:Error},
+  D:{valid:async()=>{if(!leaseValid)throw Error('EXPIRED');}},
+  panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],readCopies:async()=>{},fresh(){},_householdText_shopping_offline_js:text=>text,
+  render:async()=>{renders++;if(renderFails)throw Error('lease check failed');sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
+  action:async fn=>{try{await fn();}catch{}}};
+ vm.createContext(context);vm.runInContext(revalidate+'\nthis.revalidate=revalidate;',context);
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ context.revalidate();await settle();
+ assert.deepEqual({renders,view:sections['so-view'].hidden},{renders:1,view:true},'A failed render leaves the copy hidden');
+ renderFails=false;context.revalidate();await settle();
+ assert.deepEqual({renders,view:sections['so-view'].hidden},{renders:2,view:false},'The next check renders the copy again');
+ sections['so-view'].hidden=true;sections['so-library'].hidden=false;context.restoreView=null;leaseValid=false;
+ context.revalidate();await settle();
+ assert.equal(sections['so-library'].hidden,true,'An expired lease keeps the library hidden');
+ leaseValid=true;context.revalidate();await settle();
+ assert.deepEqual({renders,library:sections['so-library'].hidden},{renders:2,library:false},'A valid lease brings the library back without opening the copy');
 });

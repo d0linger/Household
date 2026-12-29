@@ -1129,6 +1129,33 @@ async function checkShoppingStaleRow(page) {
 
 // Found by review: an answer that arrives after a reload showed a newer version leaves that version in place, and a
 // write that was once unclear stays unclear when its resend fails with a server error.
+// Found by review: a write that succeeds while another is still saving owes the quiet reconciliation (progress,
+// estimate, order). It runs as soon as the other write settles, also when that one fails, instead of waiting for the
+// next poll; the failed write keeps its retry.
+async function checkShoppingReconcile(page) {
+  const suffix = Date.now().toString(36), slow = 'Reis ' + suffix, quick = 'Nudeln ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Abgleich ' + suffix, [{name: slow}, {name: quick}]);
+  const {check, open} = shoppingPage(page, fixture);
+  await open();
+  const url = id => '**/api/v1/m/shopping/items/' + id + '/actions/check';
+  let releaseSlow;
+  const heldSlow = new Promise(resolve => { releaseSlow = resolve; });
+  const failLate = async route => { await heldSlow; await route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Dienst vorübergehend nicht verfügbar.'})}).catch(() => {}); };
+  await page.route(url(fixture.items[slow]), failLate, {times: 1});
+  await check(slow).click();
+  await check(quick).click();
+  await page.waitForFunction(id => document.querySelector('[data-shopping-check="' + id + '"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('[data-shopping-item="' + id + '"].is-pending'), fixture.items[quick]);
+  let reloads = 0;
+  const count = response => { if (new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items' && response.request().method() === 'GET') reloads++; };
+  page.on('response', count);
+  releaseSlow();
+  await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').waitFor({timeout: 10000});
+  await page.waitForTimeout(1500);
+  page.off('response', count);
+  must(reloads >= 1, 'A failed last write still runs the reconciliation the earlier success owed: ' + reloads + ' reloads');
+  must(await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').count() === 1, 'The failed write keeps its retry through the reconciliation');
+}
+
 async function checkShoppingWriteOrder(page) {
   const suffix = Date.now().toString(36), eggs = 'Eier ' + suffix, flour = 'Mehl ' + suffix;
   const milk = 'Milch ' + suffix, oat = 'Hafermilch ' + suffix, butter = 'Butter ' + suffix;
@@ -1736,6 +1763,7 @@ const sections = {
   'shopping-double-tap': checkShoppingDoubleTap,
   'shopping-stale-row': checkShoppingStaleRow,
   'shopping-write-order': checkShoppingWriteOrder,
+  'shopping-reconcile': checkShoppingReconcile,
   'fuel-counter-follows': checkFuelCounterFollows,
   'today-unsent-beyond': checkTodayUnsentBeyond,
   'fuel-capture': checkFuelCapture,

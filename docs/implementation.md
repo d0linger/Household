@@ -4141,3 +4141,35 @@ Checks:
 - Passed: `fuel-capture` and `fuel-suggestions` (76 checks, 5 axe scans), `npm test` (726 tests) and the localization check. The first browser run stopped before any check because the fixture's audit-trigger setup timed out; the rerun passed.
 
 Convergence: the local rounds found 4, 4, 5, 3, 5, 7, 4, 4, 5, 4, 3, 2, 4, 2, 3, 3, 4, 1 and 1 defects.
+
+## Werkbank redesign: review round 20 (2026-12-28)
+
+The local CodeRabbit review of 1bd1be1, against `dev` at 013c28f, reported no findings across 123 files. My own review of the round 19 change found nothing either.
+
+## Werkbank redesign: CodeRabbit PR review of part A (2026-12-29)
+
+PR #67 has more files than CodeRabbit reviews in one PR, so the change was split into two review-only draft PRs: #68 (static assets, scripts and `package.json`) and #69 (templates, Go, catalog and `DESIGN.md`). Gemini did not run.
+
+CodeRabbit reviewed #68 with 11 inline findings and 6 further comments. Eight depend on templates that are in part B, such as the icons meta tag, the tray's backdrop dismissal, `#users-status`, the new add labels, the create-dialog heading, the delete record name, the tray's appearance form and the `review-slip` class. The full tree has all of them, and the trimmed theme selector is intentional, so these need no change. The other nine are fixed, and one more defect turned up while checking them:
+
+- **Chores, refused retry of an unclear write:** a retry that the server refuses with 409 may come before its key is looked up, so it does not prove that the first send failed, and the unclear operation stayed blocked. The panel now explains this and offers "Unklaren Vorgang freigeben"; the input stays. Comparing the saved state no longer closes and clears the panel, which was also wrong on `dev`.
+- **Offline shopping list:** a failed render no longer drops the remembered view, and the library is shown only after the device lease is checked, so an expired lease does not show stored list names.
+- **Cooking stock:** the lot warning uses the refreshed lot.
+- **Documents:** after a "no" to clearing the selection, the notice that the batch is kept appears only if the batch still exists.
+- **Fuel:** the total hint is not shown for amounts above the server's limit.
+- **Planning:** a confirmed zero preparation or cooking time shows on days with a cooked meal; cancelled meals and eating out or ordering do not count.
+- **Users:** the created-user notice names the submitted account, even if the field is edited while saving.
+- **Shopping:** a write that succeeds while another is still saving owes the quiet reconciliation, which now runs as soon as the last write settles, also when it fails; the failed write keeps its retry.
+- **Werkbank browser check, sign-in budget:** the Today section signed in twice more as the bootstrap account near the end of the suite, against the limit of 20 sign-ins per hour for each account and network. It now creates an editor account of its own and signs in with that.
+- **Shared confirmation, closed but not yet settled:** while checking an intermittent local failure of "Two quick presses on delete ask once", a diagnostic run reproduced it in 8 of 30 rounds. The browser removes the dialog's `open` attribute at once but fires `close` in a later task, and the question settled only on that event, so a press right after Escape was ignored and a queued question waited. The question now settles as soon as the dialog is closed (its buttons, or Escape's cancel event); a late `close` from an earlier question is ignored. With the fix the diagnostic run opened the question in 30 of 30 rounds. A new unit test with a stand-in dialog fails without the fix.
+
+The CI run on #67 also failed the check "Focus returns to the item after the resend", which passed locally. The check now waits up to three seconds for focus and names the focused element if it does not arrive; the cause is not established. The fuel OCR acceptance job failed without detail in its log; it is not yet diagnosed.
+
+Checks:
+
+- New or extended unit tests cover the offline shopping view and lease order, the fuel limit, the planning days, the documents notice, the cooking-stock lot and the submitted username. Each failed with only its fix reverted.
+- New browser checks: the chores `refused retry of an unclear write` step passed, and with only the chores fix reverted it failed waiting for the release button. The flows section `shopping-reconcile` passed (6 checks), and with only the shopping fix reverted it failed with 0 reloads.
+- Passed: `npm test` (731 tests) and the localization check (6866 messages).
+- After the confirmation fix, these browser checks passed: Werkbank (463 checks, 56 axe scans), every Werkbank flows section, finance (302 checks) and shopping extensions. Documents needs `/usr/bin/pdftoppm` and pantry extensions a real staging product code; neither is available on this Windows machine, so they run only in CI.
+- Quick validation (gofmt, unit, lint, integration vet, Linux vet and unit, migration checksums, actionlint) passed.
+- Several local browser runs stopped before any check because the fixture's audit-trigger setup exceeded its two-minute migration budget on a loaded machine; they were rerun.

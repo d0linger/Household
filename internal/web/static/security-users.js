@@ -8,8 +8,11 @@ const _householdText_security_users_js = (source, ...args) => { if (globalThis.H
   // A created account is confirmed after the list reloads; the name is kept
   // only for that one reload in this tab.
   const flashKey = 'household-users-created';
+  // The name is the one that was sent: the field stays editable while the request runs.
+  let submittedName = '';
+  form.addEventListener('submit', () => { submittedName = form.elements.username.value.trim(); });
   form.addEventListener('household:security-saved', () => {
-    try { sessionStorage.setItem(flashKey, JSON.stringify({name: form.elements.username.value.trim(), until: Date.now() + 30000})); } catch {}
+    try { sessionStorage.setItem(flashKey, JSON.stringify({name: submittedName, until: Date.now() + 30000})); } catch {}
   });
   try {
     const created = JSON.parse(sessionStorage.getItem(flashKey) || 'null'), notice = document.querySelector('#users-status');

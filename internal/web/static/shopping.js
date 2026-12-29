@@ -21,7 +21,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   // A list load in flight is dropped before a write starts or lands, so it cannot repaint older state.
   const stopLoad = () => {controller?.abort();++revision;loading=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;};
   if(window.matchMedia('(max-width:760px)').matches)$('#shopping-filter-panel').open=false;
-  let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', completedOpen = true, resetRequested = false;
+  let poll, delay = 15000, queryTimer, revision = 0, controller, previousSignature = '', completedOpen = true, resetRequested = false, reconcileOwed = false;
   // A row checked off here stays in its place for 10 s with its own "Rückgängig" (F-N25), so rows never
   // jump away under the finger. The write itself is sent at once; undo is the audited reverse check action.
   const recent = new Map();
@@ -276,15 +276,16 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       if(fromPanel&&(document.activeElement===startedFocus||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});
       // A newer household state stays on screen, so the answer for the older version does not claim its own result.
       announce(newer?_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."):write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
-      // One quiet reconciliation once the last write has settled (progress, estimate, order).
-      if(!saving())void load(false,true,true);
+      // One quiet reconciliation once the last write has settled (progress, estimate, order). With another write still
+      // saving, it is owed and runs when that one settles, also if it fails.
+      if(!saving()){reconcileOwed=false;void load(false,true,true);}else reconcileOwed=true;
     }catch(error){
       // A write that was once unclear stays unclear through a failed resend: it may already be saved.
       const outcome=globalThis.HouseholdPending?.outcome(error);if(outcome==='unclear')write.unclear=true;
       if(outcome){const shown=write.unclear?'unclear':outcome;write.state=shown;render();announce(write.name+': '+HouseholdPending.label(shown));}
       else{writes.delete(row.id);render();if(error.status===409)await showConflict(write.row||row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
     }
-    finally{if(resetRequested&&!saving())void load();schedule();}
+    finally{if(resetRequested&&!saving()){reconcileOwed=false;void load();}else if(reconcileOwed&&!saving()){reconcileOwed=false;void load(false,true,true);}schedule();}
   }
   if(form){
     const input=form.elements.name,preview=$('#shopping-parse'),addButton=$('#shopping-add'),applyButton=$('#shopping-apply-parse'),textButton=$('#shopping-plain-text');let suggestion=null,pending=null;

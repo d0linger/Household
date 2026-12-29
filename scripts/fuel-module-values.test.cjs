@@ -146,6 +146,10 @@ test('Fuel capture derives the third amount exactly like the server, with visibl
  assert.deepEqual(V.derive('40','','60'),{field:'unit_price',value:'1,5',rounded:false});
  assert.deepEqual(V.derive('0,000001','0,000001',''),null,'a total that rounds to zero cents is refused by the server, so nothing is shown');
  assert.equal(V.derive('38,46','',''),null,'one value derives nothing');
+ // Found by review: the server refuses a derived total above fuelModuleMaxMinor (1,000,000,000,000 minor units).
+ assert.equal(V.derive('1000000','1000000',''),null,'a total above the server limit gets no hint');
+ assert.equal(V.derive('10000000000,01','1',''),null,'one cent above the limit gets no hint');
+ assert.deepEqual(V.derive('10000000000','1',''),{field:'total_minor',value:'10000000000',exact:'10000000000',rounded:false},'the exact limit is valid');
  assert.equal(V.derive('38,46','1,659','63,81'),null,'three values derive nothing');
  assert.equal(V.derive('38,4x','1,659',''),null,'an invalid value derives nothing');
  assert.equal(V.derive('38,46','1,659','63,811'),null,'a total has at most two decimals');

@@ -633,3 +633,17 @@ test('Reminders without a responsible person are refused, as on the server',asyn
  await ui.click('Fristhinweise einrichten');ui.check('notification_enabled');await ui.click('Fristhinweise speichern');
  assert.match(String(ui.error),/Zuständige Person für Fristhinweise auswählen/);assert.equal(server.docs.get('document-a').deadlines[0].notification_enabled,false);
 });
+// Found by review: the discard question is asynchronous. A batch save that finishes while it is open removes the batch
+// form, so a "no" then says nothing about keeping a batch that no longer exists.
+test('Clearing a selection keeps quiet about a batch that a save removed while the question was open',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/documents-workspace.js'),'utf8'),start=source.indexOf('async function clearSelection(){'),end=source.indexOf('\n',start);
+ assert.ok(start>=0,'clearSelection exists');
+ for(const saved of [false,true]){
+  const batch={isConnected:true},said=[];
+  const context={$:()=>({querySelector:()=>batch.isConnected?batch:null}),dirtyForms:new Set([batch]),say:text=>said.push(text),clean(){},selection(){},S:{selected:new Set(['a'])},
+   _householdText_documents_workspace_js:text=>text,globalThis:{HouseholdConfirm:async()=>{if(saved)batch.isConnected=false;return false;}}};
+  vm.createContext(context);vm.runInContext(source.slice(start,end)+'\nthis.clearSelection=clearSelection;',context);
+  await context.clearSelection();
+  assert.deepEqual(said,saved?[]:['Auswahl und Stapeländerung bleiben erhalten.'],saved?'A removed batch is not announced as kept':'A kept batch is announced');
+ }
+});
