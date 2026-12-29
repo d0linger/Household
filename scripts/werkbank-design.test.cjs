@@ -217,7 +217,7 @@ test('shopping saves each item on its own and resends an unresolved write unchan
   assert.doesNotMatch(toggle, /querySelectorAll\('\[data-shopping-check\]'\)/, 'a write never locks every item');
   assert.doesNotMatch(toggle, /\bbusy=true|setAttribute\('aria-busy'/, 'a write takes no list-wide lock');
   assert.match(toggle, /mutate\(actionURL\(row\),\{checked:write\.checked\},write\.version,write\.key\)/, 'the held key, intent and version are sent');
-  assert.match(toggle, /held&&\(retry\|\|held\.checked===checked\)\?held:/, 'a retry reuses the held write');
+  assert.match(toggle, /const reuse=held&&\(retry\|\|held\.checked===checked\)&&!\(panel&&held\.state==='failed'\);\s*const write=reuse\?held:/, 'a retry reuses the held write; only the reviewed apply replaces a rolled-back one');
   assert.match(source, /signal:abort\.signal/, 'a write without an answer times out');
   assert.match(source, /HouseholdPending\?\.busy\(check,true\)/, 'the pending check stays focusable and is marked busy');
 });

@@ -179,7 +179,7 @@ test('a filter typed while another offline action is busy still renders the filt
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  assert.ok(action&&handlers,'Offline action and filter handlers exist');
  const elements=new Map(),renders=[];let release;
- const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},error:{hidden:true,textContent:''},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
  vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
@@ -192,7 +192,7 @@ test('a pending filter does not bring back the list after the action returned to
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[];let release;
- const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},clearError(){},fail(failure){throw failure;},
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},error:{hidden:true,textContent:''},clearError(){},fail(failure){throw failure;},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
  vm.createContext(context);vm.runInContext(action+'\n'+handlers+'\nthis.action=action;',context);
@@ -207,7 +207,7 @@ test('a pending filter renders after a failed offline action without hiding that
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const action=source.find(line=>line.trimStart().startsWith('async function action(fn')),handlers=source.find(line=>line.trimStart().startsWith("$('so-filter').addEventListener('input',"));
  const elements=new Map(),renders=[],errors=[];let release;
- const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},errorShown:false,
+ const context={busy:false,filterPending:false,focusPending:false,revalidate(){throw Error("no focus was missed");},index:0,items:[],snapshot:{list:{items:['Milch','Brot','Milchreis']}},error:{hidden:true,textContent:''},errorShown:false,
   clearError(){context.errorShown=false;},fail(failure){context.errorShown=true;errors.push(failure.message);},
   filtered:(all,query)=>all.filter(name=>name.includes(query)),render:async()=>{renders.push([...context.items]);},
   $:id=>{if(!elements.has(id))elements.set(id,{value:'',disabled:false,events:{},addEventListener(name,fn){this.events[name]=fn;}});return elements.get(id);}};
@@ -483,4 +483,19 @@ test('an ordinary focus re-check keeps the action error',()=>{
  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{keepError:true}],'the re-check keeps the error');
  context.busy=true;listener();
  assert.equal(context.focusPending,true,'a focus during an action waits for it');
+});
+
+// Found by review: a filter render deferred during a failed action that fails too keeps the action's error beside it.
+test('a failing deferred filter render keeps the action error',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const pick=prefix=>source.find(line=>line.trimStart().startsWith(prefix));
+ const lines=[pick('function fail('),pick('function clearError('),pick('async function action(')];
+ assert.ok(lines.every(Boolean));
+ const controls={};const $=id=>controls[id]||(controls[id]={hidden:false,disabled:false});
+ const error={hidden:true,textContent:'',focus(){}};
+ const context={$,error,busy:false,filterPending:false,focusPending:false,blockedAuthority:false,lock(){},
+  render:async()=>{throw Error('Kopie abgelaufen.');},failureMessage:failure=>failure.message,revalidate(){}};
+ vm.createContext(context);vm.runInContext(lines.join('\n')+'\nthis.action=action;',context);
+ await context.action(async()=>{context.filterPending=true;context.filterPending=true;throw Error('Abruf fehlgeschlagen.');});
+ assert.equal(error.textContent,'Abruf fehlgeschlagen. Kopie abgelaufen.','the action error stays beside the render error');
 });

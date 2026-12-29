@@ -4427,3 +4427,20 @@ Checks:
 
 - Passed twice in a row: the Werkbank, chores workspace, Werkbank (again) and theme browser checks chained on one database, so the second Werkbank setup met the tasks the chores check left, as in the CI suite.
 - Passed: the fuel-capture and shopping-conflict flows sections (confirmations through the changed helper) and `npm test`.
+
+## Werkbank redesign: review round 37 (2026-12-29)
+
+The local CodeRabbit review of 0ac4e30, against `dev` at 013c28f, reported one verified finding and sixteen it could not verify. The verified finding was a defect:
+
+- **Offline shopping copies, a failing deferred filter render:** a filter typed during a failed action rendered afterwards; when that render failed too, its message replaced the action's. The action's error now stays beside it, as round 31 did for a deferred check. Three older unit fixtures gained the module's error element, which the render now reads; their assertions are unchanged.
+
+Of the sixteen questions, one was a defect:
+
+- **Shopping, the reviewed apply after a rolled-back write:** a list tap during the comparison whose write the server rolled back (a 503) left a failed write of the older version the list still showed. The comparison's apply resent that write, which could only meet the same conflict. A rolled-back write has nothing to protect, so the reviewed apply now writes against the version the comparison shows; an unclear write is still sent again unchanged.
+
+The rest were refuted: the round 33 wait in the shopping-undo step starts after the lost check settled, which is when the double-tap guard starts; the cooking check's wait ends only after the repeat, its reload attempt and the reload failure handling have finished; the amount listener runs before `dirty`, which recalculates the expense totals; the offline shopping page renders inside `page.html`, which loads `app.js` and the confirmation dialog; "Bis zum Tagesende." and "Buchungsdatum" have English entries. Repeats of earlier rounds: preferences sent without a theme (twice), the tray's appearance form, the flows check's five-minute limit, refused fuel operations, the fuel series fields, the consumed lot's priority fields, chores slot zones, and Today's same-key retry.
+
+Checks:
+
+- With only its fix reverted, each new check failed: the offline test at "the action error stays beside the render error", and the shopping-conflict section at "The reviewed apply writes the shown version". The static guard on the reuse rule now also pins that only the reviewed apply replaces a rolled-back write.
+- Passed: the shopping-conflict flows section, the shopping extensions browser check and `npm test`.

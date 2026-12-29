@@ -337,7 +337,20 @@ async function checkShoppingConflict(page) {
   await change({note: 'Neu'});
   await check(apple).click();
   await panel.locator('table').waitFor();
+  // Found by review: a list tap during the comparison whose write the server rolls back (503) leaves a failed write of
+  // the older version the list still shows; the reviewed apply then writes against the version the comparison shows.
+  const itemCheck = '**/' + fixture.items[apple] + '/actions/check';
+  let rollBackUsed = false;
+  const rollBack = route => { if (rollBackUsed) return route.fallback(); rollBackUsed = true; return route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"synthetic outage"}'}); };
+  await page.route(itemCheck, rollBack);
+  await check(apple).click();
+  await page.locator('[data-shopping-retry="' + fixture.items[apple] + '"]').waitFor();
+  await page.unroute(itemCheck, rollBack);
+  const shownVersion = await page.evaluate(id => fetch('/api/v1/m/shopping/items/' + id).then(r => r.json()).then(item => item.version), fixture.items[apple]);
+  const applied = page.waitForRequest(request => request.url().endsWith('/' + fixture.items[apple] + '/actions/check') && request.method() === 'POST');
   await page.getByRole('button', {name: 'Geprüft als erledigt markieren', exact: true}).click();
+  const appliedVersion = JSON.parse((await applied).postData() || '{}').version;
+  must(appliedVersion === shownVersion, 'The reviewed apply writes the shown version ' + shownVersion + ', not the rolled-back one: ' + appliedVersion);
   await pressed(apple, 'true');
   must(await panel.isHidden(), 'A reviewed confirmation writes against the current version');
   await page.setViewportSize(phone);

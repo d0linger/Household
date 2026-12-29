@@ -265,7 +265,10 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     if(!navigator.onLine){announce(_householdText_shopping_js("Offline nicht möglich. Abhaken braucht eine Verbindung."));return;}
     // An unresolved write goes out again unchanged, with the same key, never as a second change. It keeps the row as
     // sent, so a later conflict compares the state the user saw, not a row a reload brought since.
-    const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name,row:{...row}};
+    // The reviewed apply (panel) acts on the version the comparison shows: a rolled-back write of an older version has
+    // nothing to protect and would only meet the same conflict, so it is replaced; an unclear one is still sent again.
+    const reuse=held&&(retry||held.checked===checked)&&!(panel&&held.state==='failed');
+    const write=reuse?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name,row:{...row}};
     write.state='saving';writes.set(row.id,write);
     const startedFocus=document.activeElement,fromPanel=panel||conflict.contains(startedFocus)||message.contains(startedFocus);
     stopLoad();
