@@ -116,13 +116,21 @@ if(typeof document!=='undefined')(() => {
     updateTotals();$('#checkout-review').focus();
   }
   function updateTotals(){try{totals($('#checkout-totals'),summaryData(),minor(confirmForm.elements.receipt_total.value));}catch(error){$('#checkout-totals').textContent=error.message;}}
-  function completed(result){
+  // The completed view is built before anything on screen changes: an answer it cannot read throws here while the
+  // editor or the reviewed form still shows, and its message is never a raw parse error.
+  function completedView(result){
+    try{
+      const data=result.snapshot,view=document.createDocumentFragment();view.append(node('p',_householdText_shopping_checkout_js("Eingekauft am ")+civilDay(data.received_on)+(_householdText_shopping_checkout_js(". Dieser Abschluss bleibt unverändert; erneutes Bestätigen legt keinen zweiten Bestand an."))));
+      const totalBox=node('div',undefined,'notice');totals(totalBox,data,data.receipt_total_minor);view.append(totalBox);
+      if(data.receipt){const link=node('a',_householdText_shopping_checkout_js("Beleg öffnen: ")+data.receipt.name);link.href='/attachments/'+data.receipt.id;view.append(link);}else view.append(node('p',_householdText_shopping_checkout_js("Kein Beleg verknüpft.")));
+      const stockLinks=root.dataset.pantryEnabled==='true'&&Number(root.dataset.pantryGeneration)===data.pantry_generation;
+      for(const line of data.lines)renderLine(view,line,data.source.items.find(item=>item.id===line.item_id),stockLinks);
+      return view;
+    }catch{const error=Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));error.unreadable=true;throw error;}
+  }
+  function completed(view){
     $('#checkout-editor').hidden=true;$('#checkout-review').hidden=true;$('#checkout-changes').hidden=true;$('#checkout-completed').hidden=false;
-    const data=result.snapshot,target=$('#checkout-result');target.replaceChildren(node('p',_householdText_shopping_checkout_js("Eingekauft am ")+civilDay(data.received_on)+(_householdText_shopping_checkout_js(". Dieser Abschluss bleibt unverändert; erneutes Bestätigen legt keinen zweiten Bestand an."))));
-    const totalBox=node('div',undefined,'notice');totals(totalBox,data,data.receipt_total_minor);target.append(totalBox);
-    if(data.receipt){const link=node('a',_householdText_shopping_checkout_js("Beleg öffnen: ")+data.receipt.name);link.href='/attachments/'+data.receipt.id;target.append(link);}else target.append(node('p',_householdText_shopping_checkout_js("Kein Beleg verknüpft.")));
-    const stockLinks=root.dataset.pantryEnabled==='true'&&Number(root.dataset.pantryGeneration)===data.pantry_generation;
-    for(const line of data.lines)renderLine(target,line,data.source.items.find(item=>item.id===line.item_id),stockLinks);
+    $('#checkout-result').replaceChildren(view);
     say(_householdText_shopping_checkout_js("Abschluss gespeichert. Für einen weiteren Einkauf die Liste kopieren."));$('#checkout-completed').focus();
   }
   function changes(before,after){
@@ -147,7 +155,7 @@ if(typeof document!=='undefined')(() => {
   async function load(){
     if(busy)return;retain();busy=true;$('#checkout-refresh').disabled=true;
     try{
-      const result=await request(url);if(result.completed){completed(result.completed);return;}
+      const result=await request(url);if(result.completed){completed(completedView(result.completed));return;}
       if(root.dataset.canWrite!=='true'){say(_householdText_shopping_checkout_js("Zum Abschließen ist eine Schreibberechtigung erforderlich."));return;}
       if(!result.items.length){retain();source=result;position=0;$('#checkout-editor').hidden=true;$('#checkout-review').hidden=true;$('#checkout-completed').hidden=true;$('#checkout-changes').hidden=true;say(_householdText_shopping_checkout_js("Die Liste enthält keine Positionen mehr. Über „Zur Liste“ neue Artikel ergänzen."),true);return;}
       receiptRows=await request('/api/v1/m/shopping/lists/'+root.dataset.list+'/attachments');
@@ -189,10 +197,12 @@ if(typeof document!=='undefined')(() => {
   function lockConfirm(on){for(const element of confirmForm.elements)element.disabled=on;$('#checkout-refresh').disabled=on;}
   async function sendPending(){
     const sent=pending;if(busy||!sent)return false;busy=true;lockConfirm(true);
-    try{const result=await request(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':sent.key},body:sent.signature});unclear=false;pending=null;completed(result);return true;}
+    // A success answer counts only once its view is built (completedView). One that cannot be read is unclear, since the
+    // purchase may be saved: the reviewed form, the stored request and its key stay for the same repeat.
+    try{const result=await request(sent.url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':sent.key},body:sent.signature}),view=completedView(result);unclear=false;pending=null;completed(view);return true;}
     catch(error){
       // Once an answer was lost, a failed retry settles nothing either: the slip and the lock stay until a definite answer.
-      const outcome=globalThis.HouseholdPending?.outcome(error);
+      const outcome=error.unreadable?'unclear':globalThis.HouseholdPending?.outcome(error);
       if(outcome==='unclear'||unclear&&outcome==='failed'){if(!unclear){unclear=true;HouseholdPending.slipUnclear($('#checkout-review'),()=>sendPending());}return false;}
       unclear=false;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);return true;
     }

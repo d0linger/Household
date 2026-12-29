@@ -252,7 +252,7 @@ test('checkout lines, pack sizes, purchase dates and base amounts read in the pa
   assert.equal(context.productText({product:{name:'Hafermilch',brand:'Oatly',pack_quantity:'0.500000',pack_unit:'l'}}),'Hafermilch · Oatly · '+(de?'0,5':'0.5')+' · l');
   assert.equal(context.productText({product:{name:'Brot',brand:'',pack_quantity:null,pack_unit:''}}),'Brot');
   // The completed purchase names its civil date, and the reviewed base amount shows without its stored zeros.
-  vm.runInContext("{const result={snapshot:{received_on:'2026-12-24'}},$=()=>({replaceChildren:(...nodes)=>{globalThis.completedNote=nodes[0].textContent;}});"+find('const data=result.snapshot,')+'}',context);
+  vm.runInContext("{const result={snapshot:{received_on:'2026-12-24'}},document={createDocumentFragment:()=>({append:(...nodes)=>{globalThis.completedNote=nodes[0].textContent;}})};"+find('const data=result.snapshot,')+'}',context);
   assert.ok(context.completedNote.startsWith(t('Eingekauft am ')+(de?'24.12.2026':'24 Dec 2026')),context.completedNote);
   vm.runInContext("{const saved={base:'1234.567000',product:{unit_code:'g'}},box={},$=()=>box;"+find("$('#checkout-base').textContent=")+'globalThis.baseNote=box.textContent;}',context);
   assert.equal(context.baseNote,t('Geprüfte Basismenge: ')+(de?'1234,567':'1234.567')+' g.');
