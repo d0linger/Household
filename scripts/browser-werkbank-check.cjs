@@ -979,14 +979,15 @@ async function checkTodayCompletion(browser, adminPage) {
     await checkTodayCompletion(browser, page);
     must(report.errors.length === 0, 'No page errors: ' + report.errors.join('; '));
     must(report.externalRequests.length === 0, 'No external requests');
-    report.passed = true;
+    // Passed only once the handoff for the next check is saved too.
     if (handoff) await context.storageState({path: handoff});
+    report.passed = true;
     console.log(`Werkbank browser check passed: ${report.checks.length} checks, ${report.accessibility.length} axe scans`);
   } catch (error) {
     report.failure = String(error);
     throw error;
   } finally {
-    await fsp.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
-    await browser.close();
+    // The browser closes even when the report cannot be written, so a failed write cannot leave the run waiting.
+    try { await fsp.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2)); } finally { await browser.close(); }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

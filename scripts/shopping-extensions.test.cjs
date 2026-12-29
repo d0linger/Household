@@ -376,3 +376,20 @@ test('locking the offline workspace forgets the remembered view',async()=>{
  context.revalidate();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(sections['so-view'].hidden,true,'a later focus check does not bring back the emptied copy view');
 });
+// Found by review: the reload for a focus missed during a failed action keeps that failure on screen, also when the
+// reload fails as well; a reload failure after a successful action is shown on its own.
+test('a failing reload after a missed focus keeps the action failure',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn){'));
+ assert.ok(work,'Device work helper exists');
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ for(const actionFails of [true,false]){
+  const shown=[];
+  const context={busy:false,focusMissed:false,locks(){},status(text){shown.push(text);},safeFailure:failure=>failure.message,load:async()=>{throw Error('Reload failed');}};
+  vm.createContext(context);vm.runInContext(work+'\nthis.work=work;',context);
+  await context.work(async()=>{context.focusMissed=true;if(actionFails)throw Error('Local cleanup incomplete');});await settle();
+  const last=shown.at(-1);
+  if(actionFails)assert.ok(last.includes('Local cleanup incomplete')&&last.includes('Reload failed'),'the action failure stays with the reload failure: '+last);
+  else assert.equal(last,'Reload failed','a reload failure after a successful action is shown');
+ }
+});

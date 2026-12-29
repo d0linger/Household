@@ -75,6 +75,10 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
   if(!user||user.id!==document.body.dataset.user||user.household_id!==document.body.dataset.household||S.identity&&(user.membership_id!==S.identity.membership_id||user.role!==S.identity.role)){deny();throw Error(_householdText_chores_workspace_js("Anmeldung oder Mitgliedschaft wurde geändert. Ansicht neu öffnen."));}
   S.identity=user;S.csrf=data.csrf;S.canWrite=['admin','editor'].includes(user.role);return data;
  }
+ // The shared rule from app.js, kept here as well: a sent operation without an answer is never dropped because the
+ // shared helper did not load, so the next save cannot store the same change under a new key.
+ function outcomeOf(err){if(typeof err.status!=='number')return null;if(globalThis.HouseholdPending)return HouseholdPending.outcome(err)||null;const code=Number(err.status)||0;return code===0||code===502||code===504?'unclear':code>=500?'failed':null;}
+ function pendingText(state){const P=globalThis.HouseholdPending;return P?{label:P.label(state),retry:P.retryLabel(state)}:state==='unclear'?{label:_householdText_chores_workspace_js("Nicht bestätigt. Vielleicht schon gespeichert."),retry:_householdText_chores_workspace_js("Erneut senden")}:{label:_householdText_chores_workspace_js("Nicht gespeichert."),retry:_householdText_chores_workspace_js("Erneut versuchen")};}
  async function mutate(path,payload,after){
   // Only an unclear operation blocks new ones; a rolled-back one is replaced by the new submit.
   if(S.pending?.unclear)throw Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));await current();
@@ -84,10 +88,10 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
   try{result=await request(operation.url,operation);}
   catch(err){
    // Only a sent request has a status (0 = no answer); checks before sending end the operation.
-   const outcome=typeof err.status==='number'?globalThis.HouseholdPending?.outcome(err)||null:null;
+   const outcome=outcomeOf(err);
    // Unclear (no answer) and server errors keep the operation, to be sent again with the same key.
-   if(!outcome){S.pending=null;if(globalThis.HouseholdPending)status(HouseholdPending.label('failed'));}
-   else{operation.unclear=outcome==='unclear';err.message=(operation.unclear?_householdText_chores_workspace_js("Ergebnis unklar. Nicht als neuen Vorgang senden; denselben Vorgang unverändert erneut prüfen. "):_householdText_chores_workspace_js("Nicht gespeichert. Denselben Vorgang unverändert erneut senden. "))+err.message;status(HouseholdPending.label(outcome));$('retry').textContent=HouseholdPending.retryLabel(outcome);}
+   if(!outcome){S.pending=null;status(pendingText('failed').label);}
+   else{operation.unclear=outcome==='unclear';err.message=(operation.unclear?_householdText_chores_workspace_js("Ergebnis unklar. Nicht als neuen Vorgang senden; denselben Vorgang unverändert erneut prüfen. "):_householdText_chores_workspace_js("Nicht gespeichert. Denselben Vorgang unverändert erneut senden. "))+err.message;const text=pendingText(outcome);status(text.label);$('retry').textContent=text.retry;}
    throw err;}
   // Saved: a failing refresh afterwards does not make the change unsaved.
   S.pending=null;try{await after(result);}finally{status(_householdText_chores_workspace_js("Änderung übernommen."));}
@@ -98,11 +102,11 @@ const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Ni
   let result;
   try{result=await request(pending.url,pending);}
   catch(err){
-   const sent=typeof err.status==='number',outcome=sent?globalThis.HouseholdPending?.outcome(err)||null:null;
+   const sent=typeof err.status==='number',outcome=outcomeOf(err);
    if(outcome==='unclear')pending.unclear=true;
    if(sent&&!outcome&&pending.unclear)pending.refused=true;
-   if(sent&&!outcome&&!pending.unclear){S.pending=null;if(globalThis.HouseholdPending)status(HouseholdPending.label('failed'));throw err;}
-   if(globalThis.HouseholdPending){const shown=pending.unclear?'unclear':'failed';status(HouseholdPending.label(shown));$('retry').textContent=HouseholdPending.retryLabel(shown);}
+   if(sent&&!outcome&&!pending.unclear){S.pending=null;status(pendingText('failed').label);throw err;}
+   {const text=pendingText(pending.unclear?'unclear':'failed');status(text.label);$('retry').textContent=text.retry;}
    throw err;}
   S.pending=null;$('retry').hidden=true;try{await pending.after(result);}finally{status(_householdText_chores_workspace_js("Vorgang bestätigt."));}},$('retry')));
  function formSubmit(form,action){form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;run(action,event.submitter||form.querySelector('button:not([type=button])'));});}

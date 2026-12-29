@@ -30,7 +30,9 @@ const HouseholdFuelModuleValues=(()=>{
   if(!t){const num=q.n*p.n*100n,den=pow(q.s+p.s),minor=half(num,den);return minor===0n||minor>maxMinor?null:{field:'total_minor',value:show(minor,2),exact:show(q.n*p.n,q.s+p.s),rounded:num%den!==0n};}
   const minor=t.n*pow(2-t.s);if(minor>maxMinor)return null;
   const other=q||p,num=minor*pow(other.s)*pow(6),den=100n*other.n,value=half(num,den);
-  return value===0n?null:{field:q?'unit_price':'quantity',value:show(value,6),rounded:num%den!==0n};
+  // The server checks a derived quantity or unit price like an entered one, with at most 12 integer digits, so a larger
+  // result gets no hint (value carries six decimals).
+  return value===0n||value>=pow(18)?null:{field:q?'unit_price':'quantity',value:show(value,6),rounded:num%den!==0n};
  }
  return{decimal,majorToMinor,minorToMajor,exact,civil,validateUUID,integer,text,unit,canonical,commandBytes,chartPoints,derive};
 })();

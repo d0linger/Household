@@ -4264,3 +4264,23 @@ Checks:
 
 - The new fuel test failed with only its fix reverted, at "2026-02-30 is shown as written".
 - Passed: the Werkbank browser check (472 checks, 56 axe scans), the `fuel-capture` and `fuel-suggestions` flows sections (76 checks) and `npm test` (735 tests).
+
+## Werkbank redesign: review round 28 (2026-12-29)
+
+The local CodeRabbit review of d900f34, against `dev` at 013c28f, reported five verified findings and sixteen it could not verify. All five verified findings were defects:
+
+- **Chores, unanswered save without the shared helper:** when `HouseholdPending` (app.js) had not loaded, a sent save without an answer was dropped, so the next save could store the same change under a new key. The workspace now applies the same rule itself (no answer and gateway errors are unclear, other server errors failed) and keeps the operation with its key.
+- **Push device, failing reload after a failed action:** the reload for a focus missed during the action replaced the action's failure, which can ask to finish a local cleanup, with the reload's failure. Both are now shown.
+- **Werkbank browser checks:** a failed report write skipped closing the browser, and `passed` was set before the handoff for the next check was saved. Both scripts now close the browser in a `finally` and set `passed` after the handoff.
+
+Each of the sixteen unverified questions was checked against the code. Two were defects:
+
+- **Pantry scans, stale yes to deleting all local scan lines:** the reset question took its yes even when a lock or an owner change in another tab happened while it was open, against the rule that a yes counts only for an unchanged state. It now compares the local revision, which both raise.
+- **Fuel, derived quantity or unit price above 12 integer digits:** the server checks a derived value like an entered one, with at most 12 integer digits, but the form still showed such a value as a hint. It now shows none.
+
+Fourteen were refuted: the preferences form may send `offline` alone; the check icon is hidden for open items; the confirmation helper's cancel selector matches the one close button; the offline shell caches `app.js`; `HouseholdZone.suffix` names the zone it is given; `HouseholdPending.busy` does not disable the control; HTTP 503 is classified as failed; the fuel series options carry `vehicle_id` and `current_selection`; the consumed lot carries its priority date and kind; a 503 on the stock booking comes only from the maintenance gate before any write; the header amount's own listener runs before the totals refresh; the pantry extensions page gets the confirmation script before its first navigation; a meal without components counts as unknown effort; and both Werkbank checks use the shared suite session, with Today's own editor account for its sign-ins.
+
+Checks:
+
+- With only its fix reverted, each new check failed: the chores browser step waiting for the resend offer after the unanswered save, the push-device test at "the action failure stays with the reload failure", the pantry scans test at "a lock during the question makes the yes stale", and the fuel assertions at "a derived quantity with 13 integer digits gets no hint".
+- Passed: the chores browser check (87 checks), the Werkbank browser check (472 checks), the `shopping-undo`, `today-unsent-beyond`, `fuel-capture` and `fuel-suggestions` flows sections, and `npm test` (737 tests). The pantry scans and push-device fixes have unit tests only; their browser checks did not run here.

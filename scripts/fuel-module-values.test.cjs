@@ -155,6 +155,10 @@ test('Fuel capture derives the third amount exactly like the server, with visibl
  assert.equal(V.derive('1','','10000000000,01'),null,'an entered total one cent above the limit derives no unit price');
  assert.deepEqual(V.derive('','1','10000000000'),{field:'quantity',value:'10000000000',rounded:false},'an entered total at the limit derives the quantity');
  assert.deepEqual(V.derive('1','','10000000000'),{field:'unit_price',value:'10000000000',rounded:false},'an entered total at the limit derives the unit price');
+ // Found by review: the server checks a derived quantity or unit price with at most 12 integer digits, like an entered one.
+ assert.equal(V.derive('','0.000001','1000000'),null,'a derived quantity with 13 integer digits gets no hint');
+ assert.equal(V.derive('0.000001','','1000000'),null,'a derived unit price with 13 integer digits gets no hint');
+ assert.deepEqual(V.derive('','0.000001','999999.99'),{field:'quantity',value:'999999990000',rounded:false},'a derived quantity with 12 integer digits keeps its hint');
  assert.equal(V.derive('38,46','1,659','63,81'),null,'three values derive nothing');
  assert.equal(V.derive('38,4x','1,659',''),null,'an invalid value derives nothing');
  assert.equal(V.derive('38,46','1,659','63,811'),null,'a total has at most two decimals');
