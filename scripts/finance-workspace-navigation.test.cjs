@@ -61,7 +61,24 @@ test('Finance downloads, new tabs and modified clicks keep the inputs without a 
  assert.deepEqual({confirmations,prevented,assigned,errors},{confirmations:0,prevented:1,assigned:[],errors:['Ungeklärten Vorgang zuerst prüfen.']},'A plain click while an outcome is unclear stays blocked');
  S.pending=null;errors.length=0;prevented=0;
  click(anchor(other));await new Promise(setImmediate);
- assert.deepEqual({confirmations,prevented,dirty:S.dirty,assigned,errors},{confirmations:1,prevented:1,dirty:false,assigned:[other],errors:[]},'A confirmed plain navigation discards the inputs, then navigates');
+ // Found by review: the confirmed navigation keeps the draft's unsaved state; only the leave question is skipped once.
+ assert.deepEqual({confirmations,prevented,dirty:S.dirty,leave:environment.leaveConfirmed,assigned,errors},{confirmations:1,prevented:1,dirty:true,leave:true,assigned:[other],errors:[]},'A confirmed plain navigation navigates without marking the inputs saved');
+});
+// Found by review: a confirmed navigation skips the page's own leave question once, but the draft stays unsaved. If the
+// page stays (a reviewed draft's browser prompt was cancelled, then "Weiter bearbeiten" cleared the review), the next
+// press on the page restores the question.
+test('Finance keeps a draft protected after a confirmed navigation that did not happen',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/finance-workspace.js'),'utf8').split('\n');
+ const lines=["addEventListener('beforeunload'","for(const type of ['pointerdown','keydown'])"].map(start=>source.find(line=>line.trimStart().startsWith(start)));
+ assert.ok(lines.every(Boolean),'The leave question and its reset exist');
+ const listeners={},S={dirty:true,pending:{key:'k'}};
+ const environment={S,leaveConfirmed:true,addEventListener:(type,handler)=>{(listeners[type]||=[]).push(handler);}};
+ vm.runInNewContext(lines.join('\n'),environment);
+ const leave=()=>{const event={prevented:false,returnValue:undefined,preventDefault(){this.prevented=true;}};for(const handler of listeners.beforeunload)handler(event);return event.prevented;};
+ assert.equal(leave(),false,'The confirmed navigation is not asked again');
+ S.pending=null;
+ for(const handler of listeners.pointerdown)handler();
+ assert.equal(leave(),true,'After the page stayed, the unsaved draft asks again before leaving');
 });
 // Found by review: binding questions are asynchronous, so a denial, or an unclear operation, can arrive while one is open.
 const asyncQuestionSource=()=>fs.readFileSync(path.join(__dirname,'../internal/web/static/finance-workspace.js'),'utf8');

@@ -42,6 +42,10 @@ type todaySection struct {
 }
 
 type todayResponse struct {
+	// User and Household name the account the answer is for, so a page loaded for another account notices a sign-in
+	// elsewhere on the device and shows or sends nothing of its own account's state.
+	User          string       `json:"user"`
+	Household     string       `json:"household"`
 	Day           string       `json:"day"`
 	Timezone      string       `json:"timezone"`
 	Notifications todaySection `json:"notifications"`
@@ -72,7 +76,7 @@ func (s *Server) todayAPI(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	id, locale := identity(r), requestLocale(r)
-	out := todayResponse{Notifications: newTodaySection("error"), Cooking: newTodaySection("disabled"), Meals: newTodaySection("disabled"), Tasks: newTodaySection("disabled")}
+	out := todayResponse{User: id.UserID, Household: id.HouseholdID, Notifications: newTodaySection("error"), Cooking: newTodaySection("disabled"), Meals: newTodaySection("disabled"), Tasks: newTodaySection("disabled")}
 	clock, stopClock := context.WithTimeout(ctx, 2*time.Second)
 	err := s.Store.Pool.QueryRow(clock, `SELECT timezone,(CURRENT_TIMESTAMP AT TIME ZONE timezone)::date::text FROM core.households WHERE id=$1`, id.HouseholdID).Scan(&out.Timezone, &out.Day)
 	stopClock()

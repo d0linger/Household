@@ -113,8 +113,9 @@ test('successful background form clears the saving status while a rejected reque
  success.startJob();
  assert.equal(success.job.output.textContent,'Wird gespeichert …');
  await settled(()=>success.job.getAttribute('aria-busy')==='false');
- assert.equal(success.jobEvents[0].type,'household:security-saved');
- assert.equal(success.jobEvents[0].detail.id,'queued-job');
+ // The sent request is named first (household:security-sending), then the saved answer.
+ assert.deepEqual(success.jobEvents.map(event=>event.type),['household:security-sending','household:security-saved']);
+ assert.equal(success.jobEvents[1].detail.id,'queued-job');
  assert.equal(success.reloads,0);
  assert.equal(success.job.output.hidden,true);
  assert.equal(success.job.output.textContent,'');
@@ -122,7 +123,7 @@ test('successful background form clears the saving status while a rejected reque
  const failure=fixture({jobResponse:{error:'Job was refused'}});
  failure.startJob();
  await settled(()=>failure.job.getAttribute('aria-busy')==='false');
- assert.equal(failure.jobEvents[0].type,'household:security-failed');
+ assert.deepEqual(failure.jobEvents.map(event=>event.type),['household:security-sending','household:security-failed']);
  assert.equal(failure.job.output.hidden,false);
  assert.equal(failure.job.output.textContent,'Job was refused');
  assert.equal(failure.job.output.attributes.get('class:security-error'),true);

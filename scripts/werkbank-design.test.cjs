@@ -407,7 +407,7 @@ test('visible copy appends a time zone only through HouseholdZone (F-N12)', () =
 
 // Found by review: the created-user notice names the account that was sent. The field stays editable while the request
 // runs, so a later edit must not change the stored name.
-test('the created-user notice keeps the submitted username', () => {
+test('the created-user notice names the account of the request that succeeded', () => {
   const vm = require('node:vm'), handlers = {}, stored = {};
   const listen = target => (type, handler) => { (handlers[target + ':' + type] ||= []).push(handler); };
   const username = {value: ' anna ', focus() {}};
@@ -418,17 +418,21 @@ test('the created-user notice keeps the submitted username', () => {
   const context = {
     document: {querySelector: selector => ({'#new-household-user': dialog, '[data-open-user]': opener, '#users-status': null})[selector]},
     sessionStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }, removeItem: key => { delete stored[key]; }},
-    addEventListener() {}, Date, JSON, globalThis: {}
+    addEventListener() {}, Date, JSON, String, URLSearchParams, globalThis: {}
   };
   vm.createContext(context);
   vm.runInContext(read('internal/web/static/security-users.js'), context);
-  for (const handler of handlers['form:submit'] || []) handler();
+  const send = name => { for (const handler of handlers['form:household:security-sending'] || []) handler({detail: new URLSearchParams({username: name})}); };
+  const saved = () => { for (const handler of handlers['form:household:security-saved']) handler(); };
+  send(' anna ');
   username.value = 'bert';
-  // Found by review: a second submit while the first one runs is ignored by the shared handler, so it keeps the name.
-  formBusy = 'true';
-  for (const handler of handlers['form:submit'] || []) handler();
-  for (const handler of handlers['form:household:security-saved']) handler();
-  assert.equal(JSON.parse(stored['household-users-created']).name, 'anna', 'The stored name is the submitted one, also after an ignored second submit');
+  saved();
+  assert.equal(JSON.parse(stored['household-users-created']).name, 'anna', 'The stored name is the one sent, not a later edit of the field');
+  // Found by review: a retry after a fresh sign-in rebuilds the request from the field without a submit event; the
+  // notice names the account that retry created.
+  send('bert');
+  saved();
+  assert.equal(JSON.parse(stored['household-users-created']).name, 'bert', 'The stored name is the one of the request that succeeded');
 });
 
 // Found by review: the browser removes a dialog's `open` attribute at once but fires `close` in a later task. The shared
