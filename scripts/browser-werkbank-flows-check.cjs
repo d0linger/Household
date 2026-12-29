@@ -565,8 +565,8 @@ async function checkFuelCapture(page) {
   await otherCode.waitFor();
   must(await otherCode.evaluate(el => el === document.activeElement) && await currency.inputValue() === 'EUR', '"Andere Währung …" opens the code field and keeps EUR until a code is entered');
   await otherCode.fill('ats');
-  await otherCode.press('Tab');
-  must(await currency.inputValue() === 'ATS' && await otherCode.isHidden() && (await currency.locator('option[value="ATS"]').innerText()).includes('(ATS)'), 'An entered code becomes the chosen currency: ' + await currency.inputValue());
+  await otherCode.press('Enter');
+  must(await currency.inputValue() === 'ATS' && await otherCode.isHidden() && (await currency.locator('option[value="ATS"]').innerText()).includes('(ATS)') && await page.locator('#fm-review').isHidden(), 'Enter makes an entered code the chosen currency without starting the review: ' + await currency.inputValue());
   await currency.selectOption('EUR');
   // Found by review: a browser without its currency list keeps a free ISO code instead of only the common codes.
   const plain = await page.context().newPage();
@@ -615,8 +615,30 @@ async function checkFuelCapture(page) {
   must(await closeCode.isVisible() && (await closeCode.innerText()).trim() === 'Abbrechen' && (await closeCode.boundingBox()).height >= 44, 'The open code entry offers a 44px "Abbrechen"');
   await closeCode.click();
   must(await otherCode.isHidden() && await otherCode.inputValue() === '' && await otherCode.getAttribute('aria-invalid') === null && await form.locator('#' + await otherCode.getAttribute('id') + '-error').count() === 0 && await currency.inputValue() === 'EUR' && await currency.evaluate(el => el === document.activeElement), '"Abbrechen" closes the code entry and its problem and returns to the currency choice');
+  // Found by review: leaving the code field for its own close control decides nothing, by pointer or by keyboard, so
+  // "Abbrechen" keeps EUR also after a valid code; only leaving the entry past that control decides.
+  await currency.selectOption({label: 'Andere Währung …'});
+  await otherCode.fill('ats');
+  await closeCode.click();
+  must(await otherCode.isHidden() && await currency.inputValue() === 'EUR', '"Abbrechen" keeps EUR also after a valid code: ' + await currency.inputValue());
+  await currency.selectOption({label: 'Andere Währung …'});
+  await otherCode.fill('ats');
+  await otherCode.press('Tab');
+  must(await closeCode.evaluate(el => el === document.activeElement) && await otherCode.isVisible() && await currency.inputValue() === 'EUR', 'Tabbing to "Abbrechen" decides nothing');
+  await page.keyboard.press('Enter');
+  must(await otherCode.isHidden() && await currency.inputValue() === 'EUR' && await currency.evaluate(el => el === document.activeElement), '"Abbrechen" by keyboard keeps EUR');
+  await currency.selectOption({label: 'Andere Währung …'});
+  await otherCode.fill('ats');
+  await otherCode.press('Tab');
+  await page.keyboard.press('Tab');
+  must(await otherCode.isHidden() && await currency.inputValue() === 'ATS', 'Leaving the entry past its close control makes a valid code the chosen currency: ' + await currency.inputValue());
+  await currency.selectOption('EUR');
   await currency.selectOption({label: 'Andere Währung …'});
   await otherCode.fill('1');
+  await otherCode.press('Tab');
+  await page.keyboard.press('Tab');
+  must(await otherCode.isVisible() && await otherCode.inputValue() === '1' && await otherCode.evaluate(el => el !== document.activeElement) && await currency.inputValue() === 'EUR', 'An invalid code left behind stays open without taking focus back');
+  await otherCode.focus();
   await otherCode.press('Escape');
   must(await otherCode.isHidden() && await otherCode.inputValue() === '' && await currency.inputValue() === 'EUR' && await currency.evaluate(el => el === document.activeElement), 'Escape closes the code entry');
   await currency.selectOption({label: 'Andere Währung …'});
