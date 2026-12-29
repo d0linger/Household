@@ -223,7 +223,18 @@ function fuelWorkspaceUnsaved(pending,receipt,uploadUncertain,dirtyForms){
 function allCurrencies(){try{return Intl.supportedValuesOf('currency');}catch{return[];}}
 // A receipt value goes into its field; a currency the browser does not list gets its own option first, so the choice is kept, never blanked.
 function take(input,value){if(input.tagName==='SELECT')currencyOption(input,value);input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));}
-function currencyOption(select,code){if(!/^[A-Z]{3}$/.test(code||'')||[...select.options].some(o=>o.value===code))return;let name=code;try{name=new Intl.DisplayNames([globalThis.HouseholdI18n?.locale()||'de-AT'],{type:'currency'}).of(code)||code;}catch{name=code;}const option=node('option',name+' ('+code+')');option.value=code;select.append(option);}
+function currencyOption(select,code){if(!/^[A-Z]{3}$/.test(code||'')||[...select.options].some(o=>o.value===code))return;let name=code;try{name=new Intl.DisplayNames([globalThis.HouseholdI18n?.locale()||'de-AT'],{type:'currency'}).of(code)||code;}catch{name=code;}const option=node('option',name+' ('+code+')');option.value=code;select.insertBefore(option,select.querySelector('[data-fm-currency-other]'));}
+// A code the browser's list omits (a withdrawn currency on an old receipt, say) can still be entered: "Andere Währung …"
+// opens a three-letter field whose code becomes its own option. The choice itself never holds a placeholder value.
+function currencyOther(select){
+ const other=node('option',_householdText_fuel_module_js("Andere Währung …"));other.value='';other.dataset.fmCurrencyOther='';select.append(other);
+ const code=node('input');code.type='text';code.maxLength=3;code.autocomplete='off';code.spellcheck=false;code.hidden=true;code.className='fm-currency-other';code.dataset.fmCurrencyCode='';code.setAttribute('aria-label',_householdText_fuel_module_js("Währungscode mit drei Buchstaben"));
+ let previous=select.value;select.addEventListener('focus',()=>{if(select.selectedOptions[0]!==other)previous=select.value;});
+ select.addEventListener('change',()=>{if(select.selectedOptions[0]!==other){previous=select.value;return;}select.value=previous;code.hidden=false;code.focus();});
+ code.addEventListener('change',()=>{const value=code.value.trim().toUpperCase();if(!/^[A-Z]{3}$/.test(value)){code.setCustomValidity(_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));code.reportValidity();return;}
+  code.setCustomValidity('');currencyOption(select,value);select.value=value;previous=value;code.value='';code.hidden=true;select.dispatchEvent(new Event('input',{bubbles:true}));select.focus();});
+ select._fmOtherCode=code;
+}
  // Instants read in the household's zone, which the page status names; an unknown zone keeps the explicit ISO text.
  function instantText(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return String(value);try{return new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale()||'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:view?.context?.timezone||undefined}).format(date);}catch{return String(value);}}
  // An ISO-shaped value that is not a calendar day (an OCR candidate such as 2026-02-30, which Date would roll over to
@@ -238,12 +249,12 @@ function currencyOption(select,code){if(!/^[A-Z]{3}$/.test(code||'')||[...select
   const label=node('label',def.label),id='fm-'+form.dataset.action.replaceAll('.','-')+'-'+def.name.replaceAll('.','-');let input;
   if(['select','boolean-choice','reference','attachment'].includes(def.kind)){input=node('select');if(def.kind==='select'||def.kind==='boolean-choice')for(const[value,text]of def.options){const option=node('option',text);option.value=value;input.append(option);}else{const option=node('option',_householdText_fuel_module_js("Bitte ausdrücklich auswählen"));option.value='';input.append(option);}}
   // Without the browser's currency list a select would offer only the common codes, so the field stays a free ISO code.
-  else if(def.kind==='currency'&&def.choices&&allCurrencies().length){input=node('select');for(const code of [...currencyCodes,...allCurrencies()])currencyOption(input,code);const preset=[...input.options].find(o=>o.value===def.default);if(preset)preset.defaultSelected=true;}
+  else if(def.kind==='currency'&&def.choices&&allCurrencies().length){input=node('select');for(const code of [...currencyCodes,...allCurrencies()])currencyOption(input,code);const preset=[...input.options].find(o=>o.value===def.default);if(preset)preset.defaultSelected=true;currencyOther(input);}
   else if(def.kind==='textarea')input=node('textarea');
   else if(def.kind==='decisions'){const holder=node('div');holder.className='full';holder.dataset.decisions='true';holder.append(node('p',_householdText_fuel_module_js("Vorschauauftrag im Verlauf auswählen. Fehlerhafte Zeilen können nicht übernommen werden."),'fine'));form._decisions=holder;return holder;}
   else{input=node('input');input.type=def.kind==='boolean'?'checkbox':def.kind==='date'?'date':def.kind==='file'?'file':'text';if(['decimal','money'].includes(def.kind))input.inputMode='decimal';if(def.kind==='integer')input.inputMode='numeric';if(def.kind==='file')input.accept=def.accept||'';if(def.kind==='date'){input.min='1900-01-01';input.max='2199-12-31';}}
   input.id=id;input.name=def.name;input.dataset.kind=def.kind;if(def.max)input.maxLength=def.max;if(def.default!==undefined){if(def.kind==='boolean'){input.checked=Boolean(def.default);input.defaultChecked=Boolean(def.default);}else{input.value=def.default;input.defaultValue=def.default;}}if(def.required)input.required=true;
-  if(def.kind==='boolean'){input.value='1';label.classList.add('check-label');label.textContent='';label.append(input,document.createTextNode(def.label));}else label.append(input);label.htmlFor=id;
+  if(def.kind==='boolean'){input.value='1';label.classList.add('check-label');label.textContent='';label.append(input,document.createTextNode(def.label));}else{label.append(input);if(input._fmOtherCode)label.append(input._fmOtherCode);}label.htmlFor=id;
   if(def.kind==='reference'){const temporary=node('div');temporary.append(label);return attachReferenceSearch(input,def.source,def.label);}return label;
  }
  function makeForms(){

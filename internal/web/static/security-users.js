@@ -8,10 +8,10 @@ const _householdText_security_users_js = (source, ...args) => { if (globalThis.H
   // A created account is confirmed after the list reloads; the name is kept
   // only for that one reload in this tab.
   const flashKey = 'household-users-created';
-  // The name is the one that was sent: the field stays editable while the request runs, and a second submit during it
-  // is ignored by the shared handler (security.js, on document, so after this listener), so it keeps the sent name.
+  // The name is the one in the request that succeeded: the shared handler (security.js) names each request it sends,
+  // a retry after a fresh sign-in included, and sends none while one is running, so an edit meanwhile cannot change it.
   let submittedName = '';
-  form.addEventListener('submit', () => { if (form.getAttribute('aria-busy') === 'true') return; submittedName = form.elements.username.value.trim(); });
+  form.addEventListener('household:security-sending', event => { submittedName = String(event.detail?.get?.('username') || '').trim(); });
   form.addEventListener('household:security-saved', () => {
     try { sessionStorage.setItem(flashKey, JSON.stringify({name: submittedName, until: Date.now() + 30000})); } catch {}
   });
