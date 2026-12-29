@@ -225,20 +225,24 @@ function allCurrencies(){try{return Intl.supportedValuesOf('currency');}catch{re
 function take(input,value){if(input.tagName==='SELECT')currencyOption(input,value);input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));}
 function currencyOption(select,code){if(!/^[A-Z]{3}$/.test(code||'')||[...select.options].some(o=>o.value===code))return;let name=code;try{name=new Intl.DisplayNames([globalThis.HouseholdI18n?.locale()||'de-AT'],{type:'currency'}).of(code)||code;}catch{name=code;}const option=node('option',name+' ('+code+')');option.value=code;select.insertBefore(option,select.querySelector('[data-fm-currency-other]'));}
 // A code the browser's list omits (a withdrawn currency on an old receipt, say) can still be entered: "Andere Währung …"
-// opens a three-letter field whose code becomes its own option. The choice itself never holds a placeholder value.
+// opens a three-letter field whose code becomes its own option. The choice itself never holds a placeholder value, so it
+// shows its previous currency meanwhile; choosing that one again is no change, and the entry has its own close control.
 function currencyOther(select){
  const other=node('option',_householdText_fuel_module_js("Andere Währung …"));other.value='';other.dataset.fmCurrencyOther='';select.append(other);
- const code=node('input');code.type='text';code.maxLength=3;code.autocomplete='off';code.spellcheck=false;code.hidden=true;code.className='fm-currency-other';code.dataset.fmCurrencyCode='';code.setAttribute('aria-label',_householdText_fuel_module_js("Währungscode mit drei Buchstaben"));
+ const entry=node('div',undefined,'fm-currency-entry');entry.hidden=true;
+ const code=node('input');code.type='text';code.maxLength=3;code.autocomplete='off';code.spellcheck=false;code.className='fm-currency-other';code.dataset.fmCurrencyCode='';code.setAttribute('aria-label',_householdText_fuel_module_js("Währungscode mit drei Buchstaben"));
+ const close=node('button',_householdText_fuel_module_js("Abbrechen"));close.type='button';close.dataset.fmCurrencyCancel='';close.setAttribute('aria-label',_householdText_fuel_module_js("Andere Währung abbrechen"));entry.append(code,close);code._fmEntry=entry;
  let previous=select.value;select.addEventListener('focus',()=>{if(select.selectedOptions[0]!==other)previous=select.value;});
  // Closing the entry (a listed currency chosen, the form reset) drops its text and its problem; a reset clears the
  // form's problems itself, so it closes silently.
- code._fmCancel=silent=>{if(code.hidden)return;code.value='';code.setCustomValidity('');code.hidden=true;if(!silent)code.dispatchEvent(new Event('input',{bubbles:true}));};
+ code._fmCancel=silent=>{if(entry.hidden)return;code.value='';code.setCustomValidity('');entry.hidden=true;if(!silent)code.dispatchEvent(new Event('input',{bubbles:true}));};
  // An open entry decides the currency: a valid code becomes its own option and is chosen, anything else stays a problem,
  // so neither a review nor a save falls back to the choice's previous currency.
- code._fmCommit=()=>{if(code.hidden)return true;const value=code.value.trim().toUpperCase();if(!/^[A-Z]{3}$/.test(value)){code.setCustomValidity(_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));return false;}
-  code.setCustomValidity('');currencyOption(select,value);select.value=value;previous=value;code.value='';code.hidden=true;select.dispatchEvent(new Event('input',{bubbles:true}));return true;};
- select.addEventListener('change',()=>{if(select.selectedOptions[0]!==other){previous=select.value;code._fmCancel();return;}select.value=previous;code.hidden=false;code.focus();});
+ code._fmCommit=()=>{if(entry.hidden)return true;const value=code.value.trim().toUpperCase();if(!/^[A-Z]{3}$/.test(value)){code.setCustomValidity(_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));return false;}
+  code.setCustomValidity('');currencyOption(select,value);select.value=value;previous=value;code.value='';entry.hidden=true;select.dispatchEvent(new Event('input',{bubbles:true}));return true;};
+ select.addEventListener('change',()=>{if(select.selectedOptions[0]!==other){previous=select.value;code._fmCancel();return;}select.value=previous;entry.hidden=false;code.focus();});
  code.addEventListener('change',()=>{if(code._fmCommit())select.focus();else code.reportValidity();});
+ const leave=()=>{code._fmCancel();select.focus();};close.addEventListener('click',leave);code.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();leave();}});
  select._fmOtherCode=code;
 }
  // Instants read in the household's zone, which the page status names; an unknown zone keeps the explicit ISO text.
@@ -260,7 +264,9 @@ function currencyOther(select){
   else if(def.kind==='decisions'){const holder=node('div');holder.className='full';holder.dataset.decisions='true';holder.append(node('p',_householdText_fuel_module_js("Vorschauauftrag im Verlauf auswählen. Fehlerhafte Zeilen können nicht übernommen werden."),'fine'));form._decisions=holder;return holder;}
   else{input=node('input');input.type=def.kind==='boolean'?'checkbox':def.kind==='date'?'date':def.kind==='file'?'file':'text';if(['decimal','money'].includes(def.kind))input.inputMode='decimal';if(def.kind==='integer')input.inputMode='numeric';if(def.kind==='file')input.accept=def.accept||'';if(def.kind==='date'){input.min='1900-01-01';input.max='2199-12-31';}}
   input.id=id;input.name=def.name;input.dataset.kind=def.kind;if(def.max)input.maxLength=def.max;if(def.default!==undefined){if(def.kind==='boolean'){input.checked=Boolean(def.default);input.defaultChecked=Boolean(def.default);}else{input.value=def.default;input.defaultValue=def.default;}}if(def.required)input.required=true;
-  if(def.kind==='boolean'){input.value='1';label.classList.add('check-label');label.textContent='';label.append(input,document.createTextNode(def.label));}else{label.append(input);if(input._fmOtherCode){const code=input._fmOtherCode;code.id=id+'-code';label.append(code);form.addEventListener('reset',()=>code._fmCancel(true));}}label.htmlFor=id;
+  if(def.kind==='boolean'){input.value='1';label.classList.add('check-label');label.textContent='';label.append(input,document.createTextNode(def.label));}else label.append(input);label.htmlFor=id;
+  // The code entry sits beside the choice's label, not inside it: a label holds only its own control.
+  if(input._fmOtherCode){const code=input._fmOtherCode,holder=node('div',undefined,'fm-currency-field');code.id=id+'-code';form.addEventListener('reset',()=>code._fmCancel(true));holder.append(label,code._fmEntry);return holder;}
   if(def.kind==='reference'){const temporary=node('div');temporary.append(label);return attachReferenceSearch(input,def.source,def.label);}return label;
  }
  function makeForms(){
