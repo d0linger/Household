@@ -192,12 +192,14 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       page=result;records=result.records;nextCursor=result.next_cursor;
       // An unresolved write whose intended state is now current (newer version) needs no resend. Its row is repainted
       // even when the list itself is unchanged, and a status still calling it unconfirmed is replaced by the outcome.
-      const dropped=[];
-      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);if(conflictOwner===id)closeConflict();}}
+      // Focus inside a conflict panel that a confirming reload closes returns to that item's check button.
+      const dropped=[];let panelFocus=null;
+      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);if(conflictOwner===id){if(conflict.contains(document.activeElement))panelFocus=id;closeConflict();}}}
       // Cursor signatures contain an expiry; compare business data only.
       const stable=JSON.stringify([records,result.total,result.completed,result.list,result.context]);
       if(stable!==previousSignature){previousSignature=stable;render();if(quiet&&!settle)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
       else if(dropped.length)render();
+      if(panelFocus&&(document.activeElement===document.body||conflict.contains(document.activeElement)))restorePosition({id:panelFocus,kind:'check'});
       else {more.hidden=!nextCursor;previous.hidden=!history.length;}
       const stale=dropped.find(write=>message.textContent===write.name+': '+globalThis.HouseholdPending?.label(write.state));
       if(stale)announce(stale.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
@@ -245,7 +247,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       const apply=node('button',checked?_householdText_shopping_js("Geprüft als erledigt markieren"):_householdText_shopping_js("Geprüft wieder öffnen"),'primary');apply.type='button';const unavailable=checked&&current.availability==='unavailable';apply.disabled=unavailable;
       // While the reviewed write saves, neither choice is offered: keeping the current state would contradict a write
       // that may still land. A definite failure offers both again; an unclear one offers only the retry (same key).
-      apply.addEventListener('click',async()=>{keep.disabled=apply.disabled=true;await toggle(current,checked);if(!apply.isConnected)return;apply.disabled=unavailable;keep.disabled=writes.get(row.id)?.state==='unclear';});actions.append(keep,apply);conflict.append(actions);
+      apply.addEventListener('click',async()=>{keep.disabled=apply.disabled=true;await toggle(current,checked,{panel:true});if(!apply.isConnected)return;apply.disabled=unavailable;keep.disabled=writes.get(row.id)?.state==='unclear';});actions.append(keep,apply);conflict.append(actions);
     }catch(error){if(request!==conflictRequest)return;conflict.append(node('p',error.message),keep);}
     conflict.focus();
   }
@@ -253,7 +255,8 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
   // The quiet reconciliation after writes (progress, estimate, order) runs only when no write is saving and quick-add
   // does not hold the list; otherwise it stays owed, and whoever settles last runs it.
   function reconcile(){if(busy||saving()){reconcileOwed=true;return;}reconcileOwed=false;void load(false,true,true);}
-  async function toggle(row,checked,{retry=false}={}) {
+  // panel: started from the comparison, whose own button is disabled before focus is read (a browser may move focus then).
+  async function toggle(row,checked,{retry=false,panel=false}={}) {
     const held=writes.get(row.id);
     if(held?.state==='saving')return;
     if(performance.now()-(settledAt.get(row.id)??-Infinity)<400)return;
@@ -264,7 +267,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     // sent, so a later conflict compares the state the user saw, not a row a reload brought since.
     const write=held&&(retry||held.checked===checked)?held:{key:crypto.randomUUID(),checked,version:row.version,name:row.name,row:{...row}};
     write.state='saving';writes.set(row.id,write);
-    const startedFocus=document.activeElement,fromPanel=conflict.contains(startedFocus)||message.contains(startedFocus);
+    const startedFocus=document.activeElement,fromPanel=panel||conflict.contains(startedFocus)||message.contains(startedFocus);
     stopLoad();
     render();
     try{

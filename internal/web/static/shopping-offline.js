@@ -90,7 +90,8 @@ const _householdText_shopping_offline_js = (source, ...args) => { const i18n = g
   // view (restoreView) for the next one, so a later success still brings it back; a newer action that changed the view
   // drops it.
   function revalidate({keepError=false}={}){if(!lease&&!client?.current)return;const shown=[...panel.querySelectorAll('[data-shopping-private]')].filter(element=>!element.hidden),visible=shown.length?shown:restoreView||[],viewing=visible.includes($('so-view')),turn=sequence;restoreView=visible;for(const element of visible)element.hidden=true;void action(async()=>{if(navigator.onLine){if(!client)fresh();await readCopies({device:D,client,online:true});}else if(blockedAuthority)throw U.error('AUTH',_householdText_shopping_offline_js("Berechtigungswechsel online erneut prüfen."));if(turn!==sequence){restoreView=null;return;}if(viewing&&lease&&snapshot){await render();if(turn!==sequence){restoreView=null;return;}restoreView=null;for(const element of visible)if(element!==$('so-view')&&element!==$('so-library'))element.hidden=false;}else if(!blockedAuthority){if(lease)await D.valid(lease);if(turn!==sequence){restoreView=null;return;}restoreView=null;for(const element of visible)element.hidden=false;}},{keepError});}
-  root.addEventListener('focus',()=>{if(busy){focusPending=true;return;}revalidate();});
+  // Returning to the page checks the copies again but keeps an earlier action's error: only an explicit action clears it.
+  root.addEventListener('focus',()=>{if(busy){focusPending=true;return;}revalidate({keepError:true});});
  }
  for(const panel of document.querySelectorAll('[data-shopping-save-list]'))inline(panel);for(const panel of document.querySelectorAll('[data-shopping-offline-manager]'))manager(panel);for(const panel of document.querySelectorAll('[data-shopping-offline]'))workspace(panel);
  root.HouseholdShoppingOffline=pure;

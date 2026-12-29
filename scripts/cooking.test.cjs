@@ -106,3 +106,26 @@ test('history reload starts at the newest page and only "more" continues from th
  assert.equal(list.children.length,1);assert.equal(more.hidden,true);
  assert.ok(texts.some(text=>text.startsWith('2026-12-01 · 2 Portionen · Synthetic')),'A history row names its date, servings and author');
 });
+
+// Found by review: a saved session that is no longer active settles an unclear finish, so its "repeat it" error goes;
+// any other error stays.
+test('a finished saved session clears only the unclear-finish error', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/cooking.js'), 'utf8').split('\n');
+  const pick = prefix => lines.find(line => line.trimStart().startsWith(prefix));
+  const source = [pick('function error('), pick('async function loadSession(')];
+  assert.ok(source.every(Boolean), 'error and loadSession exist');
+  for (const finishError of [true, false]) {
+    const elements = {};
+    const $ = selector => elements[selector] || (elements[selector] = {hidden: true, textContent: '', dataset: {}, focus() {}, replaceChildren() {}});
+    const context = {$, kind: 'session', rid: 'r1', loadEpoch: 0, locked: false, pageActive: true, session: null, needsRefresh: true, unclearFinish: {key: 'k'},
+      clockBase: null, progressDirty: true, performance, renderSession() {}, api: async () => ({state: 'completed', server_time: '2026-12-29T05:00:00Z'})};
+    vm.createContext(context);
+    vm.runInContext(source.join('\n') + '\nthis.error = error; this.loadSession = loadSession;', context);
+    context.error(finishError ? 'Fehler. Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal.' : 'Timer konnte nicht gespeichert werden.');
+    if (finishError) $('#cooking-error').dataset.finish = '';
+    await context.loadSession();
+    assert.equal(context.unclearFinish, null);
+    assert.equal($('#cooking-error').hidden, finishError, finishError ? 'the settled finish error is gone' : 'another error stays');
+  }
+});

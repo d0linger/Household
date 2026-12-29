@@ -471,3 +471,16 @@ test('a connection settled during the reconnect question is kept',async()=>{
   else{assert.equal(outcome,'reached');assert.deepEqual(calls,['reset'],'the old connection is discarded');}
  }
 });
+
+// Found by review: returning to the page re-checks the offline copies without clearing an earlier action's error.
+test('an ordinary focus re-check keeps the action error',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith("root.addEventListener('focus',()=>{if(busy)"));
+ assert.ok(source,'the focus re-check exists');
+ const calls=[];let listener=null;
+ const context={busy:false,focusPending:false,root:{addEventListener:(type,fn)=>{if(type==='focus')listener=fn;}},revalidate:options=>calls.push(options)};
+ vm.createContext(context);vm.runInContext(source,context);
+ listener();
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{keepError:true}],'the re-check keeps the error');
+ context.busy=true;listener();
+ assert.equal(context.focusPending,true,'a focus during an action waits for it');
+});

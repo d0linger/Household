@@ -412,9 +412,13 @@ async function checkShoppingConflict(page) {
   await retry.waitFor({timeout: 10000});
   await page.unroute(checkUrl, savedButLost);
   must(await panel.isVisible() && await keepButton.isDisabled(), 'An unclear reviewed write keeps its comparison until the result is known');
+  // Found by review: focus inside the comparison that the confirming reload closes returns to the item's check button.
+  await reopen.focus();
+  must(await reopen.evaluate(el => el === document.activeElement), 'The reviewed apply button holds focus before the reload');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await panel.waitFor({state: 'hidden', timeout: 10000});
   must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'false', 'A reload that confirms the unclear reviewed write closes its comparison');
+  must(await check(apple).evaluate(el => el === document.activeElement), 'Focus returns from the closed comparison to the item: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)));
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.

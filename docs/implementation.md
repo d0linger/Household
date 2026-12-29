@@ -4378,3 +4378,18 @@ Checks:
 
 - With only its fix reverted, the new documents test failed at "the saved change stays visible".
 - Passed: the shopping-undo flows section twice in a row and `npm test`. The documents browser check runs in CI only.
+
+## Werkbank redesign: review round 34 (2026-12-29)
+
+The local CodeRabbit review of edb0fcb, against `dev` at 013c28f, reported three verified findings and twenty it could not verify. All three verified findings were defects:
+
+- **Shopping, a comparison closed by a confirming reload:** when a reload confirmed an unclear reviewed write, the comparison closed while one of its buttons held focus, and focus fell to the page. It now returns to the item's check button; focus elsewhere is left alone. The apply button also tells `toggle` that it started in the comparison, instead of relying on where focus is after the button is disabled, which differs between browsers.
+- **Cooking, an unclear finish settled by the saved session:** after a failed repeat, loading a saved session that had finished removed the repeat control but kept the error asking to repeat. That error is now marked as the finish's and cleared when the saved session is no longer active; any other error stays.
+- **Offline shopping copies, an ordinary return to the page:** the focus re-check cleared an earlier action's error even when the check itself succeeded. It now keeps that error; only an explicit action clears it.
+
+The rest were refuted: every dialog close icon is sized by the global `svg` rule (22 px); Today's `tr` is defined before the module export (the unit tests call it); the claim owner Today reads is the `claimed_by` column the chores store authorizes with; the server deduplicates capture candidates and keeps at most 16 per field, so the browser's first 16 hold no repeats. Repeats of earlier rounds: preferences sent without a theme (twice), the confirmation dialog's elements, the tray's appearance form, `HouseholdPending.busy` with no control (twice) and its aria-only behavior, `HouseholdZone.suffix`, the unchecked item's hidden icon, the flows check's five-minute limit (measured in round 30), the double-tap step tapping after the confirmed render, refused fuel operations, `HouseholdPending.outcome` for a lost answer (status 0 is unclear), the consumed lot's priority fields, and 503 as "Nicht gespeichert" (by design, see round 31).
+
+Checks:
+
+- With only its fix reverted, each new check failed: the offline focus test at "the re-check keeps the error", the cooking test at "the settled finish error is gone", and the shopping-conflict section (only the focus return removed) at "Focus returns from the closed comparison to the item".
+- Passed: the shopping-conflict flows section, the cooking and shopping extensions browser checks, and `npm test`.
