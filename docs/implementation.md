@@ -4531,3 +4531,15 @@ CI's required `fuel-ocr-recovery` job failed on PR #67 (at 1bd1be1 and again at 
 
 - **Cause, reproduced locally:** the check still expected the pre-Werkbank behaviour that starting a fill-up with no vehicle selected moves focus to the vehicle choice. The Werkbank preselects the only active vehicle (Phase B item), so the fixture's single vehicle was already chosen. The step now asserts the preselection, and checks the prompt with a second active vehicle added to the capture answer, where nothing is preselected.
 - **Local reach:** with that change the check passed FU1 to FU11 locally. FU12 and FU13 need the OCR runtime that CI builds, so they were skipped in a temporary local copy only (restored, not committed); FU14 to FU16 then passed too. FU17 waited for a published segment cache that the local review server did not publish (it reported `live_complete_window`), a limit of the local setup, not a change of this branch. FU12, FU13 and FU17 onwards are left to CI.
+
+## Werkbank redesign: CodeRabbit on PR #69, round 44 (2026-12-29)
+
+CodeRabbit's full review of part B (#69, at 7bd65f8) raised two threads, both defects:
+
+- **Lists, the CSV export of an empty entity:** the Werkbank showed the export only with records, a search or a later page. `dev` offered it always, and for an empty entity its header-only CSV is the ready import template. The audit (F-N25) asked only to move the export out of the search toolbar, so the condition was a change of my own without a requirement. The export now always follows the list.
+- **Today, an occurrence due before its series was paused:** Today withheld the completion facts of every task of a paused series and offered "Ansehen" instead of "Erledigt". The task list and the completion both still accept an occurrence due at or before the pause (`o.due_at>p.paused_at` holds only later ones). Today now applies the same rule per occurrence; an unreadable time counts as held.
+
+Checks:
+
+- With only its fix reverted, each check failed: `TestTodayCompletionFactsKeepZeroAndUnmetValues` at "an occurrence due before the series pause keeps its completion facts", and the design test "list export sits below the list, also for an empty entity".
+- Passed: `npm test` (755), `go vet` and `go test ./internal/web/`, and the shopping-export and today-layout flows sections (41 checks, 5 axe scans). No browser step covers an empty entity, since the shared review database has records in every list; the template is pinned by the design test.

@@ -342,10 +342,11 @@ test('a refused shopping write compares "Dein Stand" with "Aktueller Stand"', ()
   assert.match(shopping, /node\('table',undefined,'shopping-compare'\)/);
 });
 
-test('list export sits below the list and only with records (F-N25)', () => {
+// Found by review: an empty entity keeps the export as well; its header-only CSV is the import template.
+test('list export sits below the list, also for an empty entity (F-N25)', () => {
   const module = read('internal/web/templates/module.html');
   assert.doesNotMatch(module, /<div class="list-toolbar">(?:(?!<\/div>).)*export\.csv/);
-  assert.match(module, /<\/div>\{\{if or \.Records \.Query \.Page\}\}<p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
+  assert.match(module, /<\/div><p class="list-export"><a class="text-action" href="\/api\/v1\/m\/\{\{\.Module\.ID\}\}\/\{\{\.Entity\.ID\}\}\/export\.csv">/);
 });
 
 test('a time zone is named only when it differs from the device zone (F-N12)', () => {
