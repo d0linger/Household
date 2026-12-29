@@ -4447,6 +4447,8 @@ Checks:
 
 ## Werkbank redesign: review round 38 (2026-12-29)
 
+> Correction (round 39): the shopping change below rested on a wrong premise and was reverted; see round 39.
+
 The local CodeRabbit review of 93e7da7, against `dev` at 013c28f, reported no verified finding and sixteen questions it could not verify. Two were defects:
 
 - **Shopping, a conflict answering the retry of an unclear check:** the generic module action checks the module generation (`BeginMutation`) before it looks up the idempotency key, so a 409 to the exact retry of an unanswered write does not prove that the first send changed nothing. The comparison still said "Nichts wurde abgehakt." It now says that whether the first submission was saved is unclear and asks to check the current state, which the comparison shows (German and English).
@@ -4458,3 +4460,16 @@ Checks:
 
 - With only its fix reverted, each new check failed: the effort test at "A meal without components shows no zero", and the shopping-conflict section at "A conflict answering an unclear retry says the first send is unclear".
 - Passed: the shopping-conflict flows section, the planning browser check and `npm test`.
+
+## Werkbank redesign: review round 39 (2026-12-29)
+
+The local CodeRabbit review of de13508, against `dev` at 013c28f, reported one verified finding and sixteen questions it could not verify.
+
+- **Verified, the shopping reconciliation checks:** two steps in the flows check's shopping-reconcile section counted list reloads after a fixed 1.5-second sleep, so a slow but correct reload would have failed them. Each now waits, bounded to ten seconds, for the reload response itself. The fuel step's 1.5-second wait stays: it proves that nothing changes afterwards, which no event can show.
+- **Correction to round 38, reverted:** round 38 changed the shopping comparison to call the first send unclear when the resend of an unanswered check met a conflict, because `BeginMutation` checks the module data generation before the key lookup. Reading further: that generation only changes when a module's data is purged and it is enabled again, and the action looks up the idempotency key before it compares the item version. So a 409 to the resend does show that the first send checked nothing off (after a purge, the item's data is gone anyway). The original "Nichts wurde abgehakt." was right; the change, its English entry and its browser step were reverted. The same reasoning refutes this round's questions about shopping and checkout after a 409 to a resend.
+
+The other questions were refuted: the appearance controls are looked up with `querySelectorAll`, which tolerates a missing dialog; an unchecked item's check icon is hidden (`.check-button:not(.checked) svg`); the confirmation dialog has one `[data-close]` and no `[data-confirm-cancel]`, so the cancel locator matches one element; the extracted finance callbacks pass their test; the cooking page's lifecycle refresh does not load while a finish is busy; a lock in the device panel resets the subscription itself, and the load after the confirmed reset checks the revision; the review fixture's household zone is set by the suite, not Toronto. Repeats of earlier rounds: preferences sent without a theme, the round 33 undo wait, the expense totals listener, `HouseholdZone` labels and its English entries, the consumed lot's priority fields, and the cooking stock retry after a refusal.
+
+Checks:
+
+- Passed: the shopping-reconcile and shopping-conflict flows sections and `npm test`.

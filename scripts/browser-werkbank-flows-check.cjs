@@ -432,22 +432,6 @@ async function checkShoppingConflict(page) {
   await panel.waitFor({state: 'hidden', timeout: 10000});
   must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'false', 'A reload that confirms the unclear reviewed write closes its comparison');
   must(await check(apple).evaluate(el => el === document.activeElement), 'Focus returns from the closed comparison to the item: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)));
-  // Found by review: the server checks the module generation before it looks up the key, so a conflict answering the
-  // retry of an unanswered write does not prove that nothing changed; the comparison says the first send is unclear.
-  let unansweredUsed = false;
-  const unanswered = route => { if (unansweredUsed) return route.fallback(); unansweredUsed = true; return route.fulfill({status: 504, contentType: 'application/json', body: '{"error":"synthetic gateway timeout"}'}); };
-  await page.waitForTimeout(450);
-  await page.route(checkUrl, unanswered);
-  await check(apple).click();
-  await retry.waitFor({timeout: 10000});
-  await page.unroute(checkUrl, unanswered);
-  await change({note: 'Nach unklar'});
-  await retry.click();
-  await panel.locator('table').waitFor();
-  const unclearText = await panel.innerText();
-  must(unclearText.includes('ist unklar') && !unclearText.includes('Nichts wurde abgehakt.'), 'A conflict answering an unclear retry says the first send is unclear: ' + unclearText.slice(0, 240));
-  await page.getByRole('button', {name: 'Aktuellen Stand behalten', exact: true}).click();
-  await panel.waitFor({state: 'hidden'});
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.
@@ -1266,14 +1250,12 @@ async function checkShoppingReconcile(page) {
   await check(slow).click();
   await check(quick).click();
   await page.waitForFunction(id => document.querySelector('[data-shopping-check="' + id + '"]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('[data-shopping-item="' + id + '"].is-pending'), fixture.items[quick]);
-  let reloads = 0;
-  const count = response => { if (new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items' && response.request().method() === 'GET') reloads++; };
-  page.on('response', count);
+  // Found by review: the check waits for the reconciliation's own response (bounded), not a fixed time.
+  const listReload = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items' && response.request().method() === 'GET', {timeout: 10000}).then(() => true, () => false);
+  const reconciled = listReload();
   releaseSlow();
   await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').waitFor({timeout: 10000});
-  await page.waitForTimeout(1500);
-  page.off('response', count);
-  must(reloads >= 1, 'A failed last write still runs the reconciliation the earlier success owed: ' + reloads + ' reloads');
+  must(await reconciled, 'A failed last write still runs the reconciliation the earlier success owed');
   must(await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').count() === 1, 'The failed write keeps its retry through the reconciliation');
   // Found by review: a write that succeeds while quick-add holds the list keeps the reconciliation owed; it runs when
   // quick-add settles, also when the add is refused.
@@ -1293,16 +1275,13 @@ async function checkShoppingReconcile(page) {
   releaseBeans();
   await beansSaved;
   await page.waitForFunction(id => !document.querySelector('[data-shopping-item="' + id + '"].is-pending'), fixture.items[beans]);
-  let owed = 0;
-  const countOwed = response => { if (new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items' && response.request().method() === 'GET') owed++; };
-  page.on('response', countOwed);
+  const owedReload = listReload();
   releaseAdd();
   await page.locator('#shopping-quick-add .form-error:not(.reference-error):not([hidden])').waitFor({timeout: 10000});
-  await page.waitForTimeout(1500);
-  page.off('response', countOwed);
+  const owed = await owedReload;
   await page.unroute('**/api/v1/m/shopping/items', refusedAdd);
   must(addHeld, 'The add request was held and refused');
-  must(owed >= 1, 'A refused add runs the reconciliation a write owed while quick-add held the list: ' + owed + ' reloads');
+  must(owed, 'A refused add runs the reconciliation a write owed while quick-add held the list');
 }
 
 async function checkShoppingWriteOrder(page) {

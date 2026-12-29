@@ -4981,7 +4981,6 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Jedes übernommene Feld mit dem Originalbild vergleichen": "Compare every selected field with the original image",
   "Jemand hat den Artikel geändert, während du ihn abhaken wolltest. Nichts wurde abgehakt.": "Someone changed the item while you were checking it off. Nothing was checked off.",
   "Jemand hat den Artikel geändert, während du ihn wieder öffnen wolltest. Nichts wurde geändert.": "Someone changed the item while you were reopening it. Nothing was changed.",
-  "Jemand hat den Artikel geändert. Ob deine erste Übermittlung gespeichert wurde, ist unklar: Prüfe den aktuellen Stand.": "Someone changed the item. Whether your first submission was saved is unclear: check the current state.",
   "Jetzt ablesen": "Take reading now",
   "Jetzt aktuell berechtigte Angaben · eigene Eingaben bleiben im Formular": "Currently accessible details · Your inputs remain in the form",
   "Jetzt laden": "Load now",
