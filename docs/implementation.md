@@ -4561,3 +4561,16 @@ Checks:
 CodeRabbit's follow-up review of part B (#69, at 88f833d, reviewing the round 44 changes) opened no thread. Its summary named one minor coverage gap in `TestTodayCompletionFactsKeepZeroAndUnmetValues`: the paused-series fixtures covered occurrences due at and after the pause but not before it, and only a task with met prerequisites was serialized. The test now adds an occurrence due before the pause (it keeps its version, its open required step and its unmet prerequisites), and checks that unmet prerequisites stay an explicit `false` in the JSON while unknown ones stay absent.
 
 Checks: with the pause rule of before round 44, the test fails (the occurrences due at and before the pause lose their facts). The JSON assertions are coverage of existing behavior and pass on both versions. `go vet` and `go test ./internal/web/` passed.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #68, round 47 (2026-12-29)
+
+CodeRabbit's follow-up review of part A (#68, at c3c31cc, reviewing round 45) raised two threads about one defect of round 45. While "Andere Währung …" is open, the currency choice shows its previous currency (EUR), so choosing EUR again is no change and fires no `change` event: the entry stayed open, and since round 45 an empty or invalid code blocks the review. The browser step had closed it with Playwright's `selectOption('EUR')`, which fires `change` for the option already shown; a user cannot do that.
+
+- The entry now has its own close control: "Abbrechen" (accessible name "Andere Währung abbrechen", English "Cancel other currency"), 44px high. Escape in the code field closes it as well. Both clear the entry's problem and return focus to the currency choice; choosing a different listed currency still closes it.
+- The code field and its control sit beside the choice's label instead of inside it, since a label holds only its own control.
+- The browser step closes the entry with the control, with Escape and with a real change to AUD, and checks that the currency label holds no other control.
+
+Checks:
+
+- With only the fix reverted (script and styles), the fuel-capture flows section failed at "The open code entry offers a 44px "Abbrechen"".
+- Passed: `npm test` (755), the localization build (9096 translations), the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (108 checks, 6 axe scans, one with the entry and its control open), the Werkbank browser check (475 checks, 56 axe scans) and the theme check (204 checks).
