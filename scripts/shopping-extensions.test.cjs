@@ -249,7 +249,7 @@ test('a focus missed while a confirmation is open revalidates the offline view a
 // state once that action ends, also when the question is cancelled.
 test('a focus missed while a device question is open reloads the device state after it is cancelled',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
- const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
  assert.ok(work&&focus,'Device work helper and focus handler exist');
  let loads=0,answer;const listeners={};
  const context={busy:false,focusMissed:false,locks(){},status(){},safeFailure:String,document:{hidden:false},load:async()=>{loads++;},
@@ -288,7 +288,7 @@ test('a replayed offline check keeps the error of the failed action it waited fo
 // The push replay keeps the failure of the action it waited for in the status.
 test('a replayed device reload keeps the failure of the action it waited for',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
- const work=source.find(line=>line.trimStart().startsWith('async function work(fn){')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn')),focus=source.find(line=>line.trimStart().startsWith("root.addEventListener('focus',"));
  let shown='',answer,loads=0;const listeners={};
  const context={busy:false,focusMissed:false,locks(){},status(text){shown=text;},safeFailure:failure=>failure.message,document:{hidden:false},load:async()=>{loads++;shown='Aktuellen eigenen Gerätestand geladen.';},
   root:{addEventListener(type,fn){listeners[type]=fn;}}};
@@ -380,7 +380,7 @@ test('locking the offline workspace forgets the remembered view',async()=>{
 // reload fails as well; a reload failure after a successful action is shown on its own.
 test('a failing reload after a missed focus keeps the action failure',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
- const work=source.find(line=>line.trimStart().startsWith('async function work(fn){'));
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn'));
  assert.ok(work,'Device work helper exists');
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
  for(const actionFails of [true,false]){
@@ -392,4 +392,20 @@ test('a failing reload after a missed focus keeps the action failure',async()=>{
   if(actionFails)assert.ok(last.includes('Local cleanup incomplete')&&last.includes('Reload failed'),'the action failure stays with the reload failure: '+last);
   else assert.equal(last,'Reload failed','a reload failure after a successful action is shown');
  }
+});
+// Found by review: a focus missed during the deferred reload starts another one, which keeps the action failure too,
+// also when it fails.
+test('consecutive deferred reloads keep the action failure',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const work=source.find(line=>line.trimStart().startsWith('async function work(fn'));
+ assert.ok(work,'Device work helper exists');
+ const settle=async()=>{for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const shown=[];let loads=0;
+ const context={busy:false,focusMissed:false,locks(){},status(text){shown.push(text);},safeFailure:failure=>failure.message,
+  load:async()=>{loads++;if(loads===1){context.focusMissed=true;return;}throw Error('Second reload failed');}};
+ vm.createContext(context);vm.runInContext(work+'\nthis.work=work;',context);
+ await context.work(async()=>{context.focusMissed=true;throw Error('Local cleanup incomplete');});await settle();
+ assert.equal(loads,2,'the focus missed during the first reload starts a second one');
+ const last=shown.at(-1);
+ assert.ok(last.includes('Local cleanup incomplete')&&last.includes('Second reload failed'),'the action failure stays through the second reload: '+last);
 });

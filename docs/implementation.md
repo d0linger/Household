@@ -4307,3 +4307,24 @@ Checks:
 - With only its fix reverted, each new check failed: the appearance test at "opening during the save keeps the choice", the account test at "also after an ignored second submit", the shopping flows step at "Keeping the current state after a failed reviewed write discards that change and its retry", the reconciliation step (with only the panel close reverted) waiting for the comparison to close, the Today flows step with focus on the page body, and the fuel flows step at "the currency stays a free code".
 - The first runs of the shopping steps failed in the check itself: unrouting inside the route handler marked the request handled before it was answered. The handlers now use a once flag and unroute outside.
 - Passed: the `shopping-conflict`, `today-unsent-beyond` and `fuel-capture` flows sections (92 checks), the Werkbank browser check (474 checks, with the queued questions), and `npm test` (738 tests).
+
+## Werkbank redesign: review round 30 (2026-12-29)
+
+The local CodeRabbit review of 64f71d1, against `dev` at 013c28f, reported one verified finding and fourteen it could not verify. The verified finding was a defect:
+
+- **Push device, consecutive deferred reloads:** the round 28 fix kept the action failure through one deferred reload only. A focus missed during that reload started another one without it, so a failing second reload could still replace the failure. The failure is now carried through every further reload.
+
+Of the fourteen unverified questions, two were defects:
+
+- **Cooking stock, loading lots on a later day:** "Chargenauswahl laden" took the new household day but kept the warnings of the lots already listed and of the chosen allocations. After a real day change both are now shown again for the new day.
+- **Appearance, another tab's theme:** theme.js applies a theme saved in another tab, but the open appearance form kept the old choice and its unsaved marker. An untouched form now shows the applied theme; an edited one keeps its choice and is only re-marked; a running save keeps everything.
+
+One question was measured instead: whether the full flows check fits the browser suite's five-minute limit per component. All 23 sections passed here (351 checks) in 250 seconds including server start and fixture; a CI run of the full suite has not reached it yet.
+
+The rest were refuted: repeats of rounds 28 and 29 (offline-only preferences, the offline shell's confirmation, the consumed lot's priority fields, refused fuel operations, `HouseholdPending.busy` with no control); `HouseholdPending.outcome` returns nothing for 401 and 409, so Today's refusal handling applies; the fuel module check answers an already open confirmation; every projected chores slot carries its own zone; and the shopping double-tap step taps only after the confirmed render, because rows show server state, never the write in flight.
+
+Checks:
+
+- With only its fix reverted, each new test failed: push device at "the action failure stays through the second reload", cooking stock (only the day-change line reverted) at "the listed lot is now overdue", and the appearance test because no form listened for the other tab.
+- The theme browser check (run after the Werkbank check, whose session it needs) failed once in light and once in dark mode, also with the previous `settings-shell.js`: a colour-contrast violation on the appearance form's save button in the mobile tray. The tray and the create dialog fade in, and the check scanned them at once, so axe measured a partly transparent button. Both scans now wait until the dialog's animations have finished; the assertion is unchanged.
+- Passed: every flows section (351 checks), the cooking stock browser check, the theme browser check twice in a row with the settled scans, and `npm test` (741 tests).

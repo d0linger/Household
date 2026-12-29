@@ -34,3 +34,27 @@ test('refreshing the stock review reads the current household day',async()=>{
  assert.equal(context.lotToday,'2026-12-25','the refresh reads the current household day');
  assert.ok(urls.some(url=>url==='/api/v1/pantry/priority?product=product-1&cursor='),'the day comes from the priority list of a chosen product');
 });
+// Found by review: loading more lots on a later household day updates the warnings of the lots already listed and of the
+// chosen allocations, not only of the new options.
+test('loading lots on a later household day rewarns listed and chosen lots',async()=>{
+ const vm=require('node:vm');
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../internal/web/static/cooking-stock.js'),'utf8').split('\n');
+ const start=source.findIndex(line=>line.trimStart().startsWith('async function loadLots(')),end=source.findIndex(line=>line.trimStart().startsWith('function lotText('));
+ const warn=source.find(line=>line.trimStart().startsWith('const lotWarning='));
+ assert.ok(start>=0&&end>start&&warn,'the lot loader, its option text and the warning exist');
+ const options=[];let rendered=0;
+ const select={options,add(option){options.push(option);},replaceChildren(...items){options.splice(0,options.length,...items);}};
+ const lot={id:'lot-1',location:'Keller',label:'',stock:'1',unit:'piece',priority_date:'2026-12-29',priority_kind:'use_by'};
+ let today='2026-12-29';
+ const context={entry:()=>({product:{id:'product-1'}}),lotProduct:'',lotCursor:'',candidates:new Map(),lotToday:'',
+  $:selector=>selector==='#cs-lots'?select:{hidden:false},unit:code=>code,allocations(){rendered++;},
+  Option:function(text,value){this.text=text;this.value=value;},encodeURIComponent,
+  api:async()=>({records:[lot],next_cursor:'',today}),_householdText_cooking_stock_js:text=>text};
+ vm.createContext(context);vm.runInContext(warn.trim()+'\n'+source.slice(start,end+1).join('\n')+'\nthis.loadLots=loadLots;',context);
+ await context.loadLots(false);
+ assert.ok(!options[1].text.includes('überschritten')&&rendered===0,'on the lot day itself the lot is not overdue and nothing rerenders');
+ today='2026-12-30';
+ await context.loadLots(true);
+ assert.ok(options[1].text.includes('Verbrauchsdatum überschritten'),'the listed lot is now overdue: '+options[1].text);
+ assert.equal(rendered,1,'the chosen allocations render again for the new day');
+});

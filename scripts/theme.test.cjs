@@ -320,6 +320,7 @@ function appearanceFixture({responseOK = true, persisted = true, signedIn = true
     querySelectorAll(selector) {assert.equal(selector, 'button,input,select'); return controls;},
     setAttribute(name, value) {attributes.set(name, value);},
     removeAttribute(name) {attributes.delete(name);},
+    hasAttribute(name) {return attributes.has(name);},
     addEventListener(name, callback) {assert.ok(['submit', 'input', 'change'].includes(name), name); listeners[name] = callback;}
   };
   vm.runInNewContext(source.slice(start, end), {
@@ -332,7 +333,7 @@ function appearanceFixture({responseOK = true, persisted = true, signedIn = true
       },
       body: {dataset: {user: signedIn ? 'synthetic-user' : ''}}
     },
-    window: {HouseholdTheme: {get: () => current, apply(mode, options) {events.push(['apply', mode, options.persist]); current = mode; return {theme: mode, persisted};}}},
+    window: {HouseholdTheme: {get: () => current, apply(mode, options) {events.push(['apply', mode, options.persist]); current = mode; return {theme: mode, persisted};}}, addEventListener(name, callback) {assert.equal(name, 'storage'); listeners.storage = callback;}},
     AbortController,
     setTimeout(callback, delay) {assert.equal(delay, 15000); timers.set(++timerID, callback); return timerID;},
     clearTimeout(id) {timers.delete(id);},
@@ -348,7 +349,8 @@ function appearanceFixture({responseOK = true, persisted = true, signedIn = true
     form, status, error, controls, attributes, events, requests, timers, openers,
     respond(index = 0, ok = responseOK) {responses[index].resolve({ok, json: async () => errorBody});},
     submit: () => listeners.submit({preventDefault() {}}),
-    fire: name => listeners[name]?.({})
+    fire: name => listeners[name]?.({}),
+    otherTab(mode) {current = mode; listeners.storage({});}
   };
 }
 
@@ -554,4 +556,18 @@ test('opening the appearance form during a save keeps the submitted choice', asy
   assert.equal(f.attributes.get('data-unsaved'), '', 'the kept choice is marked unsaved');
   f.openers[0][1]();
   assert.deepEqual([f.form.elements.family.value, f.form.elements.mode.value], ['pink', 'dark'], 'opening after the save shows the applied theme');
+});
+
+// Found by review: another tab's theme (applied by theme.js) reaches an open, untouched form; an edited form keeps its
+// choice and is re-marked; a running save keeps everything.
+test('the open appearance form follows a theme from another tab', async () => {
+  const f = appearanceFixture();
+  f.otherTab('light');
+  assert.deepEqual([f.form.elements.family.value, f.form.elements.mode.value], ['ocean', 'light'], 'an untouched form shows the other tab\'s theme');
+  assert.equal(f.attributes.has('data-unsaved'), false, 'and is not unsaved');
+  f.form.elements.family.value = 'pink'; f.form.elements.mode.value = 'dark'; f.fire('input');
+  assert.equal(f.attributes.get('data-unsaved'), '', 'an edited choice is unsaved');
+  f.otherTab('pink-dark');
+  assert.deepEqual([f.form.elements.family.value, f.form.elements.mode.value], ['pink', 'dark'], 'an edited form keeps its choice');
+  assert.equal(f.attributes.has('data-unsaved'), false, 'which the other tab has now applied');
 });
