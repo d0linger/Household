@@ -264,8 +264,10 @@ func todayTasks(data store.Record, locale string) todaySection {
 // prerequisite state to each open task, so Today can offer a direct completion
 // only where the work view would accept one. Missing facts stay absent, which
 // the client treats as "not completable". Tasks the completion would refuse for
-// other reasons (archived or paused series, a live claim by another member)
-// get no version, so Today links them to the work view instead.
+// other reasons (archived series, an occurrence due after its series was
+// paused, a live claim by another member) get no version, so Today links them
+// to the work view instead. Like the completion, a pause holds only occurrences
+// due after it; an unreadable time counts as held.
 func withCompletionFacts(section *todaySection, data store.Record, membership string) {
 	if section.State != "ready" {
 		return
@@ -290,6 +292,11 @@ func withCompletionFacts(section *todaySection, data store.Record, membership st
 		active, _ := task["series_active"].(bool)
 		paused, _ := task["series_paused"].(bool)
 		claimed, _ := task["claim_active"].(bool)
+		if paused {
+			due, dueErr := time.Parse(time.RFC3339Nano, store.String(occurrence["due_at"]))
+			pausedAt, pausedErr := time.Parse(time.RFC3339Nano, store.String(task["paused_at"]))
+			paused = dueErr != nil || pausedErr != nil || due.After(pausedAt)
+		}
 		if !active || paused || claimed && store.String(detail["claimed_by"]) != membership {
 			continue
 		}
