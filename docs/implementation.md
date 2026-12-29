@@ -4543,3 +4543,21 @@ Checks:
 
 - With only its fix reverted, each check failed: `TestTodayCompletionFactsKeepZeroAndUnmetValues` at "an occurrence due before the series pause keeps its completion facts", and the design test "list export sits below the list, also for an empty entity".
 - Passed: `npm test` (755), `go vet` and `go test ./internal/web/`, and the shopping-export and today-layout flows sections (41 checks, 5 axe scans). No browser step covers an empty entity, since the shared review database has records in every list; the template is pinned by the design test.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #68, round 45 (2026-12-29)
+
+CodeRabbit's follow-up review of part A (#68, at c737160, reviewing the round 43 and 44 changes) raised three threads and one unverified note:
+
+- **Fuel, an invalid code under "Andere Währung …" (defect):** a typed code was applied only by its own `change` event, and the fill-up form's explicit check and the shared serialization read only the currency choice. Entering `12` and pressing "Prüfen" reviewed the fill-up with the choice's previous currency (EUR). An open code entry now decides the currency: a valid code becomes its own option and is chosen, also when the form is checked or sent before the field's `change`; an invalid or empty code is a problem of its own in the error summary ("Währung: Drei Buchstaben eingeben, zum Beispiel ATS."), and the shared serialization refuses it too. Choosing a listed currency closes the entry with its problem, and a form reset closes it silently. No new strings.
+- **Today, template elements and identity fields (split artifacts):** part A's tree has the new Today script without part B's template and Go changes. Part B (#69), whose head has exactly #67's tree, defines `#today-completed-summary` and `#today-completed-list`, ships `data-can-write`, `#today-task-status` and the completion facts, and returns `user` and `household` matching the page's `data-user` and `data-household`. Both threads were answered and resolved.
+
+Checks:
+
+- With only the fix reverted, the fuel-capture flows section failed at "An invalid currency code blocks the review as a problem of its own" (its summary named only the missing odometer reading).
+- Passed: `npm test` (755), the fuel-capture, fuel-suggestions and fuel-counter-follows flows sections (104 checks, 6 axe scans, including an axe scan with the invalid code field marked), the Werkbank browser check (475 checks, 56 axe scans) and the theme check (204 checks).
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 46 (2026-12-29)
+
+CodeRabbit's follow-up review of part B (#69, at 88f833d, reviewing the round 44 changes) opened no thread. Its summary named one minor coverage gap in `TestTodayCompletionFactsKeepZeroAndUnmetValues`: the paused-series fixtures covered occurrences due at and after the pause but not before it, and only a task with met prerequisites was serialized. The test now adds an occurrence due before the pause (it keeps its version, its open required step and its unmet prerequisites), and checks that unmet prerequisites stay an explicit `false` in the JSON while unknown ones stay absent.
+
+Checks: with the pause rule of before round 44, the test fails (the occurrences due at and before the pause lose their facts). The JSON assertions are coverage of existing behavior and pass on both versions. `go vet` and `go test ./internal/web/` passed.

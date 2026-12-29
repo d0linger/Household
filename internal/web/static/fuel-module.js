@@ -230,9 +230,15 @@ function currencyOther(select){
  const other=node('option',_householdText_fuel_module_js("Andere Währung …"));other.value='';other.dataset.fmCurrencyOther='';select.append(other);
  const code=node('input');code.type='text';code.maxLength=3;code.autocomplete='off';code.spellcheck=false;code.hidden=true;code.className='fm-currency-other';code.dataset.fmCurrencyCode='';code.setAttribute('aria-label',_householdText_fuel_module_js("Währungscode mit drei Buchstaben"));
  let previous=select.value;select.addEventListener('focus',()=>{if(select.selectedOptions[0]!==other)previous=select.value;});
- select.addEventListener('change',()=>{if(select.selectedOptions[0]!==other){previous=select.value;return;}select.value=previous;code.hidden=false;code.focus();});
- code.addEventListener('change',()=>{const value=code.value.trim().toUpperCase();if(!/^[A-Z]{3}$/.test(value)){code.setCustomValidity(_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));code.reportValidity();return;}
-  code.setCustomValidity('');currencyOption(select,value);select.value=value;previous=value;code.value='';code.hidden=true;select.dispatchEvent(new Event('input',{bubbles:true}));select.focus();});
+ // Closing the entry (a listed currency chosen, the form reset) drops its text and its problem; a reset clears the
+ // form's problems itself, so it closes silently.
+ code._fmCancel=silent=>{if(code.hidden)return;code.value='';code.setCustomValidity('');code.hidden=true;if(!silent)code.dispatchEvent(new Event('input',{bubbles:true}));};
+ // An open entry decides the currency: a valid code becomes its own option and is chosen, anything else stays a problem,
+ // so neither a review nor a save falls back to the choice's previous currency.
+ code._fmCommit=()=>{if(code.hidden)return true;const value=code.value.trim().toUpperCase();if(!/^[A-Z]{3}$/.test(value)){code.setCustomValidity(_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));return false;}
+  code.setCustomValidity('');currencyOption(select,value);select.value=value;previous=value;code.value='';code.hidden=true;select.dispatchEvent(new Event('input',{bubbles:true}));return true;};
+ select.addEventListener('change',()=>{if(select.selectedOptions[0]!==other){previous=select.value;code._fmCancel();return;}select.value=previous;code.hidden=false;code.focus();});
+ code.addEventListener('change',()=>{if(code._fmCommit())select.focus();else code.reportValidity();});
  select._fmOtherCode=code;
 }
  // Instants read in the household's zone, which the page status names; an unknown zone keeps the explicit ISO text.
@@ -254,7 +260,7 @@ function currencyOther(select){
   else if(def.kind==='decisions'){const holder=node('div');holder.className='full';holder.dataset.decisions='true';holder.append(node('p',_householdText_fuel_module_js("Vorschauauftrag im Verlauf auswählen. Fehlerhafte Zeilen können nicht übernommen werden."),'fine'));form._decisions=holder;return holder;}
   else{input=node('input');input.type=def.kind==='boolean'?'checkbox':def.kind==='date'?'date':def.kind==='file'?'file':'text';if(['decimal','money'].includes(def.kind))input.inputMode='decimal';if(def.kind==='integer')input.inputMode='numeric';if(def.kind==='file')input.accept=def.accept||'';if(def.kind==='date'){input.min='1900-01-01';input.max='2199-12-31';}}
   input.id=id;input.name=def.name;input.dataset.kind=def.kind;if(def.max)input.maxLength=def.max;if(def.default!==undefined){if(def.kind==='boolean'){input.checked=Boolean(def.default);input.defaultChecked=Boolean(def.default);}else{input.value=def.default;input.defaultValue=def.default;}}if(def.required)input.required=true;
-  if(def.kind==='boolean'){input.value='1';label.classList.add('check-label');label.textContent='';label.append(input,document.createTextNode(def.label));}else{label.append(input);if(input._fmOtherCode)label.append(input._fmOtherCode);}label.htmlFor=id;
+  if(def.kind==='boolean'){input.value='1';label.classList.add('check-label');label.textContent='';label.append(input,document.createTextNode(def.label));}else{label.append(input);if(input._fmOtherCode){const code=input._fmOtherCode;code.id=id+'-code';label.append(code);form.addEventListener('reset',()=>code._fmCancel(true));}}label.htmlFor=id;
   if(def.kind==='reference'){const temporary=node('div');temporary.append(label);return attachReferenceSearch(input,def.source,def.label);}return label;
  }
  function makeForms(){
@@ -373,7 +379,7 @@ function releaseCounters(){for(const state of formState.values()){const series=s
 function fieldEdited(form,target){if(target?.name==='odometer_series_id')form._counterOwner='user';if(target?.name==='occurred_on'&&pane==='capture'&&fillForm(form.dataset.action)){const series=form.elements.namedItem('odometer_series_id');if(series)followCounter(form,series);}if(target?.getAttribute?.('aria-invalid')==='true')clearProblem(target);if(['quantity','unit_price','total_minor','quantity_unit','currency_code'].includes(target?.name))updateDerivation(form);if(form.dataset.action==='capture.confirm')syncSuggestions(form);}
  function fieldProblems(state){
   const{form,spec}=state,problems=[];if(!spec.noVehicle&&!$('#fm-vehicle').value)problems.push({input:$('#fm-vehicle'),message:_householdText_fuel_module_js("Fahrzeug fehlt.")});
-  for(const def of spec.fields){const input=form.elements.namedItem(def.name);if(!input||def.kind==='boolean')continue;const raw=String(input.value||'').trim();if(!raw){if(def.required)problems.push({input,message:_householdText_fuel_module_js("%s fehlt.",fieldName(def))});continue;}
+  for(const def of spec.fields){const input=form.elements.namedItem(def.name);if(!input||def.kind==='boolean')continue;if(input._fmOtherCode&&!input._fmOtherCode._fmCommit()){problems.push({input:input._fmOtherCode,message:fieldName(def)+': '+_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS.")});continue;}const raw=String(input.value||'').trim();if(!raw){if(def.required)problems.push({input,message:_householdText_fuel_module_js("%s fehlt.",fieldName(def))});continue;}
    try{if(def.kind==='decimal')V.decimal(raw,{positive:def.positive||false,scale:def.scale||6});else if(def.kind==='money')V.majorToMinor(raw);else if(def.kind==='date')V.civil(raw);}catch(e){problems.push({input,message:fieldName(def)+': '+e.message});}}
   const amounts=['quantity','unit_price','total_minor'].map(name=>form.elements.namedItem(name)).filter(Boolean);if(amounts.length===3&&amounts.filter(input=>String(input.value).trim()).length<2)problems.push({input:amounts.find(input=>!String(input.value).trim()),message:_householdText_fuel_module_js("Mindestens zwei von Menge, Preis je Einheit und Betrag angeben.")});
   return problems;
@@ -401,7 +407,7 @@ function fieldEdited(form,target){if(target?.name==='odometer_series_id')form._c
   const{form,spec}=state,data={};
   for(const def of spec.fields){
    if(def.kind==='decisions'){const choices=[...form.querySelectorAll('[data-row-number]')];if(!choices.length||choices.length>100)fail(_householdText_fuel_module_js("Zwischen 1 und 100 noch nicht entschiedene Vorschauzeilen auswählen."));data[def.name]=choices.map(select=>{if(!/^[0-9a-f]{64}$/.test(select.dataset.fingerprint))fail(_householdText_fuel_module_js("Quellfingerabdruck fehlt. Aktuellen Auftrag erneut laden."));const decision={row_number:V.integer(select.dataset.rowNumber,1,1000),fingerprint:select.dataset.fingerprint,decision:select.value,duplicate_ack:select.dataset.duplicateAck==='true'},series=select.closest('article').querySelector('[data-row-series]');if(series?.value){if(series.dataset.referenceState!=='ready')fail(_householdText_fuel_module_js("Zählerreihe der CSV-Zeile zuerst aktuell suchen."));decision.odometer_series_id=V.validateUUID(series.value);}return decision;});continue;}
-   const input=form.elements.namedItem(def.name);if(!input)continue;let value=input.value;
+   const input=form.elements.namedItem(def.name);if(!input)continue;if(input._fmOtherCode&&!input._fmOtherCode._fmCommit())fail(fieldName(def)+': '+_householdText_fuel_module_js("Drei Buchstaben eingeben, zum Beispiel ATS."));let value=input.value;
    if(def.kind==='boolean')value=input.checked;
    else if(def.kind==='reference'||def.kind==='attachment'){if(value&&def.kind==='reference'&&input.dataset.referenceState!=='ready')fail(def.label+_householdText_fuel_module_js(" muss aktuell geladen und bestätigt sein."));value=V.validateUUID(value,{nullable:!def.required});}
    else if(def.kind==='date')value=V.civil(value,{nullable:!def.required});
