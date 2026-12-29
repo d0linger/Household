@@ -247,7 +247,7 @@ const _householdText_today_js=(source,...args)=>{
       const label=dayLabel(data.day,document.documentElement.lang||'de');const device=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}})();
       $('today-date').textContent=dateLine(label,String(data.timezone||''),device)||tr('Der Haushaltstag ist gerade nicht verfügbar.');
       // A quiet load replaces rows under the user's focus: keep it on the same row and control, or the same link.
-      const focused=document.activeElement,focusTask=quiet&&focused instanceof Element?focused.closest('#today-tasks li[data-task]')?.dataset.task||'':'',
+      const focused=document.activeElement,focusTask=quiet&&focused instanceof Element?focused.closest('#today-tasks li[data-task-id]')?.dataset.taskId||'':'',
         focusControl=Boolean(focusTask&&focused.closest('.today-task-control')),focusHref=quiet&&!focusTask&&focused instanceof HTMLAnchorElement&&root.contains(focused)?focused.getAttribute('href'):null;
       if(quiet)resetChrome();
       let complete=Boolean(label);for(const name of Object.keys(descriptions))if(!renderSection(name,data[name],data.completed))complete=false;

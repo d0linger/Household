@@ -197,6 +197,11 @@ async function checkConfirmations(page, fixture) {
     await deleteHeld;
     return route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Vorübergehend nicht erreichbar'})});
   };
+  // Found by review: two queued questions are answered one after the other; the second opens the same dialog at once.
+  const queued = page.evaluate(async () => [await globalThis.HouseholdConfirm({title: 'Erste Frage?', confirm: 'Ja'}), await globalThis.HouseholdConfirm({title: 'Zweite Frage?', confirm: 'Ja'})]);
+  const firstQueued = page.evaluate(() => globalThis.HouseholdConfirm({title: 'Dritte Frage?', confirm: 'Ja'}));
+  must(await answerConfirm(page, true, 'Erste Frage?') === 'Erste Frage?' && await answerConfirm(page, false, 'Dritte Frage?') === 'Dritte Frage?' && await answerConfirm(page, true, 'Zweite Frage?') === 'Zweite Frage?', 'Queued questions are answered in turn');
+  must(JSON.stringify(await queued) === '[true,true]' && await firstQueued === false, 'Each queued question gets its own answer');
   await page.route('**/api/v1/m/shopping/stores/' + fixture.disposable, failDelete);
   const deleting = page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/v1/m/shopping/stores/' + fixture.disposable));
   await page.locator('[data-delete]').click();

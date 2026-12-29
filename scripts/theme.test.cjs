@@ -540,3 +540,18 @@ test('Pink automatic follows live system changes, keeps family and persists only
  f.storageEvent('household-theme','system');assert.equal(f.controller.get(),'system');assert.equal(f.root.dataset.theme,undefined);
  }
 });
+
+// Found by review: opening the tray or dialog during a save keeps the submitted choice, which a failed save needs for
+// its retry; a later opening without a save still shows the applied theme.
+test('opening the appearance form during a save keeps the submitted choice', async () => {
+  const f = appearanceFixture({responseOK: false, errorBody: {error: 'nicht gespeichert'}});
+  f.form.elements.family.value = 'ocean'; f.form.elements.mode.value = 'light';
+  const pending = f.submit();
+  f.openers[0][1]();
+  assert.deepEqual([f.form.elements.family.value, f.form.elements.mode.value], ['ocean', 'light'], 'opening during the save keeps the choice');
+  f.respond(); await pending;
+  assert.deepEqual([f.form.elements.family.value, f.form.elements.mode.value], ['ocean', 'light'], 'the failed save leaves the choice for its retry');
+  assert.equal(f.attributes.get('data-unsaved'), '', 'the kept choice is marked unsaved');
+  f.openers[0][1]();
+  assert.deepEqual([f.form.elements.family.value, f.form.elements.mode.value], ['pink', 'dark'], 'opening after the save shows the applied theme');
+});

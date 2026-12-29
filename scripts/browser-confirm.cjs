@@ -11,8 +11,12 @@ async function answerConfirm(page, accept, expectedTitle) {
   await dialog.waitFor();
   const title = (await dialog.locator('#confirm-dialog-title').textContent()).trim();
   if (expectedTitle !== undefined && title !== expectedTitle) throw Error('Unexpected confirmation: ' + title);
+  // Waits for this question's own close event, not for a hidden dialog: a queued next question opens the same dialog at
+  // once, so the dialog might never be seen hidden in between.
+  const closed = dialog.evaluate(el => new Promise(resolve => el.addEventListener('close', () => resolve(), {once: true})));
   await dialog.locator(accept ? '#confirm-delete' : '[data-close],[data-confirm-cancel]').click();
-  await dialog.waitFor({state: 'hidden'});
+  let timer;
+  await Promise.race([closed, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('The answered confirmation did not close: ' + title)), 30000); })]).finally(() => clearTimeout(timer));
   return title;
 }
 

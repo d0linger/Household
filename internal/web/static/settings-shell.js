@@ -8,7 +8,8 @@
   const chosen=()=>(form.elements.family.value==='pink'?'pink-':'')+form.elements.mode.value;
   // A choice that differs from the applied theme is unsaved: the shared backdrop policy (app.js) then keeps the tray or dialog open.
   const mark=()=>{if(chosen()!==window.HouseholdTheme.get())form.setAttribute('data-unsaved','');else form.removeAttribute('data-unsaved');};
-  const sync=()=>{const selected=window.HouseholdTheme.get();form.elements.family.value=selected.startsWith('pink-')?'pink':'ocean';form.elements.mode.value=selected.replace('pink-','');mark();};
+  // Opening during a save keeps the submitted choice: it is still needed to retry if that save fails (DESIGN.md).
+  const sync=()=>{if(saving)return;const selected=window.HouseholdTheme.get();form.elements.family.value=selected.startsWith('pink-')?'pink':'ocean';form.elements.mode.value=selected.replace('pink-','');mark();};
   sync();document.querySelectorAll('[data-open="appearance-dialog"],[data-open="more-dialog"]').forEach(button=>button.addEventListener('click',sync));
   form.addEventListener('input',mark);form.addEventListener('change',mark);
   form.addEventListener('submit',async event=>{

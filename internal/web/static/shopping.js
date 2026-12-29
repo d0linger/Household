@@ -193,7 +193,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       // An unresolved write whose intended state is now current (newer version) needs no resend. Its row is repainted
       // even when the list itself is unchanged, and a status still calling it unconfirmed is replaced by the outcome.
       const dropped=[];
-      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);}}
+      for(const [id,write] of writes){const current=records.find(item=>item.id===id);if(write.state!=='saving'&&current&&current.version>write.version&&Boolean(current.checked_at)===write.checked){writes.delete(id);dropped.push(write);if(write.checked)pin(id);if(conflictOwner===id)closeConflict();}}
       // Cursor signatures contain an expiry; compare business data only.
       const stable=JSON.stringify([records,result.total,result.completed,result.list,result.context]);
       if(stable!==previousSignature){previousSignature=stable;render();if(quiet&&!settle)announce(_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."));}
@@ -215,7 +215,10 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     const request=++conflictRequest;conflictOwner=row.id;
     conflict.replaceChildren();conflict.hidden=false;
     const title=node('h3',_householdText_shopping_js("%s wurde inzwischen geändert",row.name));conflict.append(title);
-    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{if(['saving','unclear'].includes(writes.get(row.id)?.state))return;const retain=document.activeElement===keep;closeConflict();await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
+    const keep=node('button',_householdText_shopping_js("Aktuellen Stand behalten"));keep.type='button';keep.addEventListener('click',async()=>{if(['saving','unclear'].includes(writes.get(row.id)?.state))return;const retain=document.activeElement===keep;closeConflict();
+      // Keeping the current state discards this item's definitely failed change, so the row no longer offers its retry.
+      if(writes.get(row.id)?.state==='failed'){writes.delete(row.id);render();}
+      await load();if(retain&&(document.activeElement===keep||document.activeElement===document.body))restorePosition({id:row.id,kind:'check'});});
     try{
       const response=await fetch('/api/v1/shopping/items/'+row.id,{headers:{Accept:'application/json'}});
       if(request!==conflictRequest)return;

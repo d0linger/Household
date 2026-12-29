@@ -409,7 +409,8 @@ test('the created-user notice keeps the submitted username', () => {
   const vm = require('node:vm'), handlers = {}, stored = {};
   const listen = target => (type, handler) => { (handlers[target + ':' + type] ||= []).push(handler); };
   const username = {value: ' anna ', focus() {}};
-  const form = {elements: {username}, addEventListener: listen('form'), getAttribute: () => null, reset() {}, querySelector: () => ({textContent: '', classList: {remove() {}}})};
+  let formBusy = null;
+  const form = {elements: {username}, addEventListener: listen('form'), getAttribute: name => name === 'aria-busy' ? formBusy : null, reset() {}, querySelector: () => ({textContent: '', classList: {remove() {}}})};
   const dialog = {open: false, querySelector: () => form, querySelectorAll: () => [], addEventListener: listen('dialog'), showModal() {}, close() {}};
   const opener = {addEventListener: listen('opener'), focus() {}, disabled: true};
   const context = {
@@ -421,8 +422,11 @@ test('the created-user notice keeps the submitted username', () => {
   vm.runInContext(read('internal/web/static/security-users.js'), context);
   for (const handler of handlers['form:submit'] || []) handler();
   username.value = 'bert';
+  // Found by review: a second submit while the first one runs is ignored by the shared handler, so it keeps the name.
+  formBusy = 'true';
+  for (const handler of handlers['form:submit'] || []) handler();
   for (const handler of handlers['form:household:security-saved']) handler();
-  assert.equal(JSON.parse(stored['household-users-created']).name, 'anna', 'The stored name is the submitted one');
+  assert.equal(JSON.parse(stored['household-users-created']).name, 'anna', 'The stored name is the submitted one, also after an ignored second submit');
 });
 
 // Found by review: the browser removes a dialog's `open` attribute at once but fires `close` in a later task. The shared

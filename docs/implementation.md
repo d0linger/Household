@@ -4284,3 +4284,26 @@ Checks:
 
 - With only its fix reverted, each new check failed: the chores browser step waiting for the resend offer after the unanswered save, the push-device test at "the action failure stays with the reload failure", the pantry scans test at "a lock during the question makes the yes stale", and the fuel assertions at "a derived quantity with 13 integer digits gets no hint".
 - Passed: the chores browser check (87 checks), the Werkbank browser check (472 checks), the `shopping-undo`, `today-unsent-beyond`, `fuel-capture` and `fuel-suggestions` flows sections, and `npm test` (737 tests). The pantry scans and push-device fixes have unit tests only; their browser checks did not run here.
+
+## Werkbank redesign: review round 29 (2026-12-29)
+
+The local CodeRabbit review of c138ab7, against `dev` at 013c28f, reported five verified findings and fifteen it could not verify. All five verified findings were defects:
+
+- **Appearance, reopening during a save:** opening the tray or dialog while a save ran put the applied theme back into the form, so a failed save lost the choice its retry needs (DESIGN.md). Opening now leaves the form alone while a save runs.
+- **Shopping, conflict panel after reconciliation:** a reload that confirmed an unclear reviewed write removed the write but left its comparison open. The panel of that item now closes; panels of other items stay.
+- **Shopping, keeping the current state after a failed write:** "Aktuellen Stand behalten" closed the comparison but kept the definitely failed write, so the row still offered its retry. It now discards that write.
+- **Today, focus on rows without a direct completion:** the quiet refresh tracked focus only on rows with a direct completion. Focus on an "Ansehen" or "Abarbeiten" row now follows its task too, so when that task was completed elsewhere, focus moves to an open task link instead of to its link in the closed done list.
+- **Fuel, currency choice without the browser's list:** without `Intl.supportedValuesOf` the currency choice offered only ten common codes, so a CAD receipt could not be entered. Such browsers now get the free three-letter field again.
+
+Of the fifteen unverified questions, nine repeated round 28 and stay refuted. Of the six new ones, two were defects:
+
+- **Account creation notice:** a second submit while the first ran is ignored by the shared handler, but the users form still took the edited name from it, so the notice could name an account that was not created. The name is now taken only when the form is not busy.
+- **Confirmation helper of the browser checks:** with queued questions the next one opens the same dialog at once, so waiting for a hidden dialog could time out. The helper now waits for the answered question's own `close` event, and the Werkbank check answers three queued questions in turn.
+
+Four were refuted: the shared confirmation dialog exists only in `page.html`, with all its parts; the appearance form needs no dialog around it; the device settings form sends `offline` alone; a refused fuel operation is always `operation.cancel`, so it never reports a saved fill-up.
+
+Checks:
+
+- With only its fix reverted, each new check failed: the appearance test at "opening during the save keeps the choice", the account test at "also after an ignored second submit", the shopping flows step at "Keeping the current state after a failed reviewed write discards that change and its retry", the reconciliation step (with only the panel close reverted) waiting for the comparison to close, the Today flows step with focus on the page body, and the fuel flows step at "the currency stays a free code".
+- The first runs of the shopping steps failed in the check itself: unrouting inside the route handler marked the request handled before it was answered. The handlers now use a once flag and unroute outside.
+- Passed: the `shopping-conflict`, `today-unsent-beyond` and `fuel-capture` flows sections (92 checks), the Werkbank browser check (474 checks, with the queued questions), and `npm test` (738 tests).

@@ -378,6 +378,40 @@ async function checkShoppingConflict(page) {
   await pressed(apple, 'true');
   await page.unroute(checkUrl, lostOnce);
   must(keys.length === 2 && typeof keys[0] === 'string' && keys[0].length > 0 && keys[0] === keys[1], 'The retry from the comparison sends the same key: ' + keys.length);
+  // Found by review: keeping the current state after a definite failure of the reviewed write discards that change, so
+  // the row no longer offers its retry.
+  const retry = page.locator('[data-shopping-retry="' + fixture.items[apple] + '"]'), reopen = page.getByRole('button', {name: 'Geprüft wieder öffnen', exact: true});
+  await open();
+  await change({note: 'Abgelehnt'});
+  await page.waitForTimeout(450);
+  await check(apple).click();
+  await panel.locator('table').waitFor();
+  let refusedUsed = false;
+  const refusedOnce = async route => { if (refusedUsed) return route.continue(); refusedUsed = true; await route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"Service Unavailable"}'}); };
+  await page.route(checkUrl, refusedOnce);
+  await reopen.click();
+  await retry.waitFor({timeout: 10000});
+  await page.unroute(checkUrl, refusedOnce);
+  await page.waitForFunction(() => { const button = [...document.querySelectorAll('#shopping-conflict button')].find(b => b.textContent.trim() === 'Aktuellen Stand behalten'); return button && !button.disabled; });
+  await keepButton.click();
+  await panel.waitFor({state: 'hidden'});
+  await page.waitForFunction(() => !document.querySelector('#shopping-refresh').disabled);
+  must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'true', 'Keeping the current state after a failed reviewed write discards that change and its retry');
+  // Found by review: a reload that confirms an unclear reviewed write closes its comparison.
+  await change({note: 'Bestätigt'});
+  await page.waitForTimeout(450);
+  await check(apple).click();
+  await panel.locator('table').waitFor();
+  let lostUsed = false;
+  const savedButLost = async route => { if (lostUsed) return route.continue(); lostUsed = true; const answer = await route.fetch(); if (!answer.ok()) throw Error('Reviewed write failed on the server: ' + answer.status()); await route.fulfill({status: 504, contentType: 'application/json', body: '{"error":"Gateway Timeout"}'}); };
+  await page.route(checkUrl, savedButLost);
+  await reopen.click();
+  await retry.waitFor({timeout: 10000});
+  await page.unroute(checkUrl, savedButLost);
+  must(await panel.isVisible() && await keepButton.isDisabled(), 'An unclear reviewed write keeps its comparison until the result is known');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await panel.waitFor({state: 'hidden', timeout: 10000});
+  must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'false', 'A reload that confirms the unclear reviewed write closes its comparison');
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.
@@ -504,6 +538,21 @@ async function checkFuelCapture(page) {
   must(await currency.evaluate(el => el.tagName) === 'SELECT' && await currency.inputValue() === 'EUR', 'Currency is a choice that defaults to EUR');
   // Found by review: the choice keeps every ISO currency the browser knows, not only the common ones.
   must(await currency.locator('option[value="AUD"]').count() === 1 && await currency.locator('option[value="CAD"]').count() === 1, 'Currencies beyond the common ones stay available');
+  // Found by review: a browser without its currency list keeps a free ISO code instead of only the common codes.
+  const plain = await page.context().newPage();
+  try {
+    const plainErrors = [];
+    plain.on('pageerror', error => plainErrors.push(String(error)));
+    await plain.addInitScript(() => { delete Intl.supportedValuesOf; });
+    await plain.goto(base + '/m/fuel/workspace/capture');
+    const plainCurrency = plain.locator('form[data-action="fillup.save"] [name=currency_code]');
+    await plainCurrency.waitFor({timeout: 20000});
+    must(await plainCurrency.evaluate(el => el.tagName) === 'INPUT' && await plainCurrency.inputValue() === 'EUR', 'Without the browser\'s currency list the currency stays a free code that defaults to EUR');
+    await plainCurrency.fill('CAD');
+    must(await plainCurrency.inputValue() === 'CAD' && plainErrors.length === 0, 'Without the browser\'s currency list any ISO code can be entered: ' + plainErrors.join(' | '));
+  } finally {
+    await plain.close();
+  }
   // Checked after review: with a currency choice, the amount and unit price labels name no fixed currency.
   must((await form.innerText()).includes('Betrag in der angegebenen Währung') && (await form.innerText()).includes('Preis je Einheit in der angegebenen Währung') && !/(Betrag|Preis je Einheit) in EUR/.test(await form.innerText()), 'Amount labels follow the chosen currency instead of naming EUR');
   await form.locator('[name=fuel_type]').selectOption('diesel');
@@ -1808,6 +1857,29 @@ async function checkTodayUnsentBeyond(page) {
     required[focusRow] = 0;
     await page.waitForTimeout(Math.max(0, 600 - (Date.now() - otherAt)));
     await undo(otherRow).click();
+    await page.locator('#today-refresh').click();
+    await ready();
+    // Found by review: focus on a task row without a direct completion ("Abarbeiten") follows that task too. When the task
+    // was completed elsewhere, a quiet refresh moves focus to an open task link, not to its link in the closed done list.
+    const doneHeld = open[0], linkRow = open[1];
+    required[linkRow] = 1;
+    await page.locator('#today-refresh').click();
+    await ready();
+    const linkOnly = page.locator('#today-tasks li[data-task-id="' + linkRow + '"]');
+    must(await linkOnly.locator('.today-task-verb').count() === 1 && await linkOnly.getByRole('button').count() === 0, 'The task row offers no direct completion');
+    await hold(doneHeld);
+    const doneHeldAt = Date.now();
+    await linkOnly.locator('a').focus();
+    open = open.filter(id => id !== linkRow);
+    done = [...done, linkRow];
+    await visibility('visible');
+    await linkOnly.waitFor({state: 'detached', timeout: 10000});
+    await ready();
+    const linkFocus = await page.evaluate(() => { const el = document.activeElement; return {open: Boolean(el?.closest('#today-tasks')), tag: el?.tagName || '', done: Boolean(el?.closest('#today-completed'))}; });
+    must(linkFocus.open && linkFocus.tag === 'A', 'A quiet refresh after the focused link-only task was completed elsewhere moves focus to an open task link: ' + JSON.stringify(linkFocus));
+    required[linkRow] = 0;
+    await page.waitForTimeout(Math.max(0, 600 - (Date.now() - doneHeldAt)));
+    await undo(doneHeld).click();
     await page.locator('#today-refresh').click();
     await ready();
   } finally {
