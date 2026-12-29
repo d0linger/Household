@@ -115,6 +115,18 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.locator('#cooking-error:not([hidden])').waitFor();
   must(await neverSlip.count()===0&&await page.locator('#cooking-refresh').isVisible()&&await page.locator('#cooking-controls').evaluate(el=>el.disabled),'A refused repeat removes the slip and keeps editing locked until the saved state is loaded');
   await page.locator('#cooking-refresh').click();await settled();must((await state()).state==='active'&&(await page.locator('#cooking-finish-form [name=actual_servings]').inputValue())==='1.500001','The refused finish leaves the session active and keeps the finish draft');
+  // Found by review (CodeRabbit on #68, round 51): a first finish whose success answer cannot be read (null) is unclear,
+  // not confirmed. It offers the same submission, and a refused repeat settles it.
+  await page.getByRole('button',{name:'Abschluss prüfen',exact:true}).click();await page.locator('#cooking-confirm[open]').waitFor();
+  let nullFirstKey='';const nullFirst=route=>{if(route.request().method()!=='POST')return route.continue();nullFirstKey=route.request().headers()['idempotency-key'];return route.fulfill({status:200,contentType:'application/json',body:'null'});};
+  await page.route('**/api/v1/cooking/'+sid,nullFirst);await page.locator('#cooking-confirm-yes').click();await page.waitForFunction(()=>document.querySelector('#cooking-unclear .slip-unclear')||!document.querySelector('#cooking-error').hidden);await page.unroute('**/api/v1/cooking/'+sid,nullFirst);
+  const nullSlip=page.locator('#cooking-unclear .slip-unclear');
+  must(nullFirstKey&&await nullSlip.count()===1&&!(await page.locator('#cooking-error').isVisible()),'A first finish whose success answer cannot be read is unclear and offers the same submission');
+  let refuseNull=true;const refuseNullRepeat=route=>{if(route.request().method()==='POST'&&refuseNull){refuseNull=false;return route.fulfill({status:409,contentType:'application/json',body:'{"error":"Kochsitzung wurde geändert."}'});}return route.continue();};await page.route('**/api/v1/cooking/'+sid,refuseNullRepeat);
+  const nullRepeat=page.waitForRequest(request=>request.url()===base+'/api/v1/cooking/'+sid&&request.method()==='POST');await nullSlip.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();const nullRepeated=await nullRepeat;
+  must(nullRepeated.headers()['idempotency-key']===nullFirstKey,'Its repeat sends the same submission');
+  await page.locator('#cooking-error:not([hidden])').waitFor();await page.unroute('**/api/v1/cooking/'+sid,refuseNullRepeat);
+  await page.locator('#cooking-refresh').click();await settled();must((await state()).state==='active'&&(await page.locator('#cooking-finish-form [name=actual_servings]').inputValue())==='1.500001','The settled unreadable finish leaves the session active and keeps the finish draft');
   await page.getByRole('button',{name:'Abschluss prüfen',exact:true}).click();await page.locator('#cooking-confirm[open]').waitFor();
   must(await page.locator('#cooking-confirm').evaluate(el=>el.classList.contains('review-slip'))&&(await page.locator('#cooking-confirm-rows').innerText()).includes('1,500001'),'The finish confirmation is a review slip with the exact servings');
   let lostKey='',lostBody='';await page.route('**/api/v1/cooking/'+sid,async route=>{if(route.request().method()!=='POST')return route.continue();lostKey=route.request().headers()['idempotency-key'];lostBody=route.request().postData();const actual=await route.fetch();if(!actual.ok())throw Error('Finish request itself failed: '+actual.status());await route.fulfill({status:504,contentType:'application/json',body:'{"error":"Gateway Timeout"}'});},{times:1});
@@ -126,6 +138,18 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.waitForFunction(()=>document.querySelector('#cooking-unclear .slip-unclear button')?.getAttribute('aria-busy')!=='true');
   must(await unclear.count()===1&&await page.locator('#cooking-controls').evaluate(el=>el.disabled)&&(await page.locator('#cooking-error').innerText()).includes('Die erste Übermittlung bleibt unklar.'),'A failed repeat keeps the unclear finish, its slip and the lock');
   await page.unroute('**/api/v1/cooking/'+sid,failOnce);
+  // Found by review (CodeRabbit on #68, round 51): a repeat whose success answer cannot be read (null) settles nothing
+  // either. The slip keeps the stored request, so its next repeat sends it again with the same key and body.
+  let nullKey='',answerNull=true;const nullOnce=route=>{if(route.request().method()==='POST'&&answerNull){answerNull=false;nullKey=route.request().headers()['idempotency-key'];return route.fulfill({status:200,contentType:'application/json',body:'null'});}return route.continue();};await page.route('**/api/v1/cooking/'+sid,nullOnce);
+  const nulled=page.waitForResponse(response=>response.url().endsWith('/api/v1/cooking/'+sid)&&response.request().method()==='POST'&&response.status()===200);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await nulled;
+  await page.waitForFunction(()=>document.querySelector('#cooking-unclear .slip-unclear button')?.getAttribute('aria-busy')!=='true');
+  must(nullKey===lostKey&&await unclear.count()===1&&await page.locator('#cooking-controls').evaluate(el=>el.disabled),'A repeat whose success answer cannot be read keeps the unclear finish, its slip and the lock');
+  await page.unroute('**/api/v1/cooking/'+sid,nullOnce);
+  let failNext=true;const failNextOnce=route=>{if(route.request().method()==='POST'&&failNext){failNext=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"synthetic outage"}'});}return route.continue();};await page.route('**/api/v1/cooking/'+sid,failNextOnce);
+  const resent=page.waitForRequest(request=>request.url().endsWith('/api/v1/cooking/'+sid)&&request.method()==='POST',{timeout:5000}).catch(()=>null);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();const resentRequest=await resent;
+  await page.waitForFunction(()=>document.querySelector('#cooking-unclear .slip-unclear button')?.getAttribute('aria-busy')!=='true');
+  must(resentRequest&&resentRequest.headers()['idempotency-key']===lostKey&&resentRequest.postData()===lostBody&&await unclear.count()===1,'After an answer that could not be read, the slip still repeats the stored request with the same key and body');
+  await page.unroute('**/api/v1/cooking/'+sid,failNextOnce);
   // The repeat is answered, but the reload after it fails once: the outcome is settled, so no slip with a dead repeat remains.
   // Found by review: the settled repeat hides the earlier "still unclear" error before it reloads.
   let dropReload=true,errorAtReload=null;const dropOnce=async route=>{if(route.request().method()==='GET'&&dropReload){dropReload=false;errorAtReload=await page.locator('#cooking-error').isVisible();return route.abort('failed');}return route.continue();};await page.route('**/api/v1/cooking/'+sid,dropOnce);
