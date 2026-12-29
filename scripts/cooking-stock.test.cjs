@@ -12,3 +12,25 @@ test('the consumption review warns from the refreshed lot',()=>{
  assert.ok(match,'the review reads the refreshed lot and computes its warning');
  assert.equal(match[1],'lot','the warning uses the refreshed lot');
 });
+// Found by review: a refresh on a later household day warns about lots that became overdue since they were listed, so
+// it reads the current day together with the lot states.
+test('refreshing the stock review reads the current household day',async()=>{
+ const vm=require('node:vm');
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../internal/web/static/cooking-stock.js'),'utf8');
+ const start=source.indexOf("$('#cs-refresh').addEventListener");
+ const end=source.indexOf('}));',source.indexOf('Gesamtentnahme erneut prüfen',start))+4;
+ assert.ok(start>=0&&end>start,'the refresh handler exists');
+ let handler;const urls=[];
+ const context={
+  $:()=>({addEventListener:(type,fn)=>{handler=fn;}}),work:fn=>fn(),retain(){},path:'/api/v1/cooking/history/h/stock',
+  lotStates:new Map([['lot-1',{id:'lot-1',priority_date:'2026-12-24'}]]),draft:new Map([['ingredient',{product:{id:'product-1'}}]]),
+  lotToday:'2026-12-24',preview:null,review:null,rows:()=>[{}],show(){},showReview(){},status(){},renderReceipt(){},_householdText_cooking_stock_js:text=>text,
+  api:async url=>{urls.push(url);if(url.startsWith('/api/v1/pantry/lots/'))return{lot:{id:'lot-1',priority_date:'2026-12-24'}};if(url.startsWith('/api/v1/pantry/priority'))return{records:[],today:'2026-12-25'};return{source:{ingredients:[{}]}};},
+  Promise,encodeURIComponent
+ };
+ vm.createContext(context);
+ vm.runInContext(source.slice(start,end),context);
+ await handler();
+ assert.equal(context.lotToday,'2026-12-25','the refresh reads the current household day');
+ assert.ok(urls.some(url=>url==='/api/v1/pantry/priority?product=product-1&cursor='),'the day comes from the priority list of a chosen product');
+});

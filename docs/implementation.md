@@ -4240,3 +4240,15 @@ Checks:
 - The new conflict step passed, and with only the shopping fix reverted it failed with "Neither conflict choice is offered while the reviewed write saves".
 - One full run of the shopping sections failed once in `shopping-undo`: the undo button read its text with a height of 0. It passed twice alone. The likely cause is in the check: a locator resolves the element before it evaluates, so a quiet reload that replaced the row in between left a detached button. The check now looks up and measures the button in one page call; the cause was not reproduced on demand.
 - Passed: every shopping section of the flows check, twice, and `npm test` (733 tests).
+
+## Werkbank redesign: review round 26 (2026-12-29)
+
+The local CodeRabbit review of 135361e, against `dev` at 013c28f, found two defects:
+
+- **Cooking stock, household day after a refresh:** refreshing the stock review reloaded the lot states but kept the household day from when the lots were listed, so after midnight a lot due the previous day got no overdue warning. The refresh now reads the current day from the priority list of a chosen product together with the lot states; lots due today stay unmarked as before.
+- **Shopping flows check, scan inside the undo window:** the axe scan and screenshot of a held row ran before the undo press, so a slow scan could use up the ten-second window and fail a correct page. They now use the next held item, whose window only has to expire, with focus kept on its undo for the expiry check.
+
+Checks:
+
+- The new cooking-stock test failed with only its fix reverted.
+- Passed: the cooking stock browser check (38 checks), the `shopping-undo` flows section (18 checks) and `npm test` (734 tests).

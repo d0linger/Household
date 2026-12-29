@@ -123,10 +123,7 @@ async function checkShoppingUndo(page) {
   must(undoShape && undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
   must(await check(brot).evaluate(el => el === document.activeElement), 'Focus stays on the checked item');
   must(await page.locator('#shopping-message button').count() === 0 && (await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.'), 'The status only announces; undo is no longer a detached message button');
-  await axe(page, 'shopping row held in place, desktop de');
-  await shot(page, 'shopping-undo-held-desktop-de');
-  // A person's next tap on the same item comes later than the 400 ms double-tap guard after the confirmed check; the
-  // scan and screenshot above take no fixed minimum time.
+  // A person's next tap on the same item comes later than the 400 ms double-tap guard after the confirmed check.
   await page.waitForTimeout(Math.max(0, 450 - (Date.now() - checkedAt)));
   await undo(brot).click();
   await pressed(brot, 'false');
@@ -136,6 +133,10 @@ async function checkShoppingUndo(page) {
   await check(milch).click();
   await pressed(milch, 'true');
   await undo(milch).focus();
+  // The scan and screenshot of a held row use this item, whose window only has to expire: a slow scan cannot make the
+  // undo above fail, and focus stays on its undo for the expiry check.
+  await axe(page, 'shopping row held in place, desktop de');
+  await shot(page, 'shopping-undo-held-desktop-de');
   await page.waitForFunction(id => document.querySelector('[data-shopping-item="' + id + '"]')?.closest('.shopping-completed'), fixture.items[milch], {timeout: 14000});
   must(await undo(milch).count() === 0, 'After about 10 s the row moves to the completed list without its undo');
   must(await page.evaluate(() => Boolean(document.activeElement?.dataset.shoppingCheck)), 'Focus on an expired undo moves to an item, never to the page');
