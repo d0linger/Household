@@ -594,15 +594,23 @@ async function checkFuelCapture(page) {
   must(await form.locator('[name=total_minor]').inputValue() === '' && await form.locator('[name=total_minor]').getAttribute('placeholder') === 'berechnet: 63,81', 'The derived field stays empty for the server and shows the value as a placeholder');
   const odometer = form.locator('[name=odometer]');
   await odometer.fill('');
+  // Found by review: an open currency code entry decides the currency. An invalid code is a problem of its own, not a
+  // silent fallback to the choice's previous currency.
+  await currency.selectOption({label: 'Andere Währung …'});
+  await otherCode.fill('12');
   await form.locator('button[type=submit]').click();
   const summary = form.locator('[data-fm-problems]');
   await summary.waitFor();
   must(await summary.evaluate(el => document.activeElement === el), 'The error summary takes focus');
   must(await page.locator('#fm-error').isHidden(), 'Nothing is reported at the page top');
+  const codeProblem = summary.getByRole('link', {name: 'Währung: Drei Buchstaben eingeben, zum Beispiel ATS.', exact: true});
+  must(await codeProblem.count() === 1 && await otherCode.getAttribute('aria-invalid') === 'true' && await page.locator('#fm-review').isHidden() && await currency.inputValue() === 'EUR', 'An invalid currency code blocks the review as a problem of its own: ' + await summary.innerText());
   const link = summary.getByRole('link', {name: 'Kilometerstand fehlt.', exact: true});
   must(await link.count() === 1, 'The summary links the missing odometer reading');
   await shot(page, 'fuel-error-summary-desktop-de');
   await axe(page, 'fuel capture error summary, desktop de');
+  await currency.selectOption('EUR');
+  must(await otherCode.isHidden() && await otherCode.inputValue() === '' && await otherCode.getAttribute('aria-invalid') === null && await form.locator('#' + await otherCode.getAttribute('id') + '-error').count() === 0 && await currency.inputValue() === 'EUR', 'Choosing a listed currency closes the code entry and its problem');
   await link.click();
   must(await odometer.evaluate(el => document.activeElement === el) && await odometer.getAttribute('aria-invalid') === 'true', 'The link focuses the marked field');
   await odometer.fill(reading);
