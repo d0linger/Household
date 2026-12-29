@@ -4361,3 +4361,20 @@ Checks:
 
 - With only its fix reverted, each new test failed: the replace question at "nothing is fetched or saved after a device change", the reconnect question because the settled connection was reset.
 - Passed: the shopping extensions browser check (offline copies and push device) and `npm test`.
+
+## Werkbank redesign: review round 33 (2026-12-29)
+
+The local CodeRabbit review of 55a4e0b, against `dev` at 013c28f, reported one verified finding and thirteen it could not verify. The verified finding was a defect:
+
+- **Documents, the message of a saved change:** a reload after a saved rule (and every `refreshReview()`) replaced "Vorgang gespeichert." with the hidden "Aktueller Stand geladen." on the rules, processing, deadlines and integrations panes, so the save was confirmed only to screen readers. A reload that carries a saved change now shows its message visibly; an ordinary reload stays quiet.
+
+Of the thirteen questions, one pointed at a timing gap in the flows check:
+
+- **Shopping undo after a lost check:** the check clicked the undo as soon as the reload showed it, without waiting past shopping's 400 ms double-tap guard as the earlier undo step does. It now waits 450 ms after the settled check, like that step.
+
+The rest were refuted: the confirmation dialog in `page.html` has the title, description, `#confirm-delete` and a `data-close` button `HouseholdConfirm` needs; every `acceptConfirmations` caller installs it on a new context before the first navigation; finance's only `closeEditor` caller awaits it through `run()`; the finance check's device zone (America/New_York) differs from the synthetic household's default zone (Europe/Vienna); an unreadable checkout answer carries no status, which `HouseholdPending.outcome` counts as unclear; Today's server refuses a write after a role change and the refusal is handled like any other. Repeats of earlier rounds: the flows check's session handoff, preferences sent without a theme, the fuel `current_selection`, the consumed lot's priority fields, and the repurchase zone note and its English entry.
+
+Checks:
+
+- With only its fix reverted, the new documents test failed at "the saved change stays visible".
+- Passed: the shopping-undo flows section twice in a row and `npm test`. The documents browser check runs in CI only.

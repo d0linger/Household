@@ -145,10 +145,13 @@ async function checkShoppingUndo(page) {
   await page.route('**/' + fixture.items[butter] + '/actions/check', lost);
   await check(butter).click();
   await page.waitForFunction(() => (document.querySelector('#shopping-message')?.textContent || '').includes('Vielleicht schon gespeichert'));
+  const lostAt = Date.now();
   await page.unroute('**/' + fixture.items[butter] + '/actions/check', lost);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await undo(butter).waitFor({timeout: 8000});
   must(await row(butter).evaluate(el => !el.closest('.shopping-completed')), 'A lost check that a reload confirms stays in place with its undo');
+  // Found by review: like the undo above, the tap comes after the 400 ms double-tap guard of the settled check.
+  await page.waitForTimeout(Math.max(0, 450 - (Date.now() - lostAt)));
   await undo(butter).click();
   await pressed(butter, 'false');
   await page.setViewportSize(phone);
