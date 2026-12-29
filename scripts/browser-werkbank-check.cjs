@@ -731,9 +731,15 @@ async function checkTodayCompletion(browser, adminPage) {
     const run = Date.now().toString(36);
     const boot = await api(page, 'GET', '/api/v1/core/bootstrap');
     let today = await facts();
-    // Leftovers of interrupted runs would push the new chores past Today's six rows.
+    // Today lists at most six open tasks of this member, earliest due first, ties in random id order. Any open task there,
+    // a leftover of an interrupted run or (found by review) one an earlier check in the full suite left in this shared
+    // household, could push a new chore past the six rows, so every task Today lists is skipped first.
     const skip = item => api(page, 'POST', '/api/v1/chores/occurrences/' + item.id, {generation: today.tasks.generation, version: item.version, action: 'skip'});
-    for (const item of today.tasks?.items || []) if (item.title.startsWith('Werkbank Aufgabe ') && Number.isInteger(item.version)) await skip(item);
+    for (let pass = 0; pass < 10 && (today.tasks?.items || []).some(item => Number.isInteger(item.version)); pass++) {
+      for (const item of today.tasks.items) if (Number.isInteger(item.version)) await skip(item);
+      today = await facts();
+    }
+    must(!(today.tasks?.items || []).length, 'Setup starts with no open task on Today: ' + (today.tasks?.items || []).map(item => item.title).join(', '));
     const create = async (title, checklist = []) => {
       // The series decoder wants every field, as the chores workspace sends them. The areas view also names the
       // generation, so the setup works on builds whose Today API does not carry it yet.
@@ -952,8 +958,11 @@ async function checkTodayCompletion(browser, adminPage) {
     const context = await browser.newContext({viewport: viewports.desktop, colorScheme: 'light', serviceWorkers: 'block', ...(shared ? {storageState: handoff} : {})});
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
-      if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort(); }
-      return route.continue();
+      // A request a page-level route of a step has already answered (or one whose page closed) cannot be continued
+      // here; that is expected and must not end the run. Any other failure is reported.
+      const settle = failure => { if (!/already handled|closed/i.test(String(failure?.message))) report.errors.push('Route ' + url.pathname + ': ' + String(failure?.message || failure)); };
+      if (url.origin !== target.origin) { report.externalRequests.push(url.href); return route.abort().catch(settle); }
+      return route.continue().catch(settle);
     });
     const page = await context.newPage();
     page.on('pageerror', error => report.errors.push(String(error)));

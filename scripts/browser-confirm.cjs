@@ -22,7 +22,8 @@ async function answerConfirm(page, accept, expectedTitle) {
     return id;
   });
   await dialog.locator(accept ? '#confirm-delete' : '[data-close],[data-confirm-cancel]').click();
-  await page.waitForFunction(id => window.__householdConfirmClosed?.has(id), token, {timeout: 30000})
+  // An answer that navigates replaces the document, and with it the dialog: a new document has no token set at all.
+  await page.waitForFunction(id => !window.__householdConfirmClosed || window.__householdConfirmClosed.has(id), token, {timeout: 30000})
     .catch(() => { throw Error('The answered confirmation did not close: ' + title); });
   return title;
 }

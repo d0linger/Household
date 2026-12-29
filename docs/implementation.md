@@ -4411,3 +4411,19 @@ Checks:
 
 - With only its fix reverted, each new test failed: the chores test at "refused with 409", the cooking test at "a settled finish shows no repeat error".
 - Passed: the chores workspace, cooking, Werkbank and theme browser checks, the fuel-capture, shopping-conflict and today-unsent-beyond flows sections (all answering confirmations through the changed helper), and `npm test`.
+
+## Werkbank redesign: review round 36 (2026-12-29)
+
+The local CodeRabbit review of 7d6e090, against `dev` at 013c28f, reported no verified finding and twenty-one questions it could not verify. Two pointed at gaps in the browser checks, not in the application:
+
+- **Werkbank check, Today's six rows in the full suite:** the setup skipped only leftovers of its own earlier runs. Today lists at most six open tasks of the member, earliest due first, with ties in random id order, and in CI every suite component shares one household; the chores workspace check runs just before. One open task left there could push one of the five asserted chores past the six rows at random. Local runs start from a fresh database, so they could not show it. The setup now skips every open task Today lists (bounded passes) and asserts that Today starts empty.
+- **Confirmation helper, an answer that navigates:** the close token lives on the page's `window`; an accepted question that loads another document would leave the wait polling a document without it. A document without the token set now counts as closed, because the dialog went with the old document.
+
+Found while proving the first point: the chained run (Werkbank, chores workspace, Werkbank again) ended the second Werkbank run with an uncaught `route.continue: Route is already handled!` from the check's catch-all context route, which met a request a step's page-level route had already answered. That route now tolerates exactly that (and a closed page); any other routing failure is recorded and fails the check through its page-error assertion.
+
+The rest were refuted: `security.js` dispatches `household:security-saved` on the form itself (bubbling, cancelable), where `security-users.js` listens; the tray's appearance form needs no dialog to save; `HouseholdPending.outcome` returns nothing for 409, so shopping shows the comparison; the item detail comes from the same record builder whose product and replacement maps the merge preview reads, and list rows used `variant(row.product)` before this branch; the synthetic household's zone is Europe/Vienna, so neither America/Toronto nor UTC applies to the flows steps; `slipUnclear` removes its notice when the repeat returns true. Repeats of earlier rounds: preferences sent without a theme (twice), the tray's backdrop guards, the unchecked item's hidden icon, the confirmation dialog's single cancel button, `HouseholdPending.busy` with no control, the finance zone note and `acceptConfirmations` order, refused fuel operations, the consumed lot's priority fields, and `HouseholdZone.note` and `.suffix`.
+
+Checks:
+
+- Passed twice in a row: the Werkbank, chores workspace, Werkbank (again) and theme browser checks chained on one database, so the second Werkbank setup met the tasks the chores check left, as in the CI suite.
+- Passed: the fuel-capture and shopping-conflict flows sections (confirmations through the changed helper) and `npm test`.
