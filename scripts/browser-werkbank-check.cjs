@@ -737,14 +737,30 @@ async function checkTodayCompletion(browser, adminPage) {
     };
     const [undoTitle, expiryTitle, retryTitle, logoutTitle, linkTitle, leaveTitle] = ['Rückgängig', 'Ablauf', 'Erneut', 'Abmelden', 'Link', 'Verlassen'].map(name => `Werkbank Aufgabe ${name} ${run}`);
     const stepsTitle = `Werkbank Aufgabe Pflicht ${run}`;
-    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle]) await create(title);
+    // Screenshots and axe scans of held rows use chores of their own: a slow scan may use up the ten-second window, and
+    // the timed assertions must not depend on how long it took.
+    const viewTitle = `Werkbank Aufgabe Ansicht ${run}`;
+    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle, viewTitle]) await create(title);
     await create(stepsTitle, [{key: '', title: 'Pflichtschritt', required: true}]);
     today = await facts();
     const byTitle = Object.fromEntries((today.tasks?.items || []).map(item => [item.title, item]));
     await page.goto(base + '/');
     await ready();
-    sends.length = 0; // setup writes (leftover skips) are not Today's
-    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle]) must(await row(title).count() === 1, 'Today lists the new chore ' + title + ' (at most six open tasks)');
+    for (const title of [undoTitle, expiryTitle, retryTitle, logoutTitle, viewTitle]) must(await row(title).count() === 1, 'Today lists the new chore ' + title + ' (at most six open tasks)');
+    // A held row for the screenshot and the axe scan. Its own window may expire during the scan; then it is saved,
+    // and the facts and the page are read again before the timed checks.
+    const pictured = async (title, name) => {
+      await hold(title);
+      await shot(page, name);
+      await axe(page, name.replaceAll('-', ' '));
+      if (await undoButton(title).count()) { await undoButton(title).click(); await completeButton(title).waitFor(); }
+    };
+    await pictured(viewTitle, 'today-held-completion');
+    today = await facts();
+    for (const item of today.tasks?.items || []) byTitle[item.title] = item;
+    await page.goto(base + '/');
+    await ready();
+    sends.length = 0; // setup writes (leftover skips, the pictured chore) are not Today's
     must(await row(undoTitle).evaluate(li => li.matches('.today-task-direct') && li.children[0].tagName === 'A' && li.children[1].matches('.today-task-control') && !li.children[0].querySelector('button')), 'A simple chore row keeps its link and its action side by side');
     must(await completeButton(undoTitle).count() === 1 && (await completeButton(undoTitle).textContent()).trim() === 'Erledigt', 'A simple chore offers "Erledigt" on Today');
     must(await row(stepsTitle).locator('button').count() === 0 && (await row(stepsTitle).locator('.today-task-verb').textContent()) === 'Abarbeiten', 'A chore with an open required step offers no direct completion, only "Abarbeiten"');
@@ -768,8 +784,6 @@ async function checkTodayCompletion(browser, adminPage) {
     await page.locator('#today-refresh').click();
     await ready();
     must(await undoButton(expiryTitle).count() === 1, 'A refresh during the window keeps the held row and its "Rückgängig"');
-    await shot(page, 'today-held-completion');
-    await axe(page, 'today held completion');
     must(sends.length === 0, 'Nothing is sent while "Rückgängig" is offered');
     // A second chore held shortly before the first saves keeps focus through the settle load.
     await page.waitForTimeout(Math.max(0, heldAt + 7000 - Date.now()));
@@ -878,15 +892,21 @@ async function checkTodayCompletion(browser, adminPage) {
     await ready();
     await saved(hiddenTitle, byTitle[hiddenTitle].id);
 
-    // German held rows on phones.
+    // German held rows on phones, each on a chore of its own (see pictured above).
+    const phoneTitles = {390: `Werkbank Aufgabe Telefon 390 ${run}`, 320: `Werkbank Aufgabe Telefon 320 ${run}`};
+    for (const title of Object.values(phoneTitles)) await create(title);
+    today = await facts();
+    for (const item of today.tasks?.items || []) byTitle[item.title] = item;
+    await page.goto(base + '/');
+    await ready();
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 760});
-      await hold(phoneTitle);
+      const title = phoneTitles[width];
+      await hold(title);
       must(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `The held row fits ${width}px`);
       await shot(page, `today-held-completion-${width}`);
       if (width === 320) await axe(page, 'today held completion 320');
-      await undoButton(phoneTitle).click();
-      await completeButton(phoneTitle).waitFor();
+      if (await undoButton(title).count()) { await undoButton(title).click(); await completeButton(title).waitFor(); }
     }
 
     // English labels and the phone layout ("Erledigt" is "Completed" throughout the English interface).
@@ -902,11 +922,14 @@ async function checkTodayCompletion(browser, adminPage) {
     must((await undo.textContent()).trim() === 'Undo' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'English Today offers "Undo" and the held row fits the phone width');
     await shot(page, 'today-held-completion-phone-en');
     await axe(page, 'today held completion phone en');
-    await page.waitForTimeout(450);
-    await undo.click();
-    await row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}).waitFor();
+    // The window may have ended during the scan; the English undo is only cleaned up while it is still offered.
+    if (await undo.count()) {
+      await page.waitForTimeout(450);
+      await undo.click();
+      await row(phoneTitle).getByRole('button', {name: `Mark ${phoneTitle} as completed`, exact: true}).waitFor();
+    }
     today = await facts();
-    for (const item of today.tasks.items) if ([phoneTitle, stepsTitle].includes(item.title)) await skip(item);
+    for (const item of today.tasks.items) if ([phoneTitle, stepsTitle, viewTitle, ...Object.values(phoneTitles)].includes(item.title)) await skip(item);
     await setLocale(page, 'de');
   } finally {
     await context.close();

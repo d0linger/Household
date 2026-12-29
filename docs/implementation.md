@@ -4198,3 +4198,18 @@ Checks:
 
 - The extended offline test and the new finance test failed with only their fixes reverted.
 - Passed: the finance (302 checks), chores (83 checks) and shopping extensions browser checks, and `npm test` (732 tests).
+
+## Werkbank redesign: review round 23 (2026-12-29)
+
+The local CodeRabbit review of 7f081e6, against `dev` at 013c28f, found three defects:
+
+- **Today browser check, scans inside the undo window:** the screenshot and axe scans of held rows ran during the live ten-second window, before "nothing was sent" and the undo press, so a slow scan could make a correct page fail. Pausing the page clock is not safe, because axe-core uses page timers. The screenshots and scans now hold chores of their own, whose windows may expire without affecting any assertion; the facts and the page are read again before the timed checks.
+- **Shopping, reconciliation while quick-add holds the list:** a check write that succeeded while quick-add held the list cleared the owed reconciliation although the reload did not run, and a refused add did not reload either, so the progress count stayed stale until the next poll. The reconciliation now stays owed while a write is saving or quick-add holds the list, and whichever settles last runs it.
+- **Offline shopping list, remembered view after a reset:** `lock()` reset the workspace but kept the view a failed focus check remembered, so a later check could show an emptied copy view. `lock()` now forgets it.
+
+Checks:
+
+- The new offline unit test failed with only its fix reverted.
+- The flows section `shopping-reconcile` gained a quick-add case and passed (8 checks); with only the shopping fix reverted it failed with 0 reloads. The first run of the new case failed because its route was used up by an earlier request to the same path; the route now holds only the add.
+- Passed: the Werkbank browser check with the reworked Today section (472 checks, 56 axe scans) and `npm test` (733 tests).
+- Passed: every shopping section of the Werkbank flows check, and the shopping extensions browser check.

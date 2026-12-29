@@ -1133,8 +1133,8 @@ async function checkShoppingStaleRow(page) {
 // estimate, order). It runs as soon as the other write settles, also when that one fails, instead of waiting for the
 // next poll; the failed write keeps its retry.
 async function checkShoppingReconcile(page) {
-  const suffix = Date.now().toString(36), slow = 'Reis ' + suffix, quick = 'Nudeln ' + suffix;
-  const fixture = await shoppingList(page, 'Werkbank Abgleich ' + suffix, [{name: slow}, {name: quick}]);
+  const suffix = Date.now().toString(36), slow = 'Reis ' + suffix, quick = 'Nudeln ' + suffix, beans = 'Bohnen ' + suffix;
+  const fixture = await shoppingList(page, 'Werkbank Abgleich ' + suffix, [{name: slow}, {name: quick}, {name: beans}]);
   const {check, open} = shoppingPage(page, fixture);
   await open();
   const url = id => '**/api/v1/m/shopping/items/' + id + '/actions/check';
@@ -1154,6 +1154,34 @@ async function checkShoppingReconcile(page) {
   page.off('response', count);
   must(reloads >= 1, 'A failed last write still runs the reconciliation the earlier success owed: ' + reloads + ' reloads');
   must(await page.locator('[data-shopping-retry="' + fixture.items[slow] + '"]').count() === 1, 'The failed write keeps its retry through the reconciliation');
+  // Found by review: a write that succeeds while quick-add holds the list keeps the reconciliation owed; it runs when
+  // quick-add settles, also when the add is refused.
+  let releaseBeans, releaseAdd;
+  const heldBeans = new Promise(resolve => { releaseBeans = resolve; }), heldAdd = new Promise(resolve => { releaseAdd = resolve; });
+  const lateBeans = async route => { await heldBeans; await route.continue().catch(() => {}); };
+  let addHeld = false;
+  const refusedAdd = async route => { if (route.request().method() !== 'POST' || addHeld) return route.continue(); addHeld = true; await heldAdd; await route.fulfill({status: 400, contentType: 'application/json', body: JSON.stringify({error: 'Name ist ungültig.'})}).catch(() => {}); };
+  await page.route(url(fixture.items[beans]), lateBeans, {times: 1});
+  await page.route('**/api/v1/m/shopping/items', refusedAdd);
+  await check(beans).click();
+  await page.locator('#shopping-quick-add [name=name]').fill('Brot ' + suffix);
+  await page.waitForTimeout(300);
+  if (await page.locator('#shopping-add').isVisible()) await page.locator('#shopping-add').click(); else await page.getByRole('button', {name: 'Als Text', exact: true}).click();
+  await page.waitForFunction(() => document.querySelector('#shopping-add')?.disabled === true);
+  const beansSaved = page.waitForResponse(response => response.url().endsWith('/' + fixture.items[beans] + '/actions/check') && response.request().method() === 'POST');
+  releaseBeans();
+  await beansSaved;
+  await page.waitForFunction(id => !document.querySelector('[data-shopping-item="' + id + '"].is-pending'), fixture.items[beans]);
+  let owed = 0;
+  const countOwed = response => { if (new URL(response.url()).pathname === '/api/v1/shopping/lists/' + fixture.list + '/items' && response.request().method() === 'GET') owed++; };
+  page.on('response', countOwed);
+  releaseAdd();
+  await page.locator('#shopping-quick-add .form-error:not(.reference-error):not([hidden])').waitFor({timeout: 10000});
+  await page.waitForTimeout(1500);
+  page.off('response', countOwed);
+  await page.unroute('**/api/v1/m/shopping/items', refusedAdd);
+  must(addHeld, 'The add request was held and refused');
+  must(owed >= 1, 'A refused add runs the reconciliation a write owed while quick-add held the list: ' + owed + ' reloads');
 }
 
 async function checkShoppingWriteOrder(page) {

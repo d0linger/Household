@@ -360,3 +360,19 @@ test('a focus check keeps the view through a failed render and checks the lease 
  leaseValid=true;context.revalidate();await settle();
  assert.deepEqual({renders,library:sections['so-library'].hidden},{renders:2,library:false},'A valid lease brings the library back without opening the copy');
 });
+// Found by review: lock() resets the workspace, so it also forgets the view a failed focus check kept. A later check
+// then does not bring back an emptied copy view.
+test('locking the offline workspace forgets the remembered view',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const lock=source.find(line=>line.trimStart().startsWith('function lock(){++sequence'));assert.ok(lock,'lock exists');
+ const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
+ const sections={'so-selection':{hidden:true},'so-library':{hidden:true},'so-view':{hidden:true}};const blank={replaceChildren(){},textContent:'',value:'',checked:false};
+ const context={lease:'lease',snapshot:{id:'copy'},items:[],selected:new Map(),client:{current:{}},sequence:1,blockedAuthority:false,restoreView:[sections['so-view']],navigator:{onLine:false},D:{valid:async()=>{}},U:{error:Error},
+  panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id]||blank,readCopies:async()=>{},fresh(){},message(){},_householdText_shopping_offline_js:text=>text,
+  render:async()=>{sections['so-view'].hidden=false;},action:async fn=>{try{await fn();}catch{}}};
+ vm.createContext(context);vm.runInContext(lock+'\n'+revalidate+'\nthis.lock=lock;this.revalidate=revalidate;',context);
+ context.lock();
+ assert.equal(context.restoreView,null,'lock() forgets the remembered view');
+ context.revalidate();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(sections['so-view'].hidden,true,'a later focus check does not bring back the emptied copy view');
+});

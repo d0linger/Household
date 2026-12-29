@@ -244,6 +244,9 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
     conflict.focus();
   }
   // Each item saves on its own (F-N04): other items stay usable while one write is pending.
+  // The quiet reconciliation after writes (progress, estimate, order) runs only when no write is saving and quick-add
+  // does not hold the list; otherwise it stays owed, and whoever settles last runs it.
+  function reconcile(){if(busy||saving()){reconcileOwed=true;return;}reconcileOwed=false;void load(false,true,true);}
   async function toggle(row,checked,{retry=false}={}) {
     const held=writes.get(row.id);
     if(held?.state==='saving')return;
@@ -278,14 +281,14 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
       announce(newer?_householdText_shopping_js("Änderungen im Haushalt wurden übernommen."):write.checked?_householdText_shopping_js("Artikel erledigt."):_householdText_shopping_js("Artikel wieder geöffnet."));
       // One quiet reconciliation once the last write has settled (progress, estimate, order). With another write still
       // saving, it is owed and runs when that one settles, also if it fails.
-      if(!saving()){reconcileOwed=false;void load(false,true,true);}else reconcileOwed=true;
+      reconcile();
     }catch(error){
       // A write that was once unclear stays unclear through a failed resend: it may already be saved.
       const outcome=globalThis.HouseholdPending?.outcome(error);if(outcome==='unclear')write.unclear=true;
       if(outcome){const shown=write.unclear?'unclear':outcome;write.state=shown;render();announce(write.name+': '+HouseholdPending.label(shown));}
       else{writes.delete(row.id);render();if(error.status===409)await showConflict(write.row||row,write.checked);else announce(error.message+_householdText_shopping_js(" Änderung wurde nicht bestätigt."));}
     }
-    finally{if(resetRequested&&!saving()){reconcileOwed=false;void load();}else if(reconcileOwed&&!saving()){reconcileOwed=false;void load(false,true,true);}schedule();}
+    finally{if(resetRequested&&!saving()&&!busy){reconcileOwed=false;void load();}else if(reconcileOwed)reconcile();schedule();}
   }
   if(form){
     const input=form.elements.name,preview=$('#shopping-parse'),addButton=$('#shopping-add'),applyButton=$('#shopping-apply-parse'),textButton=$('#shopping-plain-text');let suggestion=null,pending=null;
@@ -335,7 +338,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         await mutate(form.action,data,0,pending.key);pending=null;
         const unchanged=JSON.stringify(formState())===before;
         if(unchanged){form.reset();recognise();$('#shopping-details').open=false;}
-        busy=false;await load(true);announce(unchanged?_householdText_shopping_js("Artikel hinzugefügt."):_householdText_shopping_js("Artikel hinzugefügt. Deine inzwischen geänderte Eingabe bleibt erhalten."));
+        busy=false;if(!saving())reconcileOwed=false;await load(true);announce(unchanged?_householdText_shopping_js("Artikel hinzugefügt."):_householdText_shopping_js("Artikel hinzugefügt. Deine inzwischen geänderte Eingabe bleibt erhalten."));
         if(unchanged&&$('#shopping-entry').open)input.focus();
       }
       catch(error){
@@ -345,7 +348,7 @@ const _householdText_shopping_js = (source, ...args) => { const i18n = globalThi
         errorBox.hidden=false;errorBox.focus();
       }
       // An unclear add reloads quietly, so an item that did arrive shows up in the list.
-      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested)void load();else if(unclear)void load(false,true,true);schedule();}
+      finally{busy=false;for(const button of buttons)button.disabled=false;refresh.disabled=false;more.disabled=false;previous.disabled=false;render();if(resetRequested){reconcileOwed=false;void load();}else if(unclear){reconcileOwed=false;void load(false,true,true);}else if(reconcileOwed)reconcile();schedule();}
     }
   }
   mode.addEventListener('change',()=>{completedOpen=!mode.checked;if(mode.checked){if($('#shopping-entry'))$('#shopping-entry').open=false;$('#shopping-filter-panel').open=false;}render();});
