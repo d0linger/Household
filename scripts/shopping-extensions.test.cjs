@@ -304,9 +304,10 @@ test('a replayed device reload keeps the failure of the action it waited for',as
 test('a focus check keeps the offline library open after leaving a copy',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const revalidate=source.find(line=>line.trimStart().startsWith('function revalidate('));assert.ok(revalidate,'revalidate exists');
- const sections={'so-library':{hidden:false},'so-view':{hidden:true}};
+ // The list selection can be visible next to either; render() does not manage it, so it comes back in both cases.
+ const sections={'so-selection':{hidden:false},'so-library':{hidden:false},'so-view':{hidden:true}};
  for(const viewing of [false,true]){
-  sections['so-library'].hidden=viewing;sections['so-view'].hidden=!viewing;let renders=0;
+  sections['so-selection'].hidden=false;sections['so-library'].hidden=viewing;sections['so-view'].hidden=!viewing;let renders=0;
   const context={lease:'lease',snapshot:{id:'copy'},client:{current:{}},sequence:1,blockedAuthority:false,restoreView:null,navigator:{onLine:false},D:{valid:async()=>{}},U:{error:Error},
    panel:{querySelectorAll:()=>Object.values(sections)},$:id=>sections[id],readCopies:async()=>{},fresh(){},_householdText_shopping_offline_js:text=>text,
    render:async()=>{renders++;sections['so-library'].hidden=true;sections['so-view'].hidden=false;},
@@ -315,6 +316,7 @@ test('a focus check keeps the offline library open after leaving a copy',async()
   context.revalidate();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(renders,viewing?1:0,viewing?'an open copy renders again':'the library does not reopen the copy');
   assert.equal(sections['so-library'].hidden,viewing);assert.equal(sections['so-view'].hidden,!viewing);
+  assert.equal(sections['so-selection'].hidden,false,'the list selection stays visible'+(viewing?' next to the copy':''));
  }
 });
 // Found by review: a focus check that fails keeps the view it hid, so the next successful check brings the copy back

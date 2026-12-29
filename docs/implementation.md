@@ -4185,3 +4185,16 @@ Checks:
 
 - The confirmation test passed, failed with the confirmation fix reverted, and failed with only its open-dialog guard removed, which lets a late `close` answer the next question.
 - Passed: the Werkbank browser check with the stricter tray check (463 checks, 56 axe scans) and `npm test` (731 tests).
+
+## Werkbank redesign: review round 22 (2026-12-29)
+
+The local CodeRabbit review of e91e72d, against `dev` at 013c28f, found three defects:
+
+- **Offline shopping list, list selection after a focus check:** when a saved copy was open next to the list selection, a successful check on return to the page rendered the copy again but left the selection hidden. The sections that `render()` does not manage now come back with the copy, after a check that the view is still current.
+- **Finance, double discard question:** with unsaved inputs, opening an entry action asked "discard?" in `openAction` and again in `openEntry`. Entry actions now go to `openEntry` before the outer question, after the basic checks, so it asks once.
+- **Chores browser check:** the refused-retry step compared the two idempotency keys without requiring a key, so two missing keys would have passed. It now requires a nonempty key.
+
+Checks:
+
+- The extended offline test and the new finance test failed with only their fixes reverted.
+- Passed: the finance (302 checks), chores (83 checks) and shopping extensions browser checks, and `npm test` (732 tests).
