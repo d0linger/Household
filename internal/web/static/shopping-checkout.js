@@ -31,7 +31,7 @@ if(typeof document!=='undefined')(() => {
   // A civil date such as "2026-12-24" reads "24.12.2026" or "24 Dec 2026".
   const civilDay=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))&&globalThis.HouseholdI18n?HouseholdI18n.date(value+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value??'');
   const url='/api/v1/shopping/lists/'+root.dataset.list+'/checkout',draft=new Map();
-  let source,position=0,busy=false,pending,unclear=false,receiptRows=[];
+  let source,position=0,busy=false,pending,unclear=false,reread=false,receiptRows=[];
   const node=(tag,text,className)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;};
   function say(text,focus=false){$('#checkout-message').textContent=text;if(focus)$('#checkout-message').focus();}
   async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data){const error=Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)error.status=response.status;throw error;}if(!response.ok){const error=Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));error.status=response.status;throw error;}return data;}
@@ -155,7 +155,7 @@ if(typeof document!=='undefined')(() => {
   async function load(){
     if(busy)return;retain();busy=true;$('#checkout-refresh').disabled=true;
     try{
-      const result=await request(url);if(result.completed){completed(completedView(result.completed));return;}
+      const result=await request(url);if(result.completed){const view=completedView(result.completed);reread=false;completed(view);return;}
       if(root.dataset.canWrite!=='true'){say(_householdText_shopping_checkout_js("Zum Abschließen ist eine Schreibberechtigung erforderlich."));return;}
       if(!result.items.length){retain();source=result;position=0;$('#checkout-editor').hidden=true;$('#checkout-review').hidden=true;$('#checkout-completed').hidden=true;$('#checkout-changes').hidden=true;say(_householdText_shopping_checkout_js("Die Liste enthält keine Positionen mehr. Über „Zur Liste“ neue Artikel ergänzen."),true);return;}
       receiptRows=await request('/api/v1/m/shopping/lists/'+root.dataset.list+'/attachments');
@@ -165,6 +165,9 @@ if(typeof document!=='undefined')(() => {
       if(!confirmForm.elements.received_on.value)confirmForm.elements.received_on.value=result.today;
       confirmForm.elements.received_on.max=result.today;
       say(draft.size?_householdText_shopping_checkout_js("Aktueller Vergleich geladen. Dein Entwurf bleibt erhalten; jede Position erneut prüfen."):_householdText_shopping_checkout_js("Für jede Position eine Entscheidung treffen."));show();
+      // The current comparison is installed and shown: a review locked after a refused repeat (sendPending) is released.
+      // A reload that fails before this point (the receipt list, for example) keeps it locked.
+      if(reread){reread=false;lockConfirm(false);}
     }catch(error){say(error.message+_householdText_shopping_checkout_js(" Deine Eingaben bleiben erhalten."),true);}finally{busy=false;$('#checkout-refresh').disabled=false;}
   }
   fields.decision.addEventListener('change',decision);
@@ -204,9 +207,13 @@ if(typeof document!=='undefined')(() => {
       // Once an answer was lost, a failed retry settles nothing either: the slip and the lock stay until a definite answer.
       const outcome=error.unreadable?'unclear':globalThis.HouseholdPending?.outcome(error);
       if(outcome==='unclear'||unclear&&outcome==='failed'){if(!unclear){unclear=true;HouseholdPending.slipUnclear($('#checkout-review'),()=>sendPending());}return false;}
+      // A refused repeat says nothing about the first submission, which may be saved: write permission and the module
+      // generation are checked before the saved answer is looked up. The review stays locked until the current checkout
+      // is read (load).
+      if(unclear){unclear=false;reread=true;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Die erste Übermittlung kann gespeichert sein. Lade den aktuellen Vergleich, bevor du weitermachst."),true);return true;}
       unclear=false;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);return true;
     }
-    finally{busy=false;if(!unclear)lockConfirm(false);}
+    finally{busy=false;if(reread)$('#checkout-refresh').disabled=false;else if(!unclear)lockConfirm(false);}
   }
   void load();
 })();

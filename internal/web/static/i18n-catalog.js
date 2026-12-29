@@ -225,6 +225,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   " Die bisherige Auswahl bleibt erhalten.": " Your previous selection is retained.",
   " Die bisherige Auswahl bleibt erhalten. Entfernte Chargen aus der Auswahl nehmen und erneut prüfen.": " Your previous selection is retained. Remove unavailable batches from the selection and review again.",
   " Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal.": " The first submission is still unclear. Repeat it again in a moment.",
+  " Die erste Übermittlung kann gespeichert sein. Lade den aktuellen Vergleich, bevor du weitermachst.": " The first submission may be saved. Load the current comparison before you continue.",
   " Die manuelle Portionsmenge bleibt maßgeblich.": " The manually entered servings remain authoritative.",
   " Diese Menge wird für die Mahlzeit verwendet.": " This quantity will be used for the meal.",
   " Dieselbe Buchung erneut prüfen.": " Check the same posting again.",
