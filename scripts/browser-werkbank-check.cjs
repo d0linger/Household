@@ -572,7 +572,7 @@ async function checkAccountTray(page) {
       const fit = await control.evaluate(node => {
         const rect = node.getBoundingClientRect(), dialog = node.closest('dialog');
         const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        return {height: rect.height, inside: rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth, uncovered: Boolean(hit && node.contains(hit)), sideways: dialog.scrollWidth - dialog.clientWidth};
+        return {height: rect.height, inside: rect.left >= 0 && rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth, uncovered: Boolean(hit && node.contains(hit)), sideways: dialog.scrollWidth - dialog.clientWidth};
       });
       must(fit.height >= 44 && fit.inside && fit.uncovered && fit.sideways <= 1, 'Tray control reachable at ' + width + 'px: ' + selector + ' ' + JSON.stringify(fit));
     }

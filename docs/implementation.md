@@ -4173,3 +4173,15 @@ Checks:
 - After the confirmation fix, these browser checks passed: Werkbank (463 checks, 56 axe scans), every Werkbank flows section, finance (302 checks) and shopping extensions. Documents needs `/usr/bin/pdftoppm` and pantry extensions a real staging product code; neither is available on this Windows machine, so they run only in CI.
 - Quick validation (gofmt, unit, lint, integration vet, Linux vet and unit, migration checksums, actionlint) passed.
 - Several local browser runs stopped before any check because the fixture's audit-trigger setup exceeded its two-minute migration budget on a loaded machine; they were rerun.
+
+## Werkbank redesign: review round 21 (2026-12-29)
+
+The local CodeRabbit review of bb9ae7b, against `dev` at 013c28f, found two weaknesses in tests:
+
+- **Tray reachability:** the Werkbank browser check tested a tray control's top, bottom and right edges but not its left edge, so a control shifted left past the viewport could pass. The check now includes the left edge.
+- **Confirmation unit test:** the stand-in dialog delivered its late `close` event by timer, so the test did not guarantee that the event had arrived before checking that it leaves the next question open. Close events now wait in an explicit queue that the test delivers.
+
+Checks:
+
+- The confirmation test passed, failed with the confirmation fix reverted, and failed with only its open-dialog guard removed, which lets a late `close` answer the next question.
+- Passed: the Werkbank browser check with the stricter tray check (463 checks, 56 axe scans) and `npm test` (731 tests).

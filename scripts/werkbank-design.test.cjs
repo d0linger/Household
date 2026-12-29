@@ -445,7 +445,10 @@ test('the shared confirmation settles when its dialog closes, not when the close
   const title = element(), body = element(), accept = element(), dismiss = element(), dialog = element();
   dialog.open = false;
   dialog.showModal = () => { if (dialog.open) throw Error('InvalidStateError: the dialog is already open'); dialog.open = true; };
-  dialog.close = () => { if (!dialog.open) return; dialog.open = false; setTimeout(() => dialog.dispatch('close')); };
+  // Close events wait in an explicit queue, like the browser's later task, and the test delivers them.
+  const pendingClose = [];
+  dialog.close = () => { if (!dialog.open) return; dialog.open = false; pendingClose.push(() => dialog.dispatch('close')); };
+  const drain = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
   dialog.contains = () => false;
   dialog.querySelector = selector => ({'#confirm-dialog-title': title, '#confirm-dialog-description': body, '#confirm-delete': accept, '[data-close],[data-confirm-cancel]': dismiss})[selector];
   // Escape: a cancel event, then the browser closes the dialog unless the event was prevented.
@@ -453,21 +456,23 @@ test('the shared confirmation settles when its dialog closes, not when the close
   const context = {window: {}, document: {getElementById: () => dialog, activeElement: null, body: {}}, HTMLElement: function HTMLElement() {}, setTimeout, Promise, _householdText_app_js: text => text};
   vm.createContext(context);
   vm.runInContext(source.slice(start, end + 6), context);
-  const flush = () => new Promise(resolve => setImmediate(resolve));
   let first;
   context.window.HouseholdConfirm({title: 'Eins?'}).then(answer => { first = answer; });
-  await flush();
+  await drain();
   assert.equal(dialog.open, true, 'the first question opens');
   escape();
   let second;
   context.window.HouseholdConfirm({title: 'Zwei?'}).then(answer => { second = answer; });
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  await drain();
+  assert.equal(pendingClose.length, 1, 'the close event of the first question is still pending');
   assert.equal(first, false, 'Escape settles the first question before its close event arrives');
   assert.equal(dialog.open, true, 'the next question opens at once');
   assert.equal(title.textContent, 'Zwei?');
-  await flush();
+  pendingClose.shift()();
+  await drain();
   assert.equal(second, undefined, 'a late close event of the first question does not answer the second');
+  assert.equal(dialog.open, true, 'the second question stays open after that event');
   accept.dispatch('click');
-  await flush();
+  await drain();
   assert.equal(second, true, 'the second question takes its own answer');
 });
