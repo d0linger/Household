@@ -5140,7 +5140,7 @@ Checks run on 31e935e. `go vet`, the Go unit tests and ten of the integration te
 - The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans with no violation, no external request and no page error. Push was disabled, as in CI, so the unit and integration tests above are the proof for the push changes.
 - Gemini did not run.
 
-## Werkbank redesign: round 67, a connect that checks the subscription before it stages (2026-12-30)
+## Werkbank redesign: round 67, a connect that checks the subscription before it stages, and the flows check's focus read (2026-12-30)
 
 Part A's hosted review of round 66 (8e7acae) opened one thread:
 
@@ -5161,4 +5161,20 @@ Checks run on 30a1a51:
   One of them, the removal's bound raised to 2,000 seconds, failed its test, but its real timer kept the test process open. The proof runner now stops a proof's process tree after four minutes and counts only a failure that the tests had already reported, as it did for this one.
 - A local CodeRabbit deep review of 30a1a51 against 13cb419 found nothing in its 2 files and asked no question.
 - No Go file changed, so the Go checks and the integration tests were not rerun. CI runs them. No browser check drives a push connect, because push is disabled in the local and CI stacks.
+- Gemini did not run.
+
+### The flows check's failure in round 66's CI
+
+Round 66's CI on 13cb419 failed "Browser baseline" and "BrowserAccessibility" in the Werkbank flows check's undo flow, with "Focus stays on the checked item". The Werkbank browser check before it had passed (476 checks, 56 axe scans).
+
+- **The check read a replaced button (check fixed in 4064980).** The check found the item's check button with a locator and then evaluated whether it held focus. Playwright looks the element up and evaluates it in two steps. A list refresh between them, such as the reload after the write, replaces the row. The page moves focus to the new button in the same task (`focusPosition()` and `restorePosition()` in `render()`), so the check read the removed button. The page did not lose focus: `restorePosition()` moves focus to another element only when the item's button is disabled or in a closed group, and neither applies here.
+- The undo flow failed once in twelve local runs, while the revert proofs loaded the CPU. Twenty more runs with a focus log did not fail: eight with the browser's CPU throttled four times, and twelve while seven cores were loaded. A small page showed the mechanism: it replaces a focused button every 2 ms and moves focus to the replacement. In 400 reads, the locator read a non-focused button 390 times, and one page call that reads the focused element never did.
+- The undo flow and the conflict flow, whose assertion after the comparison closes has the same form, now read in one page call whether the focused element is that item's check button. The assertion requires what it required before. The undo flow already read the undo button's shape in one page call for the same reason.
+
+Checks run on 4064980:
+
+- The Werkbank flows check passed in full: 374 checks, 32 axe scans.
+- The undo and conflict flows passed six more times in a row while seven cores were loaded, with 39 checks and 4 axe scans each.
+- `npm test` passed 778 tests, including the quality tools' test that reads the flows check, and `node --check` passed on the flows check.
+- A local CodeRabbit deep review of the change against c4bf3fe found nothing in its one file and asked no question.
 - Gemini did not run.
