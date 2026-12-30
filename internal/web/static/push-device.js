@@ -145,20 +145,22 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
     await discard(asked);await load();if(!same(scope(current.context),own)||current.vapid_key_id!==keyID)throw U.error('AUTH',_householdText_push_device_js("Anmeldung oder Geräteschlüssel wurde geändert. Erneut ausdrücklich verbinden."));subscription=null;}
    const admitted=serial,registration=await bounded(navigator.serviceWorker.ready,_householdText_push_device_js("Service Worker ist noch nicht bereit."));
    // The record is staged in the same hold of the connection lock (exclusive) that settles the connection, so a tab
-   // refused the lock writes nothing, and the attempt holding the lock keeps its ticket. The hold stages only under the
-   // serial read here, where the record was staged before the hold until round 65: a revocation since then stops it
-   // before anything is written (a reconnect's own discard above revokes as well, and comes before). The connection is
-   // settled only while the staged record is still the stored one. The browser's subscription is read again there: one
-   // read before is adopted only while it is still that one, and a subscribe runs only where none was read and none has
-   // appeared, so the hold removes only a subscription it made: when a removal or a reset replaced the record during the
-   // subscribe, before the lock is released. Another tab stages and adopts only after that hold, from what is then
+   // refused the lock writes nothing, and the attempt holding the lock keeps its ticket. The hold first reads the
+   // browser's subscription again: one read before is adopted only while it is still that one, and a subscribe runs
+   // only where none was read and none has appeared. A connect that finds it changed, because another tab connected or
+   // removed the device since, stops before it stages, so that tab's record stays as it is. The hold stages only under
+   // the serial read here, checked before and after that read, where the record was staged before the hold until
+   // round 65: a revocation since then stops it before anything is written (a reconnect's own discard above revokes as
+   // well, and comes before). The connection is settled only while the staged record is still the stored one, so the
+   // hold removes only a subscription it made: when a removal or a reset replaced the record during the subscribe,
+   // before the lock is released. Another tab stages and adopts only after that hold, from what is then
    // current; one that stages while this registration is still under way replaces its ticket, so the local
    // confirmation below refuses and the status says that the outcome is uncertain. Only a revocation learnt of after the
    // hold releases the subscription held, made or adopted, while it is still the current one: a reset never waits for
    // the lock and may have missed it.
    const existing=subscription;let key=null;
    if(!existing){const encoded=current.application_server_key.replace(/-/g,'+').replace(/_/g,'/');key=Uint8Array.from(atob(encoded+'='.repeat((4-encoded.length%4)%4)),ch=>ch.charCodeAt(0));if(key.length!==65||key[0]!==4)throw U.error('FORMAT',_householdText_push_device_js("Öffentlicher Geräteschlüssel ist ungültig."));}
-   const held=await bounded(exclusive(async()=>{if(serial!==admitted)throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));const ticket=await stage(own,current.vapid_key_id);if(!await staged(ticket))throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));const found=await nativeSubscription();if(existing||found){if(!existing||!found||found.endpoint!==existing.endpoint)throw U.error('STALE',_householdText_push_device_js("Gerätestand wurde geändert."));return {ticket,subscription:found};}const value=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});if(!await staged(ticket)){if(!await value.unsubscribe().catch(()=>false))throw U.error('DEVICE',_householdText_push_device_js("Verspätete Browserverbindung konnte nicht entfernt werden."));throw U.error('STALE',_householdText_push_device_js("Verspätete Browserverbindung wurde verworfen."));}return {ticket,subscription:value};}),_householdText_push_device_js("Browserverbindung nicht bestätigt."),15000);
+   const held=await bounded(exclusive(async()=>{if(serial!==admitted)throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));const found=await nativeSubscription();if((existing||found)&&(!existing||!found||found.endpoint!==existing.endpoint))throw U.error('STALE',_householdText_push_device_js("Gerätestand wurde geändert."));if(serial!==admitted)throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));const ticket=await stage(own,current.vapid_key_id);if(!await staged(ticket))throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));if(existing)return {ticket,subscription:found};const value=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});if(!await staged(ticket)){if(!await value.unsubscribe().catch(()=>false))throw U.error('DEVICE',_householdText_push_device_js("Verspätete Browserverbindung konnte nicht entfernt werden."));throw U.error('STALE',_householdText_push_device_js("Verspätete Browserverbindung wurde verworfen."));}return {ticket,subscription:value};}),_householdText_push_device_js("Browserverbindung nicht bestätigt."),15000);
    const pendingTicket=held.ticket;subscription=held.subscription;
    if(pendingTicket.serial!==serial){await release(subscription);throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));}
    // The registration names the revision of this device's connection as the list showed it ('' where it showed none),
