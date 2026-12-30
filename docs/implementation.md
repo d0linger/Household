@@ -5139,3 +5139,62 @@ Checks run on 31e935e. `go vet`, the Go unit tests and ten of the integration te
 - Local CodeRabbit deep reviews: 966cc30 against 7ec6bb7 found the gap and asked the question in the first item. fbc4c6a against 966cc30 found nothing in its 7 files, and 31e935e against fbc4c6a found nothing in its 1 file; neither asked a question.
 - The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans with no violation, no external request and no page error. Push was disabled, as in CI, so the unit and integration tests above are the proof for the push changes.
 - Gemini did not run.
+
+## Werkbank redesign: round 67, a connect that checks the subscription before it stages, a reconnect that asks for device categories again, and the flows check's focus read (2026-12-30)
+
+Part A's hosted review of round 66 (8e7acae) opened one thread:
+
+- **A refused connect replaced another tab's registration (Minor, thread; fixed).** Since round 66 a connect staged its record in its hold before it read the browser's subscription again. Suppose another tab connected while this one waited for the service worker. This tab then replaced the other tab's registered record with a pending one, found the other tab's subscription, and stopped with "Gerätestand wurde geändert." The record stayed pending with an empty subscription id, so the service worker refused notifications until a status check or a reconnect. The hold now reads the subscription first and stops before it stages when the subscription changed. It checks the serial again after that read, so a revocation during the read stops it before anything is written as well.
+
+Checks run on 30a1a51:
+
+- `npm test` passed 778 tests.
+  - The connect test's cases assert the new order: the subscription is read before the record is staged. A subscription that appeared, went or was replaced stops the connect with nothing staged. A revocation during the read stops it before the stage, both for a fresh connect and for one that reuses a subscription.
+  - The two-tab test asserts that the other tab's stored record stays as it is.
+
+  Both localization checks passed, and `node --check` passed on the changed script.
+- 108 revert proofs each failed the tests with only their change made:
+  - round 66's 106, four of them with their anchors moved to the new hold;
+  - the hold staging before its read, as in round 66;
+  - the hold without its serial check after the read.
+
+  One of them, the removal's bound raised to 2,000 seconds, failed its test, but its real timer kept the test process open. The proof runner now stops a proof's process tree after four minutes and counts only a failure that the tests had already reported, as it did for this one.
+- A local CodeRabbit deep review of 30a1a51 against 13cb419 found nothing in its 2 files and asked no question.
+- No Go file changed, so the Go checks and the integration tests were not rerun. CI runs them. No browser check drives a push connect, because push is disabled in the local and CI stacks.
+- Gemini did not run.
+
+### The flows check's failure in round 66's CI
+
+Round 66's CI on 13cb419 failed "Browser baseline" and "BrowserAccessibility" in the Werkbank flows check's undo flow, with "Focus stays on the checked item". The Werkbank browser check before it had passed (476 checks, 56 axe scans).
+
+- **The check read a replaced button (check fixed in 4064980).** The check found the item's check button with a locator and then evaluated whether it held focus. Playwright looks the element up and evaluates it in two steps. A list refresh between them, such as the reload after the write, replaces the row. The page moves focus to the new button in the same task (`focusPosition()` and `restorePosition()` in `render()`), so the check read the removed button. The page did not lose focus: `restorePosition()` moves focus to another element only when the item's button is disabled or in a closed group, and neither applies here.
+- The undo flow failed once in twelve local runs, while the revert proofs loaded the CPU. Twenty more runs with a focus log did not fail: eight with the browser's CPU throttled four times, and twelve while seven cores were loaded. A small page showed the mechanism: it replaces a focused button every 2 ms and moves focus to the replacement. In 400 reads, the locator read a non-focused button 390 times, and one page call that reads the focused element never did.
+- The undo flow and the conflict flow, whose assertion after the comparison closes has the same form, now read in one page call whether the focused element is that item's check button. The assertion requires what it required before. The undo flow already read the undo button's shape in one page call for the same reason.
+
+Checks run on 4064980:
+
+- The Werkbank flows check passed in full: 374 checks, 32 axe scans.
+- The undo and conflict flows passed six more times in a row while seven cores were loaded, with 39 checks and 4 axe scans each.
+- `npm test` passed 778 tests, including the quality tools' test that reads the flows check, and `node --check` passed on the flows check.
+- A local CodeRabbit deep review of the change against c4bf3fe found nothing in its one file and asked no question.
+- Gemini did not run.
+
+### Part B's review of round 66
+
+Part B's hosted review of round 66 (12d2105) generated no actionable comments and opened no thread. The Change Stack's security architecture review raised one concern:
+
+- **A reconnect kept the device's category consent across a withdrawal (Medium, security, inferred; fixed).** Round 66 keeps a withdrawn connection for ten minutes, so that a stale registration finds it and is refused. A registration that reconnected the device within that window reused the row, and with it the device's notification categories and their consent cutoff (`notification_device_preferences`, keyed by the connection's id). The device could therefore receive categories enabled before the withdrawal without a new decision. Before round 66, housekeeping deleted a withdrawn row at its next pass, and its categories with it. `Register` now turns the device's categories off when it reconnects a connection that was already disabled, withdrawn or retired: `enabled` false, no activation date and the version bumped. Only a new decision in Notifications starts a new consent interval. Queued deliveries for the connection then fail their consent check at send time, which compares the device category's version and activation. A connection that is still active when the registration arrives keeps its categories, because the registration renews it. On its next save of such a category the Notifications page gets 409, reloads the device's categories and says that the device's permission changed. `docs/shopping-extension-api.md` documents the rule.
+
+The Change Stack's merge risk names the changed retention as the reason for its rating, with no open defect.
+
+Checks run on 7259f89:
+
+- All 12 push integration tests passed on a task-owned PostgreSQL database, including the new `TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff`. A run of all 67 push and notification integration tests was still under way when this record was written, so it is not counted here; CI runs them as well.
+- Four revert proofs each failed the new test with only their change made, on a fresh task database each:
+  - the reconnect keeping the categories;
+  - a renewal of an active connection turning them off;
+  - the reset without its version bump;
+  - the flag taken from a retirement by this registration instead of the stored state.
+- `go vet` with the integration and testtools tags and `gofmt` passed. golangci-lint v2.16.0 in Linux found no issue in `internal/webpush` and `internal/web`. The push unit tests passed.
+- A local CodeRabbit deep review of the change against 1a9f88e found nothing. Its one unverified question was whether the version bump keeps the Notifications page from turning the category on again. The page answers the 409 by reloading the device's categories and applying the current state, and the notification settings browser check covers that conflict path, so nothing changed.
+- Gemini did not run.

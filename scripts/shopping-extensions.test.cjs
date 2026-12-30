@@ -760,16 +760,16 @@ test('a connect settles its subscription under the connection lock and a stale o
  const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('try{'));
  assert.ok(start>=0&&stop>start,'connect and its subscribe exist');
  const key=Buffer.from([4,...Array(64).fill(7)]).toString('base64url'),S={endpoint:'https://push.invalid/s'};
- for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after','appeared','reused','reused, gone','reused, replaced','reused, removed before','reused, after','reused, revoked during the read','refused','revoked before the hold','reconnected']){
+ for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after','appeared','reused','reused, gone','reused, replaced','reused, removed before','reused, after','reused, revoked during the read','revoked during the read','refused','revoked before the hold','reconnected']){
   const calls=[],answers=when.endsWith('removed before')?[false]:when.startsWith('during')?[true,false]:[true,true];let held=false;
-  const reads=when==='reconnected'?[S,null]:when==='appeared'?[null,S]:when==='reused'||when==='reused, after'||when==='reused, revoked during the read'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S]:[null,null];
+  const reads=when==='reconnected'?[S,null]:when==='appeared'?[null,S]:when==='reused'||when==='reused, after'||when==='reused, revoked during the read'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S,S]:[null,null];
   const made={endpoint:'https://push.invalid/new',unsubscribe:async()=>{calls.push('unsubscribe '+(held?'locked':'unlocked'));if(when==='during, not removed')throw Error('push service');return when!=='during, not confirmed';}};
   const revoke=()=>{context.serial++;context.ticket=null;};
   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],listedAt:Date.now(),status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
    fingerprint:async()=>'asked',inspect:async()=>when.startsWith('reused')?{owner:{u:1},vapid_key_id:'k1'}:when==='reconnected'?{owner:false,vapid_key_id:'old'}:null,bounded:promise=>promise,atob,
    stage:async()=>{calls.push('stage '+(held?'locked':'unlocked'));return {serial:context.serial};},
    HouseholdConfirm:async()=>{calls.push('confirm');return true;},discard:async()=>{calls.push('discard');context.serial++;return true;},
-   nativeSubscription:async()=>{calls.push('read '+(held?'locked':'unlocked'));if(held&&when==='reused, revoked during the read')revoke();return reads.shift()??null;},
+   nativeSubscription:async()=>{calls.push('read '+(held?'locked':'unlocked'));if(held&&when.endsWith('revoked during the read'))revoke();return reads.shift()??null;},
    staged:async()=>{calls.push('staged '+(held?'locked':'unlocked'));return answers.shift();},
    U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
    navigator:{serviceWorker:{ready:Promise.resolve({pushManager:{subscribe:async()=>{calls.push('subscribe '+(held?'locked':'unlocked'));return made;}}})}},
@@ -779,20 +779,21 @@ test('a connect settles its subscription under the connection lock and a stale o
   vm.createContext(context);
   vm.runInContext(lines.slice(start,stop).join('\n')+'\n return subscription;}\nthis.connect=connect;',context);
   let outcome;try{outcome=(await context.connect('granted')).endpoint;}catch(error){outcome=error.code+': '+error.message;}
-  const before=['read unlocked','stage locked','staged locked'],read=[...before,'read locked'],checked=[...read,'subscribe locked','staged locked'];
-  if(when==='fresh'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,checked,'the record is confirmed and the subscription read again under the lock before the subscribe, and the record after it');}
-  if(when==='removed before'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,before,'a record replaced before the subscribe subscribes nothing');}
-  if(when==='appeared'){assert.equal(outcome,'STALE: Gerätestand wurde geändert.');assert.deepEqual(calls,read,'a subscription that appeared since the first read is not subscribed over');}
-  if(when==='reused'){assert.equal(outcome,S.endpoint);assert.deepEqual(calls,read,'the subscription read before is adopted under the lock while it is still that one');}
-  if(when==='reused, gone'||when==='reused, replaced'){assert.equal(outcome,'STALE: Gerätestand wurde geändert.',when);assert.deepEqual(calls,read,'a subscription gone or replaced since the first read is not adopted');}
-  if(when==='reused, removed before'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,before,'a record replaced before the lock adopts nothing');}
+  const looked=['read unlocked','read locked'],adopted=[...looked,'stage locked','staged locked'],checked=[...adopted,'subscribe locked','staged locked'];
+  if(when==='fresh'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,checked,'the subscription is read again under the lock before the record is staged and confirmed, then the subscribe, and the record after it');}
+  if(when==='removed before'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,adopted,'a record replaced before the subscribe subscribes nothing');}
+  if(when==='appeared'){assert.equal(outcome,'STALE: Gerätestand wurde geändert.');assert.deepEqual(calls,looked,'a subscription that appeared since the first read is neither subscribed over nor staged over');}
+  if(when==='reused'){assert.equal(outcome,S.endpoint);assert.deepEqual(calls,adopted,'the subscription read before is adopted under the lock while it is still that one');}
+  if(when==='reused, gone'||when==='reused, replaced'){assert.equal(outcome,'STALE: Gerätestand wurde geändert.',when);assert.deepEqual(calls,looked,'a subscription gone or replaced since the first read is not adopted, and nothing is staged');}
+  if(when==='reused, removed before'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,adopted,'a record replaced after it was staged adopts nothing');}
   if(when==='during'){assert.equal(outcome,'STALE: Verspätete Browserverbindung wurde verworfen.');assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a record replaced during the subscribe removes the new subscription under the lock');}
   if(when.startsWith('during, not')){assert.equal(outcome,'DEVICE: Verspätete Browserverbindung konnte nicht entfernt werden.',when);assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a late subscription that was not removed is not reported as discarded');}
   if(when==='after'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,[...checked,'release https://push.invalid/new'],'a stale subscription is released, not unsubscribed blindly');}
   if(when==='refused'){assert.equal(outcome,'DEVICE: Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.');assert.deepEqual(calls,['read unlocked'],'a connect refused the lock stages nothing');}
   if(when==='revoked before the hold'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,['read unlocked'],'a revocation before the hold stops the connect before its record is staged');}
   if(when==='reconnected'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,['read unlocked','confirm','discard',...checked.slice(1)],'the reconnect\'s own discard does not stop the connect it belongs to');}
-  if(when==='reused, after'||when==='reused, revoked during the read'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.',when);assert.deepEqual(calls,[...read,'release '+S.endpoint],'an adopted subscription is released after a revocation while it is still current');}
+  if(when==='reused, after'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,[...adopted,'release '+S.endpoint],'an adopted subscription is released after a revocation while it is still current');}
+  if(when.endsWith('revoked during the read')){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.',when);assert.deepEqual(calls,looked,'a revocation while the hold reads the subscription stops the connect before its record is staged, and it releases nothing it neither made nor adopted');}
  }
 });
 
@@ -927,10 +928,12 @@ test('a tab never removes a subscription another tab made or adopted',async()=>{
   assert.equal(await tab(),S.endpoint,'the newer tab adopts the current subscription');
   assert.equal(shared.current,S);assert.deepEqual(shared.removed,[]);assert.equal(shared.subscribes,1,'the newer tab subscribes nothing');
  }
- {// A tab that read no subscription finds one another tab made since: it subscribes nothing, so a record replaced at
-  // the same time cannot make it remove that subscription.
+ {// A tab that read no subscription finds one another tab made since. It stops before it stages, so the other tab's
+  // stored record stays as it is (in round 66 it was replaced by a pending one first), and it subscribes nothing, so a
+  // record replaced at the same time cannot make it remove that subscription.
   const {shared,S,tab}=browser();assert.equal(await tab(),S.endpoint);
   assert.equal(await tab({reads:[null],during:()=>{shared.revision++;}}),'STALE: Gerätestand wurde geändert.');
+  assert.equal(shared.revision,1,'the refused tab leaves the other tab\'s stored record as it is');
   assert.equal(shared.current,S,'the other tab\'s subscription stays');assert.deepEqual(shared.removed,[]);assert.equal(shared.subscribes,1);
  }
 });

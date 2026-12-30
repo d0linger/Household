@@ -95,7 +95,11 @@ function shoppingPage(page, fixture) {
   const row = name => page.locator('[data-shopping-item="' + fixture.items[name] + '"]');
   const pressed = (name, value) => page.waitForFunction(({id, value}) => document.querySelector('[data-shopping-check="' + id + '"]')?.getAttribute('aria-pressed') === value, {id: fixture.items[name], value});
   const open = async () => { await page.goto(base + '/m/shopping/lists/' + fixture.list); await page.locator('[data-shopping-check]').first().waitFor(); };
-  return {check, row, pressed, open};
+  // Whether the item's check button holds focus, read in one page call: a list refresh may replace the row between a
+  // locator's lookup and its evaluation, and the replaced (detached) button it then reads is never the focused one,
+  // though the page has moved focus to the new button.
+  const focused = name => page.evaluate(id => document.activeElement?.dataset.shoppingCheck === id, fixture.items[name]);
+  return {check, row, pressed, open, focused};
 }
 
 // Item 8: a checked row stays in place for about 10 s with its own "Rückgängig".
@@ -103,7 +107,7 @@ async function checkShoppingUndo(page) {
   const suffix = Date.now().toString(36);
   const names = ['Brot', 'Milch', 'Butter'].map(name => name + ' ' + suffix);
   const fixture = await shoppingList(page, 'Werkbank Rückgängig ' + suffix, names.map(name => ({name, group_name: 'Frisch'})));
-  const {check, row, pressed, open} = shoppingPage(page, fixture);
+  const {check, row, pressed, open, focused} = shoppingPage(page, fixture);
   const writes = [];
   page.on('request', request => { if (request.method() === 'POST' && request.url().includes('/actions/check')) writes.push({id: new URL(request.url()).pathname.split('/')[6], body: JSON.parse(request.postData() || '{}')}); });
   await open();
@@ -122,7 +126,7 @@ async function checkShoppingUndo(page) {
     return el ? {text: el.textContent.trim(), height: el.getBoundingClientRect().height, connected: el.isConnected} : null;
   }, {id: fixture.items[brot], label: brot + ': Abhaken rückgängig machen'});
   must(undoShape && undoShape.text === 'Rückgängig' && undoShape.height >= 44, 'The row offers its own 44px "Rückgängig" named after the item: ' + JSON.stringify(undoShape));
-  must(await check(brot).evaluate(el => el === document.activeElement), 'Focus stays on the checked item');
+  must(await focused(brot), 'Focus stays on the checked item');
   must(await page.locator('#shopping-message button').count() === 0 && (await page.locator('#shopping-message').textContent()).startsWith('Artikel erledigt.'), 'The status only announces; undo is no longer a detached message button');
   // A person's next tap on the same item comes later than the 400 ms double-tap guard after the confirmed check.
   await page.waitForTimeout(Math.max(0, 450 - (Date.now() - checkedAt)));
@@ -314,7 +318,7 @@ async function checkShoppingConflict(page) {
   const suffix = Date.now().toString(36);
   const apple = 'Äpfel ' + suffix;
   const fixture = await shoppingList(page, 'Werkbank Konflikt ' + suffix, [{name: apple, note: 'alt'}]);
-  const {check, pressed, open} = shoppingPage(page, fixture);
+  const {check, pressed, open, focused} = shoppingPage(page, fixture);
   const change = data => page.evaluate(async ({id, data}) => {
     const boot = await fetch('/api/v1/core/bootstrap').then(r => r.json()), item = await fetch('/api/v1/m/shopping/items/' + id).then(r => r.json());
     const response = await fetch('/api/v1/m/shopping/items/' + id, {method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content, 'Idempotency-Key': crypto.randomUUID()}, body: JSON.stringify({data, version: item.version, generation: boot.states.shopping.generation})});
@@ -434,7 +438,7 @@ async function checkShoppingConflict(page) {
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await panel.waitFor({state: 'hidden', timeout: 10000});
   must(await retry.count() === 0 && await check(apple).getAttribute('aria-pressed') === 'false', 'A reload that confirms the unclear reviewed write closes its comparison');
-  must(await check(apple).evaluate(el => el === document.activeElement), 'Focus returns from the closed comparison to the item: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)));
+  must(await focused(apple), 'Focus returns from the closed comparison to the item: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)));
 }
 
 // Found by review: the conflict panel belongs to one item, so another item's confirmed write leaves it open.
