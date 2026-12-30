@@ -72,15 +72,17 @@ test('Push metadata contains no endpoint or receiver key and registered is disti
 // Generic serialized IndexedDB adapter; ownership/expiry/quota decisions run in
 // the unchanged actual browser modules, never in this storage adapter.
 function storage(){
- const stores=new Map(),queue=[];let active=false,number=0,failWrite=false,afterCommit;const reads=[];
+ const stores=new Map(),queue=[];let active=false,number=0,failWrite=false,failRead=0,afterCommit;const reads=[];
  const db={createObjectStore(name){stores.set(name,new Map());},close(){},transaction(names,mode){
   names=typeof names==='string'?[names]:names;const transaction=++number;let working,started=false,aborted=false,ended=false,outstanding=0;const jobs=[];
   const finish=()=>{if(ended||!started)return;if(aborted){ended=true;tx.onabort?.();active=false;next();return;}if(outstanding)return;ended=true;if(mode==='readwrite'){for(const [name,rows]of working)stores.set(name,rows);const hook=afterCommit;afterCommit=undefined;hook?.();}tx.oncomplete?.();active=false;next();};
-  const tx={abort(){if(ended)return;aborted=true;queueMicrotask(finish);},objectStore(name){if(!names.includes(name))throw Error('Unknown unit store');const request=(action,key,operation)=>{const result={};outstanding++;const job=()=>{if(aborted){outstanding--;queueMicrotask(finish);return;}try{reads.push({transaction,mode,name,action,key});if(failWrite&&mode==='readwrite'&&['put','clear','delete'].includes(action)){failWrite=false;throw Error('Unit storage failure');}result.result=copy(operation(working.get(name)));result.onsuccess?.();}catch{aborted=true;tx.onerror?.();}finally{outstanding--;queueMicrotask(finish);}};if(started)queueMicrotask(job);else jobs.push(job);return result;};return {get:key=>request('get',key,rows=>rows.get(key)),getAll:()=>request('getAll',null,rows=>[...rows.values()]),put:value=>{const saved=copy(value);return request('put',saved.key||saved.id,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.set(saved.key||saved.id,saved);});},clear:()=>request('clear',null,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.clear();}),delete:key=>request('delete',key,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.delete(key);})};}};
+  const tx={abort(){if(ended)return;aborted=true;queueMicrotask(finish);},objectStore(name){if(!names.includes(name))throw Error('Unknown unit store');const request=(action,key,operation)=>{const result={};outstanding++;const job=()=>{if(aborted){outstanding--;queueMicrotask(finish);return;}let value,failure=null;try{reads.push({transaction,mode,name,action,key});if(failWrite&&mode==='readwrite'&&['put','clear','delete'].includes(action)){failWrite=false;throw Error('Unit storage failure');}if(failRead&&action==='get'){failRead--;throw Error('Unit read failure');}value=copy(operation(working.get(name)));}catch(error){failure=error;}
+   // A failed request fires its error event first; unless a handler prevents it, it reaches the transaction and aborts it.
+   try{if(!failure){result.result=value;result.onsuccess?.();}else{const event={defaultPrevented:false,stopped:false,preventDefault(){this.defaultPrevented=true;},stopPropagation(){this.stopped=true;}};result.error=failure;result.onerror?.(event);if(!event.stopped)tx.onerror?.(event);if(!event.defaultPrevented)aborted=true;}}catch{aborted=true;tx.onerror?.();}finally{outstanding--;queueMicrotask(finish);}};if(started)queueMicrotask(job);else jobs.push(job);return result;};return {get:key=>request('get',key,rows=>rows.get(key)),getAll:()=>request('getAll',null,rows=>[...rows.values()]),put:value=>{const saved=copy(value);return request('put',saved.key||saved.id,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.set(saved.key||saved.id,saved);});},clear:()=>request('clear',null,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.clear();}),delete:key=>request('delete',key,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.delete(key);})};}};
   queue.push(()=>{started=true;working=new Map(names.map(name=>[name,new Map([...stores.get(name)].map(([key,value])=>[key,copy(value)]))]));for(const job of jobs)queueMicrotask(job);queueMicrotask(finish);});next();return tx;
  }};
  function next(){if(active||!queue.length)return;active=true;queueMicrotask(queue.shift());}
- return {reads,raw:()=>copy(Object.fromEntries([...stores].map(([name,rows])=>[name,[...rows.values()]]))),failNextWrite(){failWrite=true;},afterNextCommit(fn){afterCommit=fn;},indexedDB:{open(){const request={result:db};queueMicrotask(()=>{if(!stores.size)request.onupgradeneeded?.();request.onsuccess?.();});return request;}}};
+ return {reads,raw:()=>copy(Object.fromEntries([...stores].map(([name,rows])=>[name,[...rows.values()]]))),failNextWrite(){failWrite=true;},failNextRead(count=1){failRead=count;},afterNextCommit(fn){afterCommit=fn;},indexedDB:{open(){const request={result:db};queueMicrotask(()=>{if(!stores.size)request.onupgradeneeded?.();request.onsuccess?.();});return request;}}};
 }
 function runtime(name='shopping-device.js',existing){
  const disk=existing?.disk||storage(),clock=existing?.clock||{now},values=existing?.values||new Map([['household-offline-owner',id(1)]]),events=new Map(),messages=[],native={unsubscribe:0};
@@ -229,7 +231,7 @@ test('a focus missed while a confirmation is open revalidates the offline view a
   document:{querySelectorAll:selector=>selector==='[data-shopping-offline]'?[panel]:[]},
   HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
   HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String},
-  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),reset:async()=>{}}};
+  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),fingerprint:async()=>'stored',erase:async()=>{}}};
  sandbox.globalThis=sandbox;
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
@@ -272,7 +274,7 @@ test('a replayed offline check keeps the error of the failed action it waited fo
   document:{querySelectorAll:selector=>selector==='[data-shopping-offline]'?[panel]:[]},
   HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
   HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String,sameScope:()=>true,scope:()=>({})},
-  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),reset:async()=>{throw Object.assign(Error('Reset not confirmed'),{code:'DEVICE'});}}};
+  HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),fingerprint:async()=>'stored',erase:async()=>{throw Object.assign(Error('Reset not confirmed'),{code:'DEVICE'});}}};
  sandbox.globalThis=sandbox;
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
@@ -472,8 +474,9 @@ test('a connection settled during the reconnect question is kept',async()=>{
  }
 });
 
-// Found by review: a yes on a device removal (the clear action or a listed connection) acts only on the device state it
-// was asked about. A connection another tab made meanwhile is not removed; the panel asks again instead.
+// Found by review: a yes on a device removal (the clear action or a listed connection) is checked against the device
+// state it was asked about. A connection another tab made while the question was open is not removed; the panel asks
+// again instead.
 test('a device state changed during a removal question is not removed',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const clear=lines.find(line=>line.trimStart().startsWith("$('[data-push-clear]').addEventListener(")),withdraw=lines.find(line=>line.trimStart().startsWith('async function withdraw(item)'));
@@ -494,8 +497,8 @@ test('a device state changed during a removal question is not removed',async()=>
   assert.deepEqual(calls,changedMeanwhile?[]:['csrf','DELETE /api/v1/core/push/subscriptions/s1','reset','load'],'the withdrawal sends nothing once the state changed');
  }
 });
-// The fingerprint those questions compare changes with every stored write and with the browser endpoint. A part that
-// cannot be read keeps one value, so a broken device state can still be removed after its question.
+// The fingerprint those questions compare changes with every stored write, each part of the record on its own, and with
+// the browser endpoint. A part that cannot be read keeps one value, so a broken device state can still be removed.
 test('the device fingerprint follows writes and the endpoint and stays stable while unreadable',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith('async function fingerprint()'));
  assert.ok(source,'the fingerprint exists');
@@ -505,12 +508,106 @@ test('the device fingerprint follows writes and the endpoint and stays stable wh
  vm.createContext(context);vm.runInContext(source+'\nthis.fingerprint=fingerprint;',context);
  const seen=[await context.fingerprint()];
  assert.equal(await context.fingerprint(),seen[0],'an unchanged state reads the same');
- for(const change of [()=>{record={...record,revision:2};},()=>{record={epoch:'e2',revision:0,state:'disabled'};},()=>{record={...record,state:'pending'};},()=>{endpoint='https://push.invalid/b';},()=>{endpoint='';},()=>{record=undefined;}]){
+ for(const change of [()=>{record={...record,revision:2};},()=>{record={...record,epoch:'e2'};},()=>{record={epoch:'e3',revision:0,state:'disabled'};},()=>{record={...record,state:'pending'};},()=>{endpoint='https://push.invalid/b';},()=>{endpoint='';},()=>{record=undefined;}]){
   change();const next=await context.fingerprint();assert.ok(!seen.includes(next),'each write or endpoint change reads differently: '+next);seen.push(next);
  }
  storage=false;const broken=await context.fingerprint();assert.equal(await context.fingerprint(),broken,'unreadable storage reads the same twice');
  native=false;const both=await context.fingerprint();assert.equal(await context.fingerprint(),both,'an unreadable endpoint too');
- storage=true;record={epoch:'e3',revision:1n,state:'pending'};const odd=await context.fingerprint();assert.equal(await context.fingerprint(),odd,'a record JSON cannot hold reads the same twice');
+ storage=true;record={epoch:'e4',revision:1n,state:'pending'};const odd=await context.fingerprint();assert.equal(await context.fingerprint(),odd,'a record JSON cannot hold reads the same twice');
+});
+
+// Found by review: "Alle Lesekopien löschen?" erases only the stored state it was asked about. Another tab's write while
+// the question was open, or one landing just before the erase transaction, refuses it without locking or revoking anything;
+// so does a readable record where the question saw an unreadable one.
+test('a device-wide erase removes only the stored state its question was asked about',async()=>{
+ const DENIED='household-shopping-readlists-denied',EVENT='household-shopping-device-event',stale=error=>error.code==='STALE';
+ const watch=f=>{const seen={locks:0,denied:f.values.get(DENIED),event:f.values.get(EVENT),raw:U.canonical(f.disk.raw())};f.sandbox.addEventListener('household-shopping-lock',()=>seen.locks++);return seen;};
+ const quiet=(f,seen,why,{raw=true}={})=>{if(raw)assert.equal(U.canonical(f.disk.raw()),seen.raw,why+': nothing is erased');assert.equal(f.values.get(DENIED),seen.denied,why+': consent stays');assert.equal(f.values.get(EVENT),seen.event,why+': nothing is announced');assert.equal(seen.locks,0,why+': no view is locked');};
+ const put=(f,value)=>new Promise(resolve=>{const tx=f.disk.indexedDB.open().result.transaction(['meta'],'readwrite');tx.objectStore('meta').put(value);tx.oncomplete=resolve;});
+ {const f=await savedRuntime(),asked=await f.device.fingerprint(),seen=watch(f);
+  assert.equal(await f.device.erase(asked),true);const raw=f.disk.raw();
+  assert.equal(raw.snapshots.length,0);assert.equal(raw.meta[0].owner,null);assert.notEqual(raw.meta[0].epoch,f.receipt.lease.epoch);
+  assert.ok(f.values.get(DENIED),'an erase revokes like a reset');assert.equal(JSON.parse(f.values.get(EVENT)).kind,'reset');assert.equal(seen.locks,1);
+  assert.notEqual(await f.device.fingerprint(),asked,'an erased store reads differently');}
+ {const f=await savedRuntime(),asked=await f.device.fingerprint(),other=runtime('shopping-device.js',f);
+  await other.device.save(await other.device.prepare(context(),[list(2).id]),await envelope([list(2)]));
+  const seen=watch(f);await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'another tab saved meanwhile');assert.equal(f.disk.raw().snapshots.length,2);}
+ {const f=await savedRuntime(),asked=await f.device.fingerprint(),db=f.disk.indexedDB.open().result,original=db.transaction;let armed=true;
+  db.transaction=function(names,mode){if(armed&&mode==='readwrite'){armed=false;const [device]=f.disk.raw().meta;original.call(this,['meta'],'readwrite').objectStore('meta').put({...device,revision:device.revision+1});}return original.call(this,names,mode);};
+  const seen=watch(f);await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a write just before the erase transaction',{raw:false});
+  assert.equal(f.disk.raw().snapshots.length,1);assert.equal(f.disk.raw().meta[0].revision,f.receipt.lease.revision+1,'that write stays');}
+ {const f=await savedRuntime(),seen=watch(f);await assert.rejects(f.device.erase(),stale);await assert.rejects(f.device.erase('unreadable'),stale);quiet(f,seen,'no fingerprint, or an unreadable one while the store reads');}
+ {const f=await savedRuntime();f.clock.now+=U.LIMITS.age+1;assert.equal(await f.device.erase(await f.device.fingerprint()),true,'expired copies are erased');assert.equal(f.disk.raw().snapshots.length,0);}
+ for(const damaged of [{key:'device',schema:9},{key:'device',schema:1,revision:1n}]){
+  const f=await savedRuntime();await put(f,damaged);
+  assert.equal(await f.device.erase(await f.device.fingerprint()),true,'a damaged store is erased');assert.equal(f.disk.raw().snapshots.length,0);assert.equal(f.disk.raw().meta[0].schema,1);}
+ {const f=await savedRuntime();f.disk.failNextRead(2);const asked=await f.device.fingerprint();assert.equal(asked,'unreadable');
+  assert.equal(await f.device.erase(asked),true,'storage unreadable before the question and again in the erase is erased');assert.equal(f.disk.raw().snapshots.length,0);}
+ {const f=await savedRuntime(),asked=await f.device.fingerprint(),seen=watch(f);f.disk.failNextRead();await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a readable state that cannot be read in the erase');}
+ {const f=await savedRuntime(),asked=await f.device.fingerprint();f.disk.failNextWrite();
+  await assert.rejects(f.device.erase(asked),error=>error.code!=='STALE');assert.equal(f.disk.raw().snapshots.length,1);assert.ok(f.values.get(DENIED),'a failed erase still revokes, as a failed reset does');}
+});
+// Each part of the stored record counts on its own, so a write that changed only one of them is still seen.
+test('the offline store fingerprint follows each part of the device record',async()=>{
+ const f=await savedRuntime(),[base]=f.disk.raw().meta,put=value=>new Promise(resolve=>{const tx=f.disk.indexedDB.open().result.transaction(['meta'],'readwrite');tx.objectStore('meta').put(value);tx.oncomplete=resolve;});
+ const seen=[await f.device.fingerprint()];assert.equal(await f.device.fingerprint(),seen[0],'an unchanged store reads the same');
+ for(const change of [{epoch:id(77)},{revision:base.revision+5},{owner:{...base.owner,generation:base.owner.generation+1}},{authorized_until:base.authorized_until+1}]){
+  await put({...base,...change});const next=await f.device.fingerprint();assert.ok(!seen.includes(next),'a change of '+Object.keys(change)[0]+' alone reads differently');seen.push(next);
+ }
+});
+// Both delete-all buttons take the stored state before their question and hand it to the erase; a lock while the question
+// is open refuses the yes on the page already.
+test('the offline delete-all questions erase only the state they asked about',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
+ const workspace=lines.find(line=>line.trimStart().startsWith("for(const id of ['so-reset','so-discard'])")),manager=lines.find(line=>line.trimStart().startsWith("panel.querySelector('[data-offline-manager-reset]')"));
+ assert.ok(workspace&&manager,'both delete-all handlers exist');
+ const run=async(source,meanwhile,failure)=>{
+  const listeners={},calls=[];let thrown=null;
+  const context={sequence:4,locks:4,stored:'asked',status:{textContent:''},
+   $:key=>({addEventListener:(_type,fn)=>{listeners[key]=fn;}}),panel:{querySelector:key=>({addEventListener:(_type,fn)=>{listeners[key]=fn;}})},
+   action:async fn=>{try{await fn();}catch(error){thrown=error;}},failureMessage:error=>error.message,
+   U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_shopping_offline_js:text=>text,
+   lock:()=>{calls.push('lock');context.sequence++;context.locks++;},clearError:()=>calls.push('clearError'),message:()=>calls.push('message'),
+   D:{fingerprint:async()=>context.stored,erase:async expected=>{calls.push('erase '+expected);if(failure)throw failure;if(expected!==context.stored)throw Object.assign(new Error('refused'),{code:'STALE'});return true;}},
+   HouseholdConfirm:async()=>{if(meanwhile==='lock'){context.sequence++;context.locks++;}if(meanwhile==='write')context.stored='changed';return true;}};
+  vm.createContext(context);vm.runInContext(source,context);
+  await (listeners['so-reset']||listeners['[data-offline-manager-reset]'])();
+  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+  return {calls,code:thrown?.code,status:context.status.textContent};
+ };
+ let result=await run(workspace);assert.deepEqual(result.calls,['lock','erase asked','clearError','message'],'an unchanged store is erased');
+ result=await run(workspace,'lock');assert.deepEqual(result.calls,[],'a lock while asking erases nothing');assert.equal(result.code,'STALE');
+ result=await run(workspace,'write');assert.deepEqual(result.calls,['lock','erase asked'],'the erase gets the state from before the question');assert.equal(result.code,'STALE');
+ result=await run(manager);assert.deepEqual(result.calls,['lock','erase asked']);assert.equal(result.status,'Einkaufs-Lesekopien und ihre Gerätezuordnung physisch gelöscht.');
+ result=await run(manager,'lock');assert.deepEqual(result.calls,['lock'],'a lock while asking erases nothing');assert.equal(result.status,'Geräteansicht hat sich geändert.');
+ result=await run(manager,'write');assert.deepEqual(result.calls,['lock','erase asked'],'the erase gets the state from before the question');assert.equal(result.status,'refused','a refused erase is not reported as a failed deletion');
+ result=await run(manager,null,Object.assign(new Error('Speicher voll.'),{code:'STORAGE'}));assert.equal(result.status,'Löschung nicht bestätigt. Private Ansichten sind gesperrt. Speicher voll.');
+});
+
+// The pages' own locks reach those questions: a lock event while either delete-all question is open (another tab's
+// change, a failed check) turns the yes into no, and the next press asks afresh.
+test('a lock while a delete-all question is open erases nothing',async()=>{
+ const element=()=>{const listeners={};return {hidden:false,disabled:false,textContent:'',value:'',checked:false,href:'',listeners,addEventListener(type,fn){(listeners[type]||=[]).push(fn);},replaceChildren(){},append(){},focus(){},querySelector:()=>element(),querySelectorAll:()=>[]};};
+ for(const page of ['manager','workspace']){
+  const byId=new Map(),panel={querySelector:selector=>{if(!byId.has(selector))byId.set(selector,element());return byId.get(selector);},querySelectorAll:()=>[]};
+  let answer;const rootListeners={},erased=[];
+  const client={current:{offline_allowed:false,user_id:'u',household_id:'h'},refresh:async()=>{},dispose(){}};
+  const sandbox={navigator:{onLine:true},location:{hash:''},addEventListener(type,fn){(rootListeners[type]||=[]).push(fn);},
+   document:{querySelectorAll:selector=>selector===(page==='manager'?'[data-shopping-offline-manager]':'[data-shopping-offline]')?[panel]:[]},
+   HouseholdConfirm:()=>new Promise(resolve=>{answer=resolve;}),
+   HouseholdShoppingUI:{node:()=>element(),error:(code,message)=>Object.assign(Error(message),{code}),client:()=>client,UUID:/^$/,date:String,quantity:String,unit:String,sameScope:()=>true,scope:()=>({})},
+   HouseholdShoppingDevice:{observe:async()=>{},consented:()=>true,inspect:async()=>({}),fingerprint:async()=>'stored',erase:async expected=>{erased.push(expected);}}};
+  sandbox.globalThis=sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8'),sandbox,{filename:'shopping-offline.js'});
+  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+  const button=panel.querySelector(page==='manager'?'[data-offline-manager-reset]':'#so-reset');
+  const shown=()=>panel.querySelector(page==='manager'?'[data-offline-manager-status]':'#so-error').textContent;
+  for(const fn of button.listeners.click)fn();await settle();assert.equal(typeof answer,'function',page+': the question is open');
+  for(const fn of rootListeners['household-shopping-lock'])fn({detail:{}});answer(true);await settle();
+  assert.deepEqual(erased,[],page+': a lock while asking erases nothing');assert.equal(shown(),'Geräteansicht hat sich geändert.');
+  answer=undefined;for(const fn of button.listeners.click)fn();await settle();assert.equal(typeof answer,'function');answer(true);await settle();
+  assert.deepEqual(erased,['stored'],page+': the next press asks afresh and erases');
+ }
 });
 
 // Found by review: returning to the page re-checks the offline copies without clearing an earlier action's error.
