@@ -106,7 +106,25 @@ const _householdText_shopping_device_js = (source, ...args) => { const i18n = gl
  async function remove(lease,id){const result=await transaction('readwrite',api=>withData(api,(device,stored)=>{assertToken(device,lease);if(!opted(lease.owner.user_id))throw U.error('CONSENT',_householdText_shopping_device_js("Gerätefreigabe wurde aufgehoben."));if(!stored.some(item=>item.id===id))throw U.error('MISSING',_householdText_shopping_device_js("Kopie ist nicht mehr vorhanden."));api.snapshots.delete(id);device.revision=next(device);api.meta.put(device);api.set({lease:token(device)});}));announce('changed');return result;}
  async function suspend(){deny();invalidate(_householdText_shopping_device_js("Frühere Lesekopien sind bis zum vollständigen aktuellen Abruf gesperrt."));announce('lock');await transaction('readwrite',api=>{const request=api.meta.get('device');request.onsuccess=()=>{try{if(request.result){const value=meta(request.result);value.authorized_until=0;value.revision=next(value);api.meta.put(value);}api.set(true);}catch(failure){api.fail(failure);}};});return true;}
  async function enforceContext(context){U.context(context);const current=await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>{try{api.set(request.result?meta(request.result):null);}catch(failure){api.fail(failure);}};});if(!context.offline_allowed){if(current?.owner){await reset();return {consent:false,changed:true};}return {consent:false,changed:false};}if(!current?.owner)return {changed:false};if(!U.sameOwner(current.owner,U.scope(context))){await reset();return {changed:true};}if(!U.sameScope(current.owner,U.scope(context))){if(current.authorized_until!==0||opted(current.owner.user_id)){await suspend();return {suspended:true,changed:true};}return {suspended:true,changed:false};}return {suspended:current.authorized_until===0||!opted(current.owner.user_id),changed:false};}
- async function reset(){deny();invalidate(_householdText_shopping_device_js("Lokale Lesekopien werden gesperrt."));announce('lock');await transaction('readwrite',api=>{api.snapshots.clear();api.meta.clear();api.meta.put(freshMeta());api.set(true);});announce('reset');return true;}
+ function withhold(){deny();invalidate(_householdText_shopping_device_js("Lokale Lesekopien werden gesperrt."));announce('lock');}
+ function wipe(api){api.snapshots.clear();api.meta.clear();api.meta.put(freshMeta());api.set(true);}
+ async function reset(){withhold();await transaction('readwrite',wipe);announce('reset');return true;}
+ // What a device-wide erase question is asked about: the stored device record's epoch, revision, owner and authorization
+ // (every write changes one, and a new record has a new epoch). It is read raw, without pruning or validation, so expired,
+ // foreign or damaged copies can still be erased. A record that cannot be read counts as one value.
+ function stamp(device){try{return JSON.stringify(device?[device.epoch,device.revision,device.owner,device.authorized_until]:null);}catch{return 'unreadable';}}
+ async function fingerprint(){try{return await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>api.set(stamp(request.result));});}catch{return 'unreadable';}}
+ // An erase approved in a question acts only on the stored state it was asked about (expected, taken before the question).
+ // A changed state refuses it without locking or revoking anything: it is checked first and again inside the erase
+ // transaction, so a write landing in between refuses it too. A state unreadable before the question and again now has
+ // nothing to compare and is erased, so damaged storage stays erasable. Any other failure locks and revokes, as reset() does.
+ async function erase(expected){
+  const refused=U.error('STALE',_householdText_shopping_device_js("Gerätefreigabe oder gespeicherter Stand wurde geändert. Ansicht erneut öffnen."));
+  if(await fingerprint()!==expected)throw refused;
+  try{await transaction('readwrite',api=>{if(expected==='unreadable'){wipe(api);return;}const request=api.meta.get('device');request.onsuccess=()=>{try{if(stamp(request.result)===expected)wipe(api);else api.fail(refused);}catch(failure){api.fail(failure);}};});}
+  catch(failure){if(failure!==refused)withhold();throw failure;}
+  withhold();announce('reset');return true;
+ }
  async function observe(user,household){if(!user||!household)return;const foreign=await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>{const device=request.result;api.set(!!device?.owner&&(device.owner.user_id!==user||device.owner.household_id!==household));};});if(foreign)await reset();}
- root.HouseholdShoppingDevice={...pure,opted,consented:globalOpted,inspect,prepare,save,valid,read,remove,reset,suspend,enforceContext,observe};
+ root.HouseholdShoppingDevice={...pure,opted,consented:globalOpted,inspect,prepare,save,valid,read,remove,reset,fingerprint,erase,suspend,enforceContext,observe};
 })(globalThis);
