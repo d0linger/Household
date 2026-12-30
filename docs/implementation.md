@@ -4916,3 +4916,43 @@ Checks run on b8cf768:
 - A local CodeRabbit deep review of round 62 (b8cf768 against f5e4a0d) found nothing in its five files.
 - `browser-shopping-extensions-check` passed on round 62's code on a fresh task-owned fixture: 37 checks, 3 axe scans, no external requests. The fixture runs with push disabled, as CI does (`HOUSEHOLD_WEB_PUSH_ENABLED` is false), so its push step checks only the configuration state. No browser check connects or removes a push device. The unit tests run the shipped functions over the test suite's IndexedDB stand-in.
 - Gemini did not run.
+
+## Werkbank redesign: round 63, push connection removals under a Web Lock (2026-12-30)
+
+Part A's hosted review of round 62 (5d085e9) found nothing actionable. It processed two files and added no thread and no review body. The security architecture review on its Change Stack raised one new concern. Its other open items are split artifacts recorded before.
+
+- **Push removal by registration (Medium, inferred; fixed).** Chromium decides what to unsubscribe by the service-worker registration, not by the endpoint of the subscription object it is called on. Round 62's `discard` unsubscribed the object it had compared. Its tests used a browser stand-in that unsubscribed by object, so they could not show the gap. A replacement that another tab made current after the last read and before the browser answered could therefore be removed by the old question. Round 62's record and its promise that "a connection made after the clear is kept" held only for that stand-in.
+
+  The stand-in now unsubscribes the registration's current subscription, whichever object is asked. Under it, round 62's code fails the test for a replacement after the clear.
+
+  `release(expected)` reads the current subscription again and unsubscribes it only while it still has the compared endpoint. It resolves false and unsubscribes nothing when that subscription is gone or was replaced. `discard` uses it after its clearing transaction and reports the cleanup incomplete when it removed nothing.
+
+  The read and the unsubscribe run under the Web Lock `household-push-connection`, which is shared by the browser's tabs. Household's `pushManager.subscribe` takes the same lock and holds it until the browser answers. A late subscription is removed while the lock is still held, and a subscription found stale afterwards is released, not unsubscribed blindly. The lock is held only for the browser's own answer, never across a question or a request. A taken lock refuses at once (`ifAvailable`) and says to close other views. Nothing waits for it, so no nesting can deadlock. `reset()` is the revocation path (sign-out, account switch, a refused session) and never waits for the lock.
+
+  Device notifications are now offered only where Web Locks exist. `available()` requires them, as the offline queue and the share target already do. Removal still works without them, and no Household subscribe can then run in that browser. A subscription that the browser itself replaces cannot be coordinated, and `docs/shopping-extension-api.md` now names that boundary.
+- **Withdrawal of an unreadable state (found while fixing).** A withdrawal asked about an unreadable state ran `inspect()` after the server's DELETE. When the store was the unreadable part, the user saw a storage error instead of the outcome. Its question already says that nothing is removed locally, so it no longer reads or removes local state after the DELETE. The status says that the server connection is disabled and the local state is kept.
+
+No message is new. The lock refusal reuses the existing "Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen." Part B's reviewable files are unchanged; only `docs/` changed outside part A.
+
+Checks run on 531982c:
+
+- `npm test` passed 770 tests. Four tests are new:
+  - a removal holds the connection lock until the browser answers, and a tab that finds it taken removes nothing;
+  - a subscribe runs under the lock, removes a late subscription under it, reports one it could not remove, and releases one found stale afterwards;
+  - `reset()` revokes while another holder keeps the lock;
+  - device notifications are offered only with Web Locks.
+
+  The two store tests now unsubscribe by registration. They check that a replacement after the clear is kept and that a browser that does not confirm the unsubscribe leaves the cleanup incomplete. The withdrawal test checks that an unreadable state is not read or removed after the DELETE. `node --test scripts/shopping-extensions.test.cjs` passed 65 tests. Both localization checks, `go vet` and `go test` for `./internal/web/` and `./internal/i18n/` passed, and `node --check` passed on the changed script.
+- 38 revert proofs each failed with only their change made: round 62's 25, updated where their code changed, and 13 new ones. The new proofs make these changes:
+  - `discard` unsubscribes the object it compared (round 62's code), or reports a release that removed nothing as done;
+  - `release` runs without the endpoint check, outside the lock, or ignoring an unconfirmed unsubscribe;
+  - the lock waits instead of refusing, or the work runs without the lock it was refused;
+  - the subscribe runs outside the lock;
+  - a late subscription is removed after the lock is released, or reported as discarded although its removal failed;
+  - a stale subscription is unsubscribed without `release`;
+  - notifications are offered without Web Locks;
+  - `reset()` waits for the lock;
+  - the withdrawal reads and removes an unreadable state.
+- A local CodeRabbit deep review of round 63 (531982c against 09ef510) found nothing in its three files.
+- `browser-shopping-extensions-check` passed on round 63's code on a fresh task-owned fixture: 37 checks, 3 axe scans, no external requests. Its fixture runs with push disabled, as CI does, so its push step checks only the configuration state, and no browser check connects or removes a push device. A real browser's unsubscribe semantics were not exercised; the unit tests model the registration-wide removal that the review describes.
+- Gemini did not run.
