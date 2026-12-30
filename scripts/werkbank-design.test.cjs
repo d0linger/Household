@@ -505,3 +505,20 @@ test('a blocked save after a refused conflict retry keeps the comparison', async
     assert.equal(blocked.status, expected, 'refused with ' + refusedStatus);
   }
 });
+
+test('public pages save the appearance on the device, shopping mode enlarges its check targets, and standalone links keep 44px targets', () => {
+  // A required password change renders as a public page; the server refuses its API calls, so the form must not send one.
+  assert.match(read('internal/web/templates/page.html'), /<main id="main" class="\{\{if or \(not \.User\.UserID\) \.User\.MustChange\}\}public\{\{end\}\}"/);
+  assert.match(read('internal/web/static/settings-shell.js'), /if\(document\.body\.dataset\.user&&!document\.querySelector\('#main\.public'\)\)\{/);
+  // The shopping-mode rule must outrank the later `.shopping-group .check-button` 44px rule.
+  const css = read('internal/web/static/app.css');
+  assert.match(css, /\.shopping-mode \.shopping-group \.check-button\{min-width:52px;min-height:52px\}/);
+  assert.doesNotMatch(css, /(^|[}\s])\.shopping-mode \.check-button\{/);
+  assert.match(read('internal/web/templates/shopping-offline.html'), /<a class="back-link" href="\/">\{\{t "Zu Household"\}\}<\/a>/);
+  assert.match(read('internal/web/templates/recipe-offline.html'), /<a class="back-link" href="\/m\/recipes\/recipes">\{\{t "Zum Kochbuch"\}\}<\/a>/);
+  assert.match(read('internal/web/static/recipe-workspace.js'), /a\.className='text-action';a\.textContent=_householdText_recipe_workspace_js\("Vorratsprodukt und Aliase verwalten"\)/);
+  assert.match(read('internal/web/static/pantry-scans.js'), /encodeURIComponent\(item\.line\.code\)\);a\.className='text-action';a\.target='_blank';/);
+  const audit = read('internal/web/templates/audit.html');
+  assert.match(audit, /<span class="audit-toggle">.*<svg aria-hidden="true"><use href="\{\{icon \$\.Asset "chevron-right"\}\}"\/><\/svg><\/span>/);
+  assert.doesNotMatch(audit, /<path /, 'the audit chevron comes from the sprite');
+});

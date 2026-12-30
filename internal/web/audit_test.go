@@ -157,7 +157,7 @@ func TestAuditTemplateKeepsUserContent(t *testing.T) {
 			return fmt.Sprintf(source, args...)
 		}
 		return source
-	}}).ParseFS(files, "templates/audit.html")
+	}, "icon": func(assets map[string]string, name string) string { return assets["icons.svg"] + "#" + name }}).ParseFS(files, "templates/audit.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestAuditTemplateKeepsUserContent(t *testing.T) {
 	if strings.Contains(body, "Security") || strings.Contains(body, ">No<") || strings.Contains(body, "private sentinel") || strings.Contains(body, "<img src=x") {
 		t.Fatal("content translated or unescaped/private value rendered")
 	}
-	for _, want := range []string{">Sicherheit<", ">Nein<", "Protected", "&lt;img"} {
+	for _, want := range []string{">Sicherheit<", ">Nein<", "Protected", "&lt;img", `<use href="#chevron-right"/>`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q", want)
 		}

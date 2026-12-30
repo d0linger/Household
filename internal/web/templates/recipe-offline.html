@@ -1,7 +1,7 @@
 {{define "recipe-offline"}}
 <link rel="stylesheet" href="{{index .Asset "recipe-offline.css"}}">
 <section id="recipe-offline" class="recipe-surface">
- <a href="/m/recipes/recipes">{{t "Zum Kochbuch"}}</a><div class="page-heading"><div><h1>{{t "Rezepte offline lesen"}}</h1><p class="muted">{{t "Nur ausdrücklich ausgewählte Kopien auf diesem Gerät."}}</p></div></div>
+ <a class="back-link" href="/m/recipes/recipes">{{t "Zum Kochbuch"}}</a><div class="page-heading"><div><h1>{{t "Rezepte offline lesen"}}</h1><p class="muted">{{t "Nur ausdrücklich ausgewählte Kopien auf diesem Gerät."}}</p></div></div>
  <p>{{t "Gespeicherte Rezepte können Notizen, Zutaten, Schritte, Quellangaben, Nährwert- und Allergenbelege sowie optional Bilder enthalten. Sie sind höchstens 30 Tage lesbar. Ein Offline-Stand bestätigt keine aktuellen Änderungen, Preise oder Vorräte."}}</p>
  <p id="ro-status" role="status" aria-live="polite">{{t "Gerätestand wird geprüft …"}}</p><div id="ro-error" class="notice error" role="alert" tabindex="-1" hidden></div>
  <div class="actions recipe-offline-actions"><button type="button" id="ro-open">{{t "Eigene gespeicherte Rezepte öffnen"}}</button><a class="button" href="/m/recipes/recipes">{{t "Online Rezept wählen"}}</a><button type="button" id="ro-delete-all" class="danger">{{t "Alle Rezeptkopien löschen"}}</button></div>

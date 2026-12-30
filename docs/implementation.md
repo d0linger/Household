@@ -4717,3 +4717,43 @@ Checks:
 - Passed: `npm test` (755 tests), `go vet ./internal/web/`, `go test ./internal/web/`, `node scripts/check-localization.cjs` and `node scripts/build-localization.cjs --check`.
 - Not run locally: `browser-cooking-stock-check`, its revert proofs and the local CodeRabbit review. Docker Desktop's engine stopped at 01:01:58Z with an internal error, before this round's runs, and the review database and the CodeRabbit container both run in Docker. The CI browser suite runs the booking check, with both new steps, on the pushed head.
 - Gemini did not run.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 55 (2026-12-30)
+
+CodeRabbit's follow-up review of part A (#68, at d26db94) generated no actionable comments. Its Change Stack rates the risk low and lists 18 earlier concerns as still open. Each of them was fixed in an earlier round with its record and check, or needs part B's templates. Examples are the shopping reconciliation after a failed last write, the cooking timer row, the created-account name and the unreadable checkout and cooking answers. CI's browser suite on ada0457 ran `browser-cooking-stock-check` with round 54's two new steps (45 checks, 5 axe scans), and it passed.
+
+The follow-up review of part B (#69, at d03ffd4) raised one minor thread on DESIGN.md: discarding a cooking session and removing a timer also use `#cooking-confirm`, which round 54's exception did not name. Every `<dialog>` in the templates showed that the rule was wrong for nine pages, so it now names them all.
+
+To stop finding such claims one review at a time, I had the redesign's other DESIGN.md claims checked against the code. This was a read-only audit of about 265 claims, and I checked every reported mismatch in the code again. It found two code bugs, two places that broke a rule and seven claims that the code contradicts. All are fixed.
+
+Code:
+
+- **Appearance on a required password change:** the page is public (`<main class="public">`, no account tray), but it renders the account id. So the form posted to the preferences API, which the server refuses during a forced change (403 "Passwortwechsel erforderlich"), and saving always failed there. The form now applies on the device on every public page, as the rule says.
+- **Shopping mode check targets:** `.shopping-mode .check-button` (52px) lost to the later `.shopping-group .check-button` (44px), which has the same specificity, so the larger targets the hint promises never appeared. The shopping-mode rule now names `.shopping-group` too.
+- **44px link targets:** the offline shells' "Zu Household" and "Zum Kochbuch" now use `.back-link`. The new-tab links "Vorratsprodukt und Aliase verwalten" (recipe workspace) and "Optionale Produktinformationen in neuem Tab prüfen" (pantry scans) use `.text-action`.
+- **Audit row opener:** the toggle drew its own inline chevron. It now uses `chevron-right` from `icons.svg`, like the other record-row openers.
+
+DESIGN.md wording:
+
+- **Confirmation dialogs:** no confirmation uses native `confirm()`, and the shared dialog is the default for new confirmations. Fuel save, finishing a purchase and booking consumption confirm in their inline review panel. Nine pages keep their own dialog: cooking, planning, the pantry's undo of a consumption or a loss, recipe import, removing a recipe substitution rule, deleting offline recipe copies, replacing an unsaved recipe draft and backup restore.
+- **Title sizes:** public pages keep the base title, which grows from 28px to 34px with the window width.
+- **Global search:** rows name the collection only where the module declares it.
+- **Pending writes:**
+  - `HouseholdPending` covers shopping rows, chores, the expense editor and the reviewed fuel and finance saves.
+  - Shopping, chores and finance time out after 20 seconds, the fuel save after 30 seconds, and the expense editor has no timeout of its own.
+  - Chores and the expense editor also show the helper's outcome labels, and the expense editor treats every server error as possibly saved.
+- **Load notes:** the expense editor's quiet load message is named in full.
+- **Time zones:** the shopper line always names its zone. Chores' preview names a zone that differs from the device's zone, not the household's.
+- **Zero totals:** a meal-plan day shows a zero time when it has a cooked meal whose time is known.
+- **Conflicts:** only a refused check or reopen (409) shows the "Dein Stand" and "Aktueller Stand" table.
+- **Icons:** where those controls show an icon, it comes from `icons.svg`.
+- **Offline shells:** only the scans shell links a signed-out visitor to sign-in. The shopping shell says that the permission is missing or that the online sign-in needs checking first.
+
+Not changed: the audit could not settle whether a focused rail tile far from the current one stays in view after a rotation; that needs a browser.
+
+Checks:
+
+- Passed: `npm test` (756 tests, one new), `go vet ./internal/web/`, `go test ./internal/web/`, `node scripts/check-localization.cjs` and `node scripts/build-localization.cjs --check`. The audit template test now registers `icon` like the asset test does, and checks the sprite chevron.
+- Revert proofs: with each of the seven code changes reverted alone, the new static guard in `werkbank-design.test.cjs` failed. With the audit toggle reverted, `TestAuditTemplateKeepsUserContent` failed at the sprite chevron.
+- New browser steps, run by CI: "A required password change applies the appearance on the device without a server call" (`browser-werkbank-check`) and "Shopping mode enlarges the check targets to 52px" (`browser-werkbank-flows-check`). They did not run locally, because Docker Desktop's engine is still down and the review database cannot start. The local CodeRabbit review did not run for the same reason.
+- Gemini did not run.
