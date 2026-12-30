@@ -3,7 +3,8 @@
 // Werkbank refinement). Runs only against the disposable review fixture on
 // loopback port 8101 and creates its own synthetic records. Every section can
 // run alone: HOUSEHOLD_WERKBANK_FLOWS=shopping-undo,shopping-conflict runs
-// those two; without it every section runs, as in the browser suite.
+// those two; without it every section runs. The browser suite drops the
+// selection, so it always runs every section.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');

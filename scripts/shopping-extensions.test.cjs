@@ -472,6 +472,47 @@ test('a connection settled during the reconnect question is kept',async()=>{
  }
 });
 
+// Found by review: a yes on a device removal (the clear action or a listed connection) acts only on the device state it
+// was asked about. A connection another tab made meanwhile is not removed; the panel asks again instead.
+test('a device state changed during a removal question is not removed',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const clear=lines.find(line=>line.trimStart().startsWith("$('[data-push-clear]').addEventListener(")),withdraw=lines.find(line=>line.trimStart().startsWith('async function withdraw(item)'));
+ assert.ok(clear&&withdraw,'the clear action and the withdrawal exist');
+ for(const changedMeanwhile of [true,false]){
+  const calls=[];let state='asked',click,pending;
+  const context={U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
+   fingerprint:async()=>state,HouseholdConfirm:async()=>{if(changedMeanwhile)state='changed';return true;},
+   status:()=>{},csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);},
+   inspect:async()=>({device_id:'d1'}),load:async()=>{calls.push('load');},reset:async()=>{calls.push('reset');},
+   $:()=>({addEventListener:(_type,fn)=>{click=fn;}}),work:fn=>{pending=fn().then(()=>'done',error=>error.code);}};
+  vm.createContext(context);
+  vm.runInContext(clear+'\n'+withdraw+'\nthis.withdraw=withdraw;',context);
+  click();assert.equal(await pending,changedMeanwhile?'STALE':'done');
+  assert.deepEqual(calls,changedMeanwhile?[]:['reset'],'the clear action removes only the state it asked about');
+  state='asked';calls.length=0;context.work(()=>context.withdraw({id:'s1',device_id:'d1'}));
+  assert.equal(await pending,changedMeanwhile?'STALE':'done');
+  assert.deepEqual(calls,changedMeanwhile?[]:['csrf','DELETE /api/v1/core/push/subscriptions/s1','reset','load'],'the withdrawal sends nothing once the state changed');
+ }
+});
+// The fingerprint those questions compare changes with every stored write and with the browser endpoint. A part that
+// cannot be read keeps one value, so a broken device state can still be removed after its question.
+test('the device fingerprint follows writes and the endpoint and stays stable while unreadable',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith('async function fingerprint()'));
+ assert.ok(source,'the fingerprint exists');
+ let record={epoch:'e1',revision:1,state:'registered'},endpoint='https://push.invalid/a',storage=true,native=true;
+ const context={transaction:async(mode,fn)=>{assert.equal(mode,'readonly');if(!storage)throw Error('storage');let result;fn(record,{},value=>{result=value;});return result;},
+  nativeSubscription:async()=>{if(!native)throw Error('native');return endpoint?{endpoint}:null;}};
+ vm.createContext(context);vm.runInContext(source+'\nthis.fingerprint=fingerprint;',context);
+ const seen=[await context.fingerprint()];
+ assert.equal(await context.fingerprint(),seen[0],'an unchanged state reads the same');
+ for(const change of [()=>{record={...record,revision:2};},()=>{record={epoch:'e2',revision:0,state:'disabled'};},()=>{record={...record,state:'pending'};},()=>{endpoint='https://push.invalid/b';},()=>{endpoint='';},()=>{record=undefined;}]){
+  change();const next=await context.fingerprint();assert.ok(!seen.includes(next),'each write or endpoint change reads differently: '+next);seen.push(next);
+ }
+ storage=false;const broken=await context.fingerprint();assert.equal(await context.fingerprint(),broken,'unreadable storage reads the same twice');
+ native=false;const both=await context.fingerprint();assert.equal(await context.fingerprint(),both,'an unreadable endpoint too');
+ storage=true;record={epoch:'e3',revision:1n,state:'pending'};const odd=await context.fingerprint();assert.equal(await context.fingerprint(),odd,'a record JSON cannot hold reads the same twice');
+});
+
 // Found by review: returning to the page re-checks the offline copies without clearing an earlier action's error.
 test('an ordinary focus re-check keeps the action error',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith("root.addEventListener('focus',()=>{if(busy)"));
