@@ -4829,3 +4829,23 @@ Checks:
 - Passed: `node --check scripts/browser-werkbank-check.cjs` and `npm test` (756 tests).
 - Not run locally: the Werkbank check, because Docker Desktop's engine is still down. CI runs it on the pushed head.
 - Gemini did not run.
+
+## Werkbank redesign: round 59, push device removal and the full browser suite (2026-12-30)
+
+CI on 8d224ac (round 58) passed every hosted check: 34 passed, and the CodeRabbit context was skipped, as on every head of #67. The Browser baseline job ran the Werkbank check with 476 checks and 56 axe scans and the flows check with 374 checks and 32 axe scans, the Today conflict step included.
+
+CodeRabbit's review of part B (#69, at 4598076, covering rounds 57 and 58) generated no actionable comments. Its Change Stack rates the merge risk minimal and says that nothing needs attention. Its review of part A (#68, at d718020, covering round 58) also generated no actionable comments, and all 22 threads are resolved. Part A's Change Stack rates the merge risk low and says that nothing needs attention; the five earlier concerns it still lists are split artifacts, as in round 58. A new section, its security architecture review, rates the risk moderate and names three concerns. Two of them are true of #67's own code, so this round fixes them:
+
+1. **Removing push device state ignored a change made meanwhile.** In the device panel, "Entfernen" (the local device approval and browser connection) and "Diese Verbindung entfernen" acted on the yes alone. With the in-page dialog, a question can stay open while the user connects this device in another tab. The yes then cleared the new local record and unsubscribed the browser endpoint that the new server registration uses, so that registration reported success while the browser received nothing. A connection made in another tab sends no cross-tab signal (only a reset announces itself), so the panel did not notice. DESIGN.md already requires that "state that may have changed while the dialog was open is checked again before acting", and the reconnect question in the same file already does so. Both removals now read a fingerprint of the device state before the question and again after the yes: the stored record's epoch, revision and state, which every write changes, and the browser endpoint. If it differs, nothing is sent or removed, and the panel says "Gerätestand wurde geändert." A part that cannot be read counts as one value, so a broken local state can still be removed after its question: this action is how a user recovers from one.
+2. **The full browser suite passed a section selection to the flows check.** `browser-suite.cjs` copied the whole environment to every check, so a `HOUSEHOLD_WERKBANK_FLOWS` value left from a focused run made `npm run test:browser` and `verify.ps1 -Browser` run only those sections and still pass. The suite now drops the selection in every spelling, because Windows treats environment names case-insensitively, and says once that it ignored it. CI never set it.
+
+The third concern is a split artifact: part A's Today script expects the account fields and completion facts that part B's server and template add, so part A alone cannot load Today. #67 ships both.
+
+The server already ties "Diese Verbindung entfernen" to the row the user chose, because a repeat registration of a device updates the same row. The new check covers the local cleanup that follows it.
+
+Checks:
+
+- Passed: `npm test` (759 tests; three new), `node scripts/check-localization.cjs`, `node scripts/build-localization.cjs --check`, and `go vet` and `go test` for `internal/web`.
+- Revert proofs: each of nine mutations made its test fail on its own. The mutations: either removal without its check; the fingerprint with `Promise.all`, without the revision, without the state, or without its guard for a record that JSON cannot hold; and the suite copying the whole environment, matching only the exact name, or not naming the ignored selection.
+- Not run locally: the browser checks, because Docker Desktop's engine is still down. No browser check drives these two removals; the new unit tests run the shipped code with fakes for storage, the network and the dialog.
+- Gemini did not run.
