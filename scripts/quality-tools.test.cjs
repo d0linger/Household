@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const {createHash} = require('node:crypto');
 const {execFileSync, spawnSync} = require('node:child_process');
 const {summarize} = require('./check-coverage.cjs');
@@ -321,6 +322,27 @@ test('every tracked script is used by another tracked file', async () => {
   }
   // A script nobody calls, documents or tests is dead code that still has to be maintained.
   assert.deepEqual(scripts.filter(script => !used.has(script)), []);
+});
+
+// Found by review: a Werkbank flows selection left over from a focused run must not narrow the full browser suite.
+test('the full browser suite gives no check a Werkbank flows selection', async () => {
+  const source = await fs.readFile(path.join(__dirname, 'browser-suite.cjs'), 'utf8');
+  const children = [];
+  const notes = [];
+  const files = {realpathSync: file => file, mkdtempSync: prefix => prefix + 'run', readFileSync: () => JSON.stringify({checks: []}), rmSync: () => {}};
+  const modules = {
+    'node:fs': files,
+    'node:path': path,
+    'node:child_process': {spawnSync: (_node, [script], {env}) => { children.push({name: path.basename(script), env}); return {status: 0}; }},
+    './browser-private-root.cjs': {resolveBrowserPrivateRoot: workspace => path.join(workspace, '.local')},
+  };
+  const env = {HOUSEHOLD_WERKBANK_FLOWS: 'today-layout', household_werkbank_flows: 'zone-copy', HOUSEHOLD_ORIGIN: 'http://localhost:8101', KEEP: 'kept'};
+  vm.runInNewContext(source, {require: name => modules[name], __dirname, process: {env, execPath: 'node'}, console: {error: text => notes.push(text)}}, {filename: 'browser-suite.cjs'});
+  const flows = children.find(child => child.name === 'browser-werkbank-flows-check.cjs');
+  assert.ok(flows, 'the suite runs the Werkbank flows check');
+  for (const child of children) assert.deepEqual(Object.keys(child.env).filter(key => key.toUpperCase() === 'HOUSEHOLD_WERKBANK_FLOWS'), [], child.name + ' gets no section selection');
+  assert.equal(flows.env.KEEP, 'kept', 'other settings still reach the checks');
+  assert.equal(notes.length, 1, 'the ignored selection is named once');
 });
 
 test('every fuzzing job keeps the failing inputs of its packages', async () => {
