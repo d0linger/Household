@@ -5140,7 +5140,7 @@ Checks run on 31e935e. `go vet`, the Go unit tests and ten of the integration te
 - The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans with no violation, no external request and no page error. Push was disabled, as in CI, so the unit and integration tests above are the proof for the push changes.
 - Gemini did not run.
 
-## Werkbank redesign: round 67, a connect that checks the subscription before it stages, and the flows check's focus read (2026-12-30)
+## Werkbank redesign: round 67, a connect that checks the subscription before it stages, a reconnect that asks for device categories again, and the flows check's focus read (2026-12-30)
 
 Part A's hosted review of round 66 (8e7acae) opened one thread:
 
@@ -5177,4 +5177,24 @@ Checks run on 4064980:
 - The undo and conflict flows passed six more times in a row while seven cores were loaded, with 39 checks and 4 axe scans each.
 - `npm test` passed 778 tests, including the quality tools' test that reads the flows check, and `node --check` passed on the flows check.
 - A local CodeRabbit deep review of the change against c4bf3fe found nothing in its one file and asked no question.
+- Gemini did not run.
+
+### Part B's review of round 66
+
+Part B's hosted review of round 66 (12d2105) generated no actionable comments and opened no thread. The Change Stack's security architecture review raised one concern:
+
+- **A reconnect kept the device's category consent across a withdrawal (Medium, security, inferred; fixed).** Round 66 keeps a withdrawn connection for ten minutes, so that a stale registration finds it and is refused. A registration that reconnected the device within that window reused the row, and with it the device's notification categories and their consent cutoff (`notification_device_preferences`, keyed by the connection's id). The device could therefore receive categories enabled before the withdrawal without a new decision. Before round 66, housekeeping deleted a withdrawn row at its next pass, and its categories with it. `Register` now turns the device's categories off when it reconnects a connection that was already disabled, withdrawn or retired: `enabled` false, no activation date and the version bumped. Only a new decision in Notifications starts a new consent interval. Queued deliveries for the connection then fail their consent check at send time, which compares the device category's version and activation. A connection that is still active when the registration arrives keeps its categories, because the registration renews it. On its next save of such a category the Notifications page gets 409, reloads the device's categories and says that the device's permission changed. `docs/shopping-extension-api.md` documents the rule.
+
+The Change Stack's merge risk names the changed retention as the reason for its rating, with no open defect.
+
+Checks run on 7259f89:
+
+- All 12 push integration tests passed on a task-owned PostgreSQL database, including the new `TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff`. A run of all 67 push and notification integration tests was still under way when this record was written, so it is not counted here; CI runs them as well.
+- Four revert proofs each failed the new test with only their change made, on a fresh task database each:
+  - the reconnect keeping the categories;
+  - a renewal of an active connection turning them off;
+  - the reset without its version bump;
+  - the flag taken from a retirement by this registration instead of the stored state.
+- `go vet` with the integration and testtools tags and `gofmt` passed. golangci-lint v2.16.0 in Linux found no issue in `internal/webpush` and `internal/web`. The push unit tests passed.
+- A local CodeRabbit deep review of the change against 1a9f88e found nothing. Its one unverified question was whether the version bump keeps the Notifications page from turning the category on again. The page answers the 409 by reloading the device's categories and applying the current state, and the notification settings browser check covers that conflict path, so nothing changed.
 - Gemini did not run.
