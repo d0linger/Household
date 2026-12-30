@@ -111,19 +111,23 @@ const _householdText_shopping_device_js = (source, ...args) => { const i18n = gl
  async function reset(){withhold();await transaction('readwrite',wipe);announce('reset');return true;}
  // What a device-wide erase question is asked about: the stored device record's epoch, revision, owner and authorization
  // (every write changes one, and a new record has a new epoch). It is read raw, without pruning or validation, so expired,
- // foreign or damaged copies can still be erased. A record that cannot be read counts as one value.
- function stamp(device){try{return JSON.stringify(device?[device.epoch,device.revision,device.owner,device.authorized_until]:null);}catch{return 'unreadable';}}
- async function fingerprint(){try{return await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>api.set(stamp(request.result));});}catch{return 'unreadable';}}
+ // foreign or damaged copies can still be erased. A record that cannot be read or serialized gives UNREADABLE.
+ const UNREADABLE='unreadable';
+ function stamp(device){try{return JSON.stringify(device?[device.epoch,device.revision,device.owner,device.authorized_until]:null);}catch{return UNREADABLE;}}
+ async function fingerprint(){try{return await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>api.set(stamp(request.result));});}catch{return UNREADABLE;}}
  // An erase approved in a question acts only on the stored state it was asked about (expected, taken before the question):
  // the erase transaction reads the device record again and wipes only while it still matches, so a write landing at any
- // point since refuses it, without locking or revoking anything. A record that cannot be read there matches only an
- // unreadable expectation, so damaged storage stays erasable. Any other failure locks and revokes, as reset() does.
+ // point since, or a read failing now, refuses it without locking or revoking anything. On a match it revokes before the
+ // wipe, in reset()'s order, so no save that another view prepares on the wiped state is revoked by this erase afterwards.
+ // UNREADABLE cannot be compared: its question says that everything stored is erased, so its yes runs reset(). Any other
+ // failure locks and revokes, as reset() does.
  async function erase(expected){
+  if(expected===UNREADABLE)return reset();
   const refused=U.error('STALE',_householdText_shopping_device_js("Gerätefreigabe oder gespeicherter Stand wurde geändert. Ansicht erneut öffnen."));
-  try{await transaction('readwrite',api=>{const request=api.meta.get('device'),settle=found=>{try{if(found===expected)wipe(api);else api.fail(refused);}catch(failure){api.fail(failure);}};request.onsuccess=()=>settle(stamp(request.result));request.onerror=event=>{event.preventDefault();event.stopPropagation();settle('unreadable');};});}
+  try{await transaction('readwrite',api=>{const request=api.meta.get('device'),settle=found=>{try{if(found!==expected){api.fail(refused);return;}withhold();wipe(api);}catch(failure){api.fail(failure);}};request.onsuccess=()=>settle(stamp(request.result));request.onerror=event=>{event.stopPropagation();api.fail(refused);};});}
   catch(failure){if(failure!==refused)withhold();throw failure;}
-  withhold();announce('reset');return true;
+  announce('reset');return true;
  }
  async function observe(user,household){if(!user||!household)return;const foreign=await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>{const device=request.result;api.set(!!device?.owner&&(device.owner.user_id!==user||device.owner.household_id!==household));};});if(foreign)await reset();}
- root.HouseholdShoppingDevice={...pure,opted,consented:globalOpted,inspect,prepare,save,valid,read,remove,reset,fingerprint,erase,suspend,enforceContext,observe};
+ root.HouseholdShoppingDevice={...pure,opted,consented:globalOpted,inspect,prepare,save,valid,read,remove,reset,fingerprint,erase,UNREADABLE,suspend,enforceContext,observe};
 })(globalThis);

@@ -159,5 +159,6 @@
   "seit %s": "since %s",
   "weniger als %s": "less than %s",
   "„%s“ löschen?": "Delete “%s”?",
-  "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item."
+  "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item.",
+  "Der gespeicherte Stand ist nicht lesbar und lässt sich nicht prüfen. Gelöscht wird alles, was dieses Gerät für Einkaufslisten gespeichert hat, auch inzwischen gespeicherte Kopien.": "The saved state cannot be read and cannot be checked. Everything this device has saved for shopping lists is deleted, including copies saved in the meantime."
 }
