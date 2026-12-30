@@ -22,7 +22,8 @@
    saving=true;buttons.forEach(button=>button.disabled=true);form.setAttribute('aria-busy','true');error.hidden=true;status.hidden=false;status.textContent=t('Darstellung wird gespeichert …');
    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
    try{
-    if(document.body.dataset.user){
+    // Public pages (signed out, or a required password change, where the server refuses API calls) apply on the device only (DESIGN.md).
+    if(document.body.dataset.user&&!document.querySelector('#main.public')){
      const response=await fetch('/api/v1/core/preferences',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({theme}),signal:controller.signal});
      if(!response.ok){const body=await response.json().catch(()=>({}));throw Error(body.error||t('Darstellung konnte nicht gespeichert werden.'));}
     }

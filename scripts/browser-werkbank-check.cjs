@@ -686,6 +686,16 @@ async function checkTodayCompletion(browser, adminPage) {
     await Promise.all([page.waitForURL(url => url.pathname !== '/login'), page.getByRole('button', {name: /^Anmelden/}).click()]);
     if (new URL(page.url()).pathname === '/change-password') {
       must(!changed, 'The Today account changes its password only once');
+      // A required password change is a public page: the appearance form applies on the device without a server call (DESIGN.md).
+      const preferenceCalls = [], watch = request => { if (new URL(request.url()).pathname === '/api/v1/core/preferences') preferenceCalls.push(request.method()); };
+      page.on('request', watch);
+      await page.locator('[data-open="appearance-dialog"]').first().click();
+      await page.locator('#appearance-form').evaluate(form => form.requestSubmit());
+      await page.waitForFunction(() => !document.querySelector('#appearance-form').hasAttribute('aria-busy'));
+      const saved = await page.evaluate(() => ({status: document.querySelector('#appearance-status').hidden ? '' : document.querySelector('#appearance-status').textContent.trim(), error: document.querySelector('#appearance-error').hidden ? '' : document.querySelector('#appearance-error').textContent.trim()}));
+      page.off('request', watch);
+      must(saved.status && !saved.error && preferenceCalls.length === 0, 'A required password change applies the appearance on the device without a server call: ' + JSON.stringify({saved, preferenceCalls}));
+      await page.locator('#appearance-dialog [data-close]').click();
       await page.locator('[name=current]').fill(firstPassword);
       await page.locator('[name=next]').fill(password);
       await Promise.all([page.waitForURL(url => url.pathname === '/login'), page.getByRole('button', {name: 'Passwort speichern'}).click()]);
