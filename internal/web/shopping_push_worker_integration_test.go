@@ -383,53 +383,72 @@ func TestShoppingPushRevisionsOrderWithdrawalsAndRegistrations(t *testing.T) {
 	}
 }
 
-// A withdrawn connection is kept, disabled, for ten minutes before housekeeping deletes it, so a registration under way
-// from a list that showed no connection for the device, decided before that connection was registered and withdrawn,
-// still finds it and is refused instead of creating it again.
+// A withdrawn connection is kept, disabled, for ten minutes before housekeeping deletes it, however old its
+// registration, so a registration under way from a list that showed no connection for the device, decided before that
+// connection was registered and withdrawn, still finds it and is refused instead of creating it again. An active
+// connection is deleted once registered more than 30 days ago.
 func TestShoppingPushKeepsAWithdrawnConnectionForTheStaleRegistrationWindow(t *testing.T) {
 	f := newIntegrationFixture(t)
 	service, _ := shoppingPushService(t, f, true)
 	reader := shoppingTestMember(t, f, "push-retention-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
-	in := shoppingPushInput(t, service)
 	none := ""
-	in.Replaces = &none
-	connection, err := service.Register(f.ctx, reader, in)
-	if err != nil {
-		t.Fatal(err)
+	register := func(in webpush.RegisterInput) webpush.SubscriptionView {
+		t.Helper()
+		in.Replaces = &none
+		view, err := service.Register(f.ctx, reader, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
 	}
-	if _, err = service.Disable(f.ctx, reader, connection.ID, connection.Revision); err != nil {
-		t.Fatal(err)
-	}
-	stored := func() int {
+	stored := func(id string) int {
 		t.Helper()
 		var count int
-		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.push_subscriptions WHERE id=$1", connection.ID).Scan(&count); err != nil {
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.push_subscriptions WHERE id=$1", id).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
 	}
-	age := func(by string) {
+	age := func(id, column, by string) {
 		t.Helper()
-		if _, err := f.owner.Exec(f.ctx, "UPDATE core.push_subscriptions SET disabled_at=disabled_at-$2::interval WHERE id=$1", connection.ID, by); err != nil {
+		query := "UPDATE core.push_subscriptions SET disabled_at=disabled_at-$2::interval WHERE id=$1"
+		if column == "created_at" {
+			query = "UPDATE core.push_subscriptions SET created_at=created_at-$2::interval WHERE id=$1"
+		}
+		if _, err := f.owner.Exec(f.ctx, query, id, by); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err = service.Housekeeping(f.ctx, 100); err != nil || stored() != 1 {
+	in := shoppingPushInput(t, service)
+	connection := register(in)
+	if _, err := service.Disable(f.ctx, reader, connection.ID, connection.Revision); err != nil {
+		t.Fatal(err)
+	}
+	age(connection.ID, "created_at", "31 days")
+	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(connection.ID) != 1 {
 		t.Fatal("housekeeping deleted a connection withdrawn moments ago")
 	}
-	if _, err = service.Register(f.ctx, reader, in); !errors.Is(err, store.ErrConflict) {
+	in.Replaces = &none
+	if _, err := service.Register(f.ctx, reader, in); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("a registration under way from before the connection created a withdrawn one again")
 	}
 	if list, err := service.Subscriptions(f.ctx, reader); err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].State != "disabled" {
 		t.Fatal("a refused registration changed the withdrawn connection")
 	}
-	age("9 minutes")
-	if err = service.Housekeeping(f.ctx, 100); err != nil || stored() != 1 {
+	age(connection.ID, "disabled_at", "9 minutes")
+	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(connection.ID) != 1 {
 		t.Fatal("housekeeping deleted a connection withdrawn less than ten minutes ago")
 	}
-	age("1 minute 1 second")
-	if err = service.Housekeeping(f.ctx, 100); err != nil || stored() != 0 {
+	age(connection.ID, "disabled_at", "1 minute 1 second")
+	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(connection.ID) != 0 {
 		t.Fatal("housekeeping kept a connection withdrawn more than ten minutes ago")
+	}
+
+	recent, old := register(shoppingPushInput(t, service)), register(shoppingPushInput(t, service))
+	age(recent.ID, "created_at", "29 days")
+	age(old.ID, "created_at", "30 days 1 second")
+	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(recent.ID) != 1 || stored(old.ID) != 0 {
+		t.Fatal("housekeeping did not delete exactly the active connection registered more than 30 days ago")
 	}
 }
 

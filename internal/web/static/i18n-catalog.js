@@ -4356,6 +4356,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Gerätestand wurde in einem anderen Tab geändert. Erneut öffnen.": "Device state changed in another tab. Open again.",
   "Gerätestand wurde während der Prüfung geändert.": "Device state changed during the check.",
   "Gerätestart mit UTC-Offset angeben": "Provide device start time with a UTC offset",
+  "Geräteübersicht ist veraltet. Es wurde nichts registriert; erneut verbinden.": "The device overview is out of date. Nothing was registered; connect again.",
   "Geräteübersicht überschreitet ihre Grenze.": "Device overview exceeds its limit.",
   "Geräteverbindung deaktivieren?": "Disable the device connection?",
   "Geräteverbindung ist nicht erreichbar.": "Device connection is unreachable.",

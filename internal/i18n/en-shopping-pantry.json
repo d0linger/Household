@@ -786,6 +786,7 @@
   "Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.": "Device connection could not be checked locally. Close other views.",
   "Gerätewunsch und Freigabezeitpunkt passen nicht zusammen.": "Device request and approval time do not match.",
   "Geräteänderung wurde nicht gespeichert.": "Device change was not saved.",
+  "Geräteübersicht ist veraltet. Es wurde nichts registriert; erneut verbinden.": "The device overview is out of date. Nothing was registered; connect again.",
   "Geräteübersicht überschreitet ihre Grenze.": "Device overview exceeds its limit.",
   "Gesamtbuchung prüfen": "Review complete posting",
   "Gesamte zubereitete Portionsmenge ausdrücklich unbekannt": "Total prepared portion quantity explicitly unknown",

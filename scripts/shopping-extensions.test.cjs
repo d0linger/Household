@@ -765,7 +765,7 @@ test('a connect settles its subscription under the connection lock and a stale o
   const reads=when==='reconnected'?[S,null]:when==='appeared'?[null,S]:when==='reused'||when==='reused, after'||when==='reused, revoked during the read'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S]:[null,null];
   const made={endpoint:'https://push.invalid/new',unsubscribe:async()=>{calls.push('unsubscribe '+(held?'locked':'unlocked'));if(when==='during, not removed')throw Error('push service');return when!=='during, not confirmed';}};
   const revoke=()=>{context.serial++;context.ticket=null;};
-  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],listedAt:Date.now(),status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
    fingerprint:async()=>'asked',inspect:async()=>when.startsWith('reused')?{owner:{u:1},vapid_key_id:'k1'}:when==='reconnected'?{owner:false,vapid_key_id:'old'}:null,bounded:promise=>promise,atob,
    stage:async()=>{calls.push('stage '+(held?'locked':'unlocked'));return {serial:context.serial};},
    HouseholdConfirm:async()=>{calls.push('confirm');return true;},discard:async()=>{calls.push('discard');context.serial++;return true;},
@@ -801,6 +801,8 @@ test('a connect settles its subscription under the connection lock and a stale o
 // cleared the shared ticket), and the local confirmation then refuses with STALE instead of failing on a cleared ticket.
 // The request names the revision of this device's connection as the list showed it ('' where it showed none), so the
 // server refuses it once a withdrawal or another registration changed that connection meanwhile.
+// Found by the local review of round 66: the page's timers do not run while it or the device sleeps, so the request
+// leaves only within two minutes of its list by the wall clock; Core Push keeps a withdrawn connection for ten.
 test('a connect registers with its own ticket and names the listed revision',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
@@ -811,10 +813,12 @@ test('a connect registers with its own ticket and names the listed revision',asy
  const uncertain='status Registrierungsausgang ungewiss. Dieselbe Gerätekennung bleibt erhalten; aktuellen Status prüfen statt neue Verbindung anlegen.';
  const registeredStatus='status Eigene Geräteverbindung am Server registriert. Eine spätere Anzeige ist damit noch nicht bestätigt.';
  const posted='POST /api/v1/core/push/subscriptions',context='GET /api/v1/core/push/context';
- for(const when of ['none listed','listed','listed twice','revoked during the request','refused']){
+ const outdated='STALE: Geräteübersicht ist veraltet. Es wurde nichts registriert; erneut verbinden.';
+ for(const when of ['none listed','listed','listed twice','revoked during the request','refused','listed a while ago','listed long ago','listed in the future']){
   const calls=[],bodies=[],other={device_id:id(6),revision:'f'.repeat(64)};
   const rows=when==='listed'?[other,{device_id:device,revision}]:when==='listed twice'?[{device_id:device,revision},{device_id:device,revision:'d'.repeat(64)}]:[other];
-  const page={current:{state:'ready',context:owner,vapid_key_id:key,application_server_key:'unused'},ticket:null,serial:1,rows,
+  const listedAt=Date.now()+({'listed a while ago':-110000,'listed long ago':-121000,'listed in the future':60000}[when]??0);
+  const page={current:{state:'ready',context:owner,vapid_key_id:key,application_server_key:'unused'},ticket:null,serial:1,rows,listedAt,
    status:text=>{calls.push('status '+text);},load:async()=>{calls.push('load');},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,core:value=>value,
    fingerprint:async()=>'asked',inspect:async()=>({owner,vapid_key_id:key}),nativeSubscription:async()=>S,
    stage:async()=>{const ticket={serial:page.serial,device_id:device,vapid_key_id:key,owner};page.ticket=ticket;return ticket;},
@@ -827,7 +831,8 @@ test('a connect registers with its own ticket and names the listed revision',asy
    registered:async(ticket,result)=>{calls.push('registered '+result.id);if(page.serial!==ticket.serial)throw Object.assign(new Error('Gerätefreigabe wurde während der Anfrage geändert. Aktuellen Status prüfen.'),{code:'STALE'});}};
   vm.createContext(page);vm.runInContext(lines.slice(start,stop).join('\n')+'\nthis.connect=connect;',page);
   let outcome='done';try{await page.connect('granted');}catch(error){outcome=error.code+': '+error.message;}
-  if(when==='none listed'||when==='listed'){assert.equal(outcome,'done',when);assert.equal(bodies[0].replaces,when==='listed'?revision:'',when);assert.equal(bodies[0].device_id,device);assert.deepEqual(calls,['load',posted,context,'registered '+id(7),'load',registeredStatus]);}
+  if(when==='listed long ago'||when==='listed in the future'){assert.equal(outcome,outdated,when);assert.deepEqual(calls,['load'],when+': nothing is registered');}
+  if(when==='none listed'||when==='listed'||when==='listed a while ago'){assert.equal(outcome,'done',when);assert.equal(bodies[0].replaces,when==='listed'?revision:'',when);assert.equal(bodies[0].device_id,device);assert.deepEqual(calls,['load',posted,context,'registered '+id(7),'load',registeredStatus]);}
   if(when==='listed twice'){assert.equal(outcome,'FORMAT: Serververbindung ist nicht vollständig lesbar.');assert.deepEqual(calls,['load'],'an ambiguous list registers nothing');}
   if(when==='revoked during the request'){assert.equal(outcome,'STALE: Gerätefreigabe wurde während der Anfrage geändert. Aktuellen Status prüfen.');assert.deepEqual(calls,['load',posted,context,'registered '+id(7),uncertain]);}
   if(when==='refused'){assert.equal(outcome,'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.equal(bodies[0].replaces,'');assert.deepEqual(calls,['load',posted,uncertain],'a refused registration confirms nothing locally');}
@@ -889,7 +894,7 @@ test('a tab never removes a subscription another tab made or adopted',async()=>{
   const shared={locked:false,current:null,revision:0,removed:[],subscribes:0};
   const S={endpoint:'https://push.invalid/s',unsubscribe:async()=>{if(shared.current!==S)return false;shared.current=null;shared.removed.push(S.endpoint);return true;}};
   const tab=({gate,reads,during}={})=>{
-   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],listedAt:Date.now(),status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
     fingerprint:async()=>'asked',inspect:async()=>({owner:{u:1},vapid_key_id:'k1'}),nativeSubscription:async()=>reads?.length?reads.shift():shared.current,
     stage:async()=>({serial:1,revision:++shared.revision}),staged:async ticket=>ticket.revision===shared.revision,bounded:promise=>promise,atob,
     U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
