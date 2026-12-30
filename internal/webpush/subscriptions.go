@@ -244,6 +244,7 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	var chosen *storedSubscription
 	var chosenData envelope
 	chosenRevision := ""
+	withdrawn := false
 	active := 0
 	for i := range rows {
 		row := &rows[i]
@@ -259,6 +260,7 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 			chosenData = data
 			// The revision as stored, before this registration retires a connection that is no longer current.
 			chosenRevision = connectionRevision(row.id, row.created, row.disabled)
+			withdrawn = row.disabled != nil
 		}
 		current, err := currentEnvelope(ctx, tx, data)
 		if err != nil {
@@ -322,6 +324,17 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	}
 	if err != nil {
 		return SubscriptionView{}, err
+	}
+	// A connection that was already disabled, withdrawn by its owner or retired, ended the device's category consent.
+	// Housekeeping keeps it for the stale-registration window only. A registration that reconnects it therefore turns
+	// its categories off, as a new connection starts, and only a new decision in Notifications starts a new consent
+	// interval. Queued deliveries for it then fail their consent check when they are sent. A connection that was still
+	// active when the registration arrived keeps its categories: the registration renews it.
+	if withdrawn {
+		if _, err = tx.Exec(ctx, `UPDATE core.notification_device_preferences SET enabled=false,enabled_since=NULL,version=version+1,updated_at=clock_timestamp()
+ WHERE subscription_id=$1 AND household_id=$2 AND user_id=$3 AND enabled`, rid, id.HouseholdID, id.UserID); err != nil {
+			return SubscriptionView{}, err
+		}
 	}
 	if chosen == nil || chosen.disabled != nil || chosenData.SessionID != id.SessionID || chosenData.AuthVersion != id.AuthVersion {
 		if err = securityevent.Record(ctx, tx, id.HouseholdID, id.UserID, "device_authorized"); err != nil {

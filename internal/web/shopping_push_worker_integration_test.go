@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"household/internal/auth"
 	"household/internal/config"
@@ -478,6 +479,74 @@ func TestShoppingPushKeepsAWithdrawnConnectionForTheStaleRegistrationWindow(t *t
 	housekeeping()
 	if stored(current.ID) != 1 || stored(expired.ID) != 0 {
 		t.Fatal("housekeeping did not delete exactly the active connection registered more than 30 days ago")
+	}
+}
+
+// A withdrawal ends the device's category consent. Housekeeping keeps the withdrawn connection for the
+// stale-registration window, and a registration that reconnects the device within it reuses the row but turns its
+// categories off, so only a new decision starts a new consent interval. The device's own renewal of its active
+// connection keeps them.
+func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	reader := shoppingTestMember(t, f, "push-consent-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+	category := func(id string) (bool, *time.Time, int64) {
+		t.Helper()
+		var enabled bool
+		var since *time.Time
+		var version int64
+		if err := f.owner.QueryRow(f.ctx, "SELECT enabled,enabled_since,version FROM core.notification_device_preferences WHERE subscription_id=$1 AND category='shopping'", id).Scan(&enabled, &since, &version); err != nil {
+			t.Fatal(err)
+		}
+		return enabled, since, version
+	}
+	none := ""
+	in := shoppingPushInput(t, service)
+	in.Replaces = &none
+	connection, err := service.Register(f.ctx, reader, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := service.SaveDevicePreference(f.ctx, reader, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true})
+	if err != nil || !saved.Enabled || saved.EnabledSince == nil {
+		t.Fatal("enable the device's category", err)
+	}
+
+	renewal := shoppingPushInput(t, service)
+	renewal.DeviceID = in.DeviceID
+	renewal.Replaces = &connection.Revision
+	renewed, err := service.Register(f.ctx, reader, renewal)
+	if err != nil || renewed.ID != connection.ID {
+		t.Fatal("renew the active connection", err)
+	}
+	if enabled, since, version := category(connection.ID); !enabled || since == nil || !since.Equal(*saved.EnabledSince) || version != saved.Version {
+		t.Fatal("a renewal of an active connection changed its categories")
+	}
+
+	if _, err = service.Disable(f.ctx, reader, renewed.ID, renewed.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err = service.Housekeeping(f.ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	list, err := service.Subscriptions(f.ctx, reader)
+	if err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].State != "disabled" {
+		t.Fatal("list the withdrawn connection", err)
+	}
+	reconnect := shoppingPushInput(t, service)
+	reconnect.DeviceID = in.DeviceID
+	reconnect.Replaces = &list.Subscriptions[0].Revision
+	again, err := service.Register(f.ctx, reader, reconnect)
+	if err != nil || again.ID != connection.ID {
+		t.Fatal("reconnect the withdrawn connection", err)
+	}
+	enabled, since, version := category(connection.ID)
+	if enabled || since != nil || version != saved.Version+1 {
+		t.Fatal("a reconnect after a withdrawal kept the device's category consent")
+	}
+	fresh, err := service.SaveDevicePreference(f.ctx, reader, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Version: version})
+	if err != nil || fresh.EnabledSince == nil || !fresh.EnabledSince.After(*saved.EnabledSince) {
+		t.Fatal("a new decision did not start a new consent interval", err)
 	}
 }
 
