@@ -853,10 +853,14 @@ async function checkTodayCompletion(browser, adminPage) {
     const conflict = page.waitForResponse(response => response.url().endsWith('/' + byTitle[undoTitle].id) && response.request().method() === 'POST' && response.status() === 409);
     await visibility('hidden');
     await conflict;
+    // The 409 is seen when its headers arrive, before Today reads the body and settles the write. Returning earlier
+    // makes the reload quiet (a write is still held), so ready() would not wait for it: wait for the refusal first.
+    await page.locator('#today-task-status:not(.sr-only)').waitFor();
     await visibility('visible');
     await ready();
     must(JSON.parse(sends.filter(send => send.id === byTitle[undoTitle].id).pop().body).version === byTitle[undoTitle].version, 'The held completion kept its click-time version');
-    must((await notice()).startsWith('Eine Aufgabe wurde inzwischen geändert') && await completeButton(undoTitle).count() === 1, 'A conflict is refused visibly and the chore stays open on Today');
+    const refused = {notice: await notice(), open: await completeButton(undoTitle).count()};
+    must(refused.notice.startsWith('Eine Aufgabe wurde inzwischen geändert') && refused.open === 1, 'A conflict is refused visibly and the chore stays open on Today: ' + JSON.stringify(refused));
 
     // An unclear send (no answer) is called unclear, also on a 320px phone, and is resent unchanged.
     await page.setViewportSize({width: 320, height: 700});
