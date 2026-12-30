@@ -517,7 +517,11 @@ test('public pages save the appearance on the device, shopping mode enlarges its
   assert.match(read('internal/web/templates/shopping-offline.html'), /<a class="back-link" href="\/">\{\{t "Zu Household"\}\}<\/a>/);
   assert.match(read('internal/web/templates/recipe-offline.html'), /<a class="back-link" href="\/m\/recipes\/recipes">\{\{t "Zum Kochbuch"\}\}<\/a>/);
   assert.match(read('internal/web/static/recipe-workspace.js'), /a\.className='text-action';a\.textContent=_householdText_recipe_workspace_js\("Vorratsprodukt und Aliase verwalten"\)/);
-  assert.match(read('internal/web/static/pantry-scans.js'), /encodeURIComponent\(item\.line\.code\)\);a\.className='text-action';a\.target='_blank';/);
+  const scans = read('internal/web/static/pantry-scans.js');
+  assert.match(scans, /actionLink=\(text,url\)=>\{const a=link\(text,url\);a\.className='text-action';return a;\}/);
+  for (const label of ['Optionale Produktinformationen in neuem Tab prüfen', 'Diesen Serverentwurf öffnen und separat buchen', 'Vorhandenen privaten Serverentwurf zur Prüfung öffnen']) {
+    assert.ok(scans.includes('actionLink(_householdText_pantry_scans_js("' + label + '")'), label + ' is a 44px text action');
+  }
   const audit = read('internal/web/templates/audit.html');
   assert.match(audit, /<span class="audit-toggle">.*<svg aria-hidden="true"><use href="\{\{icon \$\.Asset "chevron-right"\}\}"\/><\/svg><\/span>/);
   assert.doesNotMatch(audit, /<path /, 'the audit chevron comes from the sprite');
