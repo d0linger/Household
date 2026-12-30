@@ -22,10 +22,14 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
   if(value.state==='disabled'&&(value.owner!==null||value.subscription_id!==''||value.vapid_key_id!==''||value.registered_at!==''))throw U.error('FORMAT',_householdText_push_device_js("Deaktivierte Geräteverbindung enthält frühere Zuordnungen."));
   return value;
  }
- function receipt(value){U.keys(value,['id','device_id','state','vapid_key_id','registered_at','revision']);if(!U.UUID.test(value.id)||!U.UUID.test(value.device_id)||!['registered','disabled','renewal_required','expired'].includes(value.state)||!HEX.test(value.vapid_key_id)||!Number.isFinite(Date.parse(value.registered_at))||!HEX.test(value.revision))throw U.error('FORMAT',_householdText_push_device_js("Serververbindung ist nicht vollständig lesbar."));return value;}
+ function receipt(value){U.keys(value,['id','device_id','state','vapid_key_id','registered_at','revision','endpoint_digest']);if(!U.UUID.test(value.id)||!U.UUID.test(value.device_id)||!['registered','disabled','renewal_required','expired'].includes(value.state)||!HEX.test(value.vapid_key_id)||!Number.isFinite(Date.parse(value.registered_at))||!HEX.test(value.revision)||!HEX.test(value.endpoint_digest))throw U.error('FORMAT',_householdText_push_device_js("Serververbindung ist nicht vollständig lesbar."));return value;}
+ // The browser subscription a listed connection addresses, named as Core Push names it (endpoint_digest): SHA-256 over
+ // a purpose label, a zero byte and the canonical endpoint, which is the browser's with its host in lower case and a
+ // default port dropped. An endpoint Core Push would refuse names no connection (null).
+ async function endpointDigest(endpoint){const match=typeof endpoint==='string'?/^https:\/\/([^/?#:@]+)(?::443)?([/?][^#]*)?$/i.exec(endpoint):null;if(!match)return null;const sum=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('webpush-endpoint-match-v1\u0000https://'+match[1].toLowerCase()+(match[2]??'')));return Array.from(new Uint8Array(sum),byte=>byte.toString(16).padStart(2,'0')).join('');}
  const permissionState=(available,permission)=>!available?'unsupported':permission==='denied'?'denied':permission==='granted'?'granted':'default';
  function subscriptionBody(device,key,native,replaces){if(!U.UUID.test(device)||!HEX.test(key)||replaces!==''&&!HEX.test(replaces)||!U.object(native)||typeof native.endpoint!=='string'||!U.object(native.keys)||typeof native.keys.p256dh!=='string'||typeof native.keys.auth!=='string')throw U.error('FORMAT',_householdText_push_device_js("Browserverbindung enthält unvollständige Angaben."));return {device_id:device,vapid_key_id:key,replaces,subscription:{endpoint:native.endpoint,keys:{p256dh:native.keys.p256dh,auth:native.keys.auth}}};}
- const pure={DB,owner,core,scope,same,metadata,receipt,permissionState,subscriptionBody};
+ const pure={DB,owner,core,scope,same,metadata,receipt,endpointDigest,permissionState,subscriptionBody};
  if(typeof module==='object'&&module.exports){module.exports=pure;return;}
  if(!root.document||!U)return;
  let opening,serial=0;const channel=typeof BroadcastChannel==='function'?new BroadcastChannel(DB):null;
@@ -168,7 +172,11 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
    }
    catch(failure){status(_householdText_push_device_js("Registrierungsausgang ungewiss. Dieselbe Gerätekennung bleibt erhalten; aktuellen Status prüfen statt neue Verbindung anlegen."));throw failure;}
   }
-  async function recover(){const local=await load();if(local?.state==='pending'){const found=rows.filter(item=>item.device_id===local.device_id&&item.vapid_key_id===local.vapid_key_id&&item.state==='registered');if(found.length===1){await registered({epoch:local.epoch,revision:local.revision,device_id:local.device_id,owner:local.owner,vapid_key_id:local.vapid_key_id,serial},found[0]);await load();status(_householdText_push_device_js("Dieselbe eigene Geräteverbindung am Server gefunden."));}else status(_householdText_push_device_js("Keine passende bestätigte Verbindung gefunden. Nur ausdrücklich erneut verbinden oder entfernen."));}else status(_householdText_push_device_js("Aktuellen eigenen Gerätestand geladen."),true);}
+  // A registration still pending here is confirmed only by this device's server connection that addresses the browser's
+  // current subscription (endpoint_digest): one that addresses another subscription, or none, is not adopted, and the
+  // status says so as it does for none or several. The confirmation names the device state this check read (load,
+  // admitted), so a revocation while the subscription is read refuses it.
+  async function recover(){const local=await load(),admitted=serial,listed=rows;if(local?.state==='pending'){const native=await nativeSubscription(),digest=native?await endpointDigest(native.endpoint):null;const found=listed.filter(item=>item.device_id===local.device_id&&item.vapid_key_id===local.vapid_key_id&&item.state==='registered'&&item.endpoint_digest===digest);if(found.length===1){await registered({epoch:local.epoch,revision:local.revision,device_id:local.device_id,owner:local.owner,vapid_key_id:local.vapid_key_id,serial:admitted},found[0]);await load();status(_householdText_push_device_js("Dieselbe eigene Geräteverbindung am Server gefunden."));}else status(_householdText_push_device_js("Keine passende bestätigte Verbindung gefunden. Nur ausdrücklich erneut verbinden oder entfernen."));}else status(_householdText_push_device_js("Aktuellen eigenen Gerätestand geladen."),true);}
   // A yes is checked against the device state it was asked about: one another tab or the service worker changed while
   // the question was open needs a fresh question (DESIGN.md, confirmations), and the clear action below acts the same
   // way. The server's removal names the connection's revision as the list showed it, so the server refuses it for a

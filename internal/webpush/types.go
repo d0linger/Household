@@ -66,6 +66,9 @@ type SubscriptionView struct {
 	RegisteredAt time.Time `json:"registered_at"`
 	// Revision names the stored connection's current registration and whether it is disabled (connectionRevision).
 	Revision string `json:"revision"`
+	// EndpointDigest names the browser subscription the connection addresses (endpointDigest), so a page can tell
+	// whether it is its current one. The endpoint itself is never returned.
+	EndpointDigest string `json:"endpoint_digest"`
 }
 
 type Subscriptions struct {

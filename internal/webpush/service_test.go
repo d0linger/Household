@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"go/build"
@@ -102,6 +104,29 @@ func TestConnectionRevisionNamesRegistrationAndDisable(t *testing.T) {
 	later := disabled.Add(time.Microsecond)
 	if connectionRevision(id, created, &disabled) == connectionRevision(id, created, &later) {
 		t.Fatal("two disables of one registration share a revision")
+	}
+}
+
+// A listed connection names the endpoint it addresses by the digest the page computes from its browser subscription
+// (push-device.js, endpointDigest, which tests the same value): over the canonical endpoint, so the host's case and a
+// default port do not change it, and apart from the stored endpoint hash.
+func TestEndpointDigestIsThePageDigestOfTheCanonicalEndpoint(t *testing.T) {
+	const want = "5a77f474dfc27317612e172184dd6edbd3f0344b5244f297c6f21f15d63f041e"
+	for _, raw := range []string{"https://fcm.googleapis.com/fcm/send/AbC?x=1", "HTTPS://FCM.GoogleAPIs.com:443/fcm/send/AbC?x=1"} {
+		canonical, err := canonicalEndpoint(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := endpointDigest(canonical); got != want {
+			t.Fatalf("%s names %s, want %s", raw, got, want)
+		}
+	}
+	if endpointDigest("https://fcm.googleapis.com/fcm/send/abc?x=1") == want {
+		t.Fatal("the path's case does not change the digest")
+	}
+	stored := sha256.Sum256([]byte("https://fcm.googleapis.com/fcm/send/AbC?x=1"))
+	if hex.EncodeToString(stored[:]) == want {
+		t.Fatal("the listed digest is the stored endpoint hash")
 	}
 }
 
