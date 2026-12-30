@@ -4849,3 +4849,12 @@ Checks:
 - Revert proofs: each of nine mutations made its test fail on its own. The mutations: either removal without its check; the fingerprint with `Promise.all`, without the revision, without the state, or without its guard for a record that JSON cannot hold; and the suite copying the whole environment, matching only the exact name, or not naming the ignored selection.
 - Not run locally: the browser checks, because Docker Desktop's engine is still down. No browser check drives these two removals; the new unit tests run the shipped code with fakes for storage, the network and the dialog.
 - Gemini did not run.
+
+## Werkbank redesign: local checks after Docker's return (2026-12-30)
+
+Docker Desktop's engine was running again by 09:24Z, when I checked. The local checks that rounds 54 to 59 could not run were then run on round 59's head (4b5367f):
+
+- `browser-cooking-stock-check` passed on the review fixture with 45 checks and 5 axe scans, as in CI. Round 54's two steps then got their revert proofs, each with only its part of the fix removed. Without the warning frame, the check failed at "An unclear booking frames its notice in the warning colour instead of showing an error". With the frame kept after an unclear booking, it failed at "The refusal itself is shown as an error". Round 53's two booking fixes, reverted on the current page, still failed at their own steps. This closes the exception recorded in round 54.
+- A local CodeRabbit deep review of round 59 against round 58's head found nothing in its six files. A second one, of rounds 54 to 59 against round 53's head (19 files), found nothing either. Its one unverified question was whether a check button in shopping mode can sit outside `.shopping-group` and so miss the 52px rule. It cannot: `groups()` in `shopping.js` wraps open, recently checked and completed rows alike in a `shopping-group` section, and the shopping mode class exists only on the shopping board. The check buttons on the generic item and list pages are not part of shopping mode.
+- Not run locally: the theme and notification settings checks, which render the push panel. The theme check needs a session handed over by the suite, and the notification check needs its own pinned fixture. CI runs both on the same head.
+- Gemini did not run.
