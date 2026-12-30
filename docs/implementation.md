@@ -5139,3 +5139,26 @@ Checks run on 31e935e. `go vet`, the Go unit tests and ten of the integration te
 - Local CodeRabbit deep reviews: 966cc30 against 7ec6bb7 found the gap and asked the question in the first item. fbc4c6a against 966cc30 found nothing in its 7 files, and 31e935e against fbc4c6a found nothing in its 1 file; neither asked a question.
 - The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans with no violation, no external request and no page error. Push was disabled, as in CI, so the unit and integration tests above are the proof for the push changes.
 - Gemini did not run.
+
+## Werkbank redesign: round 67, a connect that checks the subscription before it stages (2026-12-30)
+
+Part A's hosted review of round 66 (8e7acae) opened one thread:
+
+- **A refused connect replaced another tab's registration (Minor, thread; fixed).** Since round 66 a connect staged its record in its hold before it read the browser's subscription again. Suppose another tab connected while this one waited for the service worker. This tab then replaced the other tab's registered record with a pending one, found the other tab's subscription, and stopped with "Gerätestand wurde geändert." The record stayed pending with an empty subscription id, so the service worker refused notifications until a status check or a reconnect. The hold now reads the subscription first and stops before it stages when the subscription changed. It checks the serial again after that read, so a revocation during the read stops it before anything is written as well.
+
+Checks run on 30a1a51:
+
+- `npm test` passed 778 tests.
+  - The connect test's cases assert the new order: the subscription is read before the record is staged. A subscription that appeared, went or was replaced stops the connect with nothing staged. A revocation during the read stops it before the stage, both for a fresh connect and for one that reuses a subscription.
+  - The two-tab test asserts that the other tab's stored record stays as it is.
+
+  Both localization checks passed, and `node --check` passed on the changed script.
+- 108 revert proofs each failed the tests with only their change made:
+  - round 66's 106, four of them with their anchors moved to the new hold;
+  - the hold staging before its read, as in round 66;
+  - the hold without its serial check after the read.
+
+  One of them, the removal's bound raised to 2,000 seconds, failed its test, but its real timer kept the test process open. The proof runner now stops a proof's process tree after four minutes and counts only a failure that the tests had already reported, as it did for this one.
+- A local CodeRabbit deep review of 30a1a51 against 13cb419 found nothing in its 2 files and asked no question.
+- No Go file changed, so the Go checks and the integration tests were not rerun. CI runs them. No browser check drives a push connect, because push is disabled in the local and CI stacks.
+- Gemini did not run.
