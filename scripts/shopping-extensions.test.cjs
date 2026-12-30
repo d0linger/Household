@@ -486,8 +486,8 @@ test('the reconnect question discards only the state it was asked about',async()
 // connection is not withdrawn once the state changed during its question. The local cleanup after an own withdrawal is
 // discard's as well: a state replaced since is kept, and the status says that the server connection is disabled. An
 // unreadable state is not read again after the server's removal: its question already said that nothing is removed
-// locally, and a broken store must not hide that the connection is disabled. Any other local failure after the server's
-// removal is reported together with it, after the list reloads.
+// locally, and a broken store must not hide that the connection is disabled. Every outcome after the server's removal
+// names it, after the list reloads and also when that reload fails.
 test('a device removal acts only on the state its question was asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const clear=lines.find(line=>line.trimStart().startsWith("$('[data-push-clear]').addEventListener(")),withdraw=lines.find(line=>line.trimStart().startsWith('async function withdraw(item)'));
@@ -519,7 +519,10 @@ test('a device removal acts only on the state its question was asked about',asyn
  const busy=Object.assign(new Error('Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.'),{code:'DEVICE'});
  {const f=panel({discardFailure:busy});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load'],'a local failure after the server\'s removal is reported with it');}
  {const f=panel({discardFailure:busy,loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen. Ansicht nicht geladen.');}
- {const f=panel({inspectFails:true});assert.equal(await f.withdraw(item),'STORAGE: Eigene Serververbindung deaktiviert. storage');assert.deepEqual(f.calls,['csrf',removed,'load'],'a failed read after the server\'s removal does not hide it');}assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. .*lokal wird nichts entfernt\./);}
+ {const f=panel({inspectFails:true});assert.equal(await f.withdraw(item),'STORAGE: Eigene Serververbindung deaktiviert. storage');assert.deepEqual(f.calls,['csrf',removed,'load'],'a failed read after the server\'s removal does not hide it');}
+ // Found by the local review of round 64: a full cleanup followed by a failed reload still names the server's removal.
+ {const f=panel({loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load']);}
+ {const f=panel({device:'d2',loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'load']);}assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. .*lokal wird nichts entfernt\./);}
 });
 // The fingerprint those questions compare changes with every stored write, each part of the record on its own, and with
 // the browser endpoint. A state with a part that cannot be read or serialized, a subscription without an endpoint
