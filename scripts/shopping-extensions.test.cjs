@@ -694,6 +694,24 @@ test('a subscribe goes ahead only while its staged record is still the stored on
  await f.device.reset();assert.equal(await f.device.staged(second),false,'a reset replaces it');
  const third=await f.device.stage(own,key);assert.equal(await f.device.staged({...third,serial:third.serial-1}),false,'a ticket from before a lock-out does not match');
 });
+// Found by the hosted review of round 65: a registration's local confirmation checks the staged record again inside its
+// transaction. A reset, another tab's write, a lock-out, another epoch or another owner since stage() refuses it and
+// leaves the stored record as it is; only an unchanged ticket marks the record registered.
+test('a registration is confirmed locally only while its staged record is still the stored one',async()=>{
+ const own={user_id:id(1),household_id:id(2),session_scope:'a'.repeat(64),auth_scope:'b'.repeat(64)},key='c'.repeat(64),f=pushRuntime();await f.device.reset();
+ const result=ticket=>({id:id(7),device_id:ticket.device_id,state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'b'.repeat(64)});
+ const refused=async(ticket,why)=>{const before=f.disk.raw();await assert.rejects(f.device.registered(ticket,result(ticket)),error=>error.code==='STALE',why);assert.deepEqual(f.disk.raw(),before,why+': the stored record is unchanged');};
+ const ticket=await f.device.stage(own,key);assert.equal(f.disk.raw().meta[0].state,'pending');
+ await f.device.registered(ticket,result(ticket));
+ const [confirmed]=f.disk.raw().meta;assert.equal(confirmed.state,'registered');assert.equal(confirmed.subscription_id,id(7));
+ const second=await f.device.stage(own,key);await f.device.reset();await refused(second,'a reset before the confirmation');
+ const third=await f.device.stage(own,key);await writeRecord(f);await refused(third,'another tab\'s write');
+ const fourth=await f.device.stage(own,key);
+ await refused({...fourth,serial:fourth.serial-1},'a ticket from before a lock-out');
+ await refused({...fourth,epoch:id(9)},'another epoch');
+ await refused({...fourth,owner:{...own,auth_scope:'f'.repeat(64)}},'another owner');
+ await f.device.registered(fourth,result(fourth));assert.equal(f.disk.raw().meta[0].state,'registered','the unchanged ticket is confirmed');
+});
 // reset() is the revocation path (sign-out, account switch, a refused session): it removes the connection without
 // waiting for the connection lock, which another tab may hold.
 test('a reset revokes without waiting for the connection lock',async()=>{

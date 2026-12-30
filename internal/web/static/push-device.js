@@ -112,7 +112,7 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
   }),unconfirmed(),20000);
  }
  async function observe(user,household){if(!user||!household)return;const current=await inspect();if(current?.owner&&(current.owner.user_id!==user||current.owner.household_id!==household))await reset();}
- root.HouseholdPushDevice={...pure,inspect,reset,observe,nativeSubscription,fingerprint,discard,stage,staged,release,UNREADABLE};
+ root.HouseholdPushDevice={...pure,inspect,reset,observe,nativeSubscription,fingerprint,discard,stage,staged,registered,release,UNREADABLE};
  function initialize(panel){
   const $=selector=>panel.querySelector(selector),status=(text,quiet=false)=>{$('[data-push-status]').textContent=text;$('[data-push-status]').classList.toggle('sr-only',quiet);};let current=null,rows=[],busy=false,focusMissed=false,revision=0;
   const supported=()=>permissionState(available(),root.Notification?.permission),safeFailure=failure=>typeof failure?.code==='string'?failure.message:_householdText_push_device_js("Geräteverbindung konnte nicht bestätigt werden. Aktuellen Status gesondert prüfen.");
