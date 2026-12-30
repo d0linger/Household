@@ -71,8 +71,9 @@
       return;
     }
     const body = new URLSearchParams(new FormData(form));
-    // Each request that is actually sent, a retry after a fresh sign-in included, names its values to the page.
-    form.dispatchEvent(new CustomEvent('household:security-sending', { bubbles: true, detail: body }));
+    // Each request that is actually sent, a retry after a fresh sign-in included, names the account it is sent for to its
+    // own form (security-users.js). No other value of the request, a password or the CSRF token, leaves it.
+    form.dispatchEvent(new CustomEvent('household:security-sending', { detail: Object.freeze({ username: String(body.get('username') ?? '') }) }));
     busy(form, true);
     const activity = status(form, t('Wird gespeichert …'));
     try {

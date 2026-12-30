@@ -11,7 +11,7 @@ const _householdText_security_users_js = (source, ...args) => { if (globalThis.H
   // The name is the one in the request that succeeded: the shared handler (security.js) names each request it sends,
   // a retry after a fresh sign-in included, and sends none while one is running, so an edit meanwhile cannot change it.
   let submittedName = '';
-  form.addEventListener('household:security-sending', event => { submittedName = String(event.detail?.get?.('username') || '').trim(); });
+  form.addEventListener('household:security-sending', event => { submittedName = String(event.detail?.username || '').trim(); });
   form.addEventListener('household:security-saved', () => {
     try { sessionStorage.setItem(flashKey, JSON.stringify({name: submittedName, until: Date.now() + 30000})); } catch {}
   });
