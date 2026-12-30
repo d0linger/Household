@@ -76,7 +76,9 @@ function storage(){
  const db={createObjectStore(name){stores.set(name,new Map());},close(){},transaction(names,mode){
   names=typeof names==='string'?[names]:names;const transaction=++number;let working,started=false,aborted=false,ended=false,outstanding=0;const jobs=[];
   const finish=()=>{if(ended||!started)return;if(aborted){ended=true;tx.onabort?.();active=false;next();return;}if(outstanding)return;ended=true;if(mode==='readwrite'){for(const [name,rows]of working)stores.set(name,rows);const hook=afterCommit;afterCommit=undefined;hook?.();}tx.oncomplete?.();active=false;next();};
-  const tx={abort(){if(ended)return;aborted=true;queueMicrotask(finish);},objectStore(name){if(!names.includes(name))throw Error('Unknown unit store');const request=(action,key,operation)=>{const result={};outstanding++;const job=()=>{if(aborted){outstanding--;queueMicrotask(finish);return;}try{reads.push({transaction,mode,name,action,key});if(failWrite&&mode==='readwrite'&&['put','clear','delete'].includes(action)){failWrite=false;throw Error('Unit storage failure');}if(failRead&&action==='get'){failRead--;throw Error('Unit read failure');}result.result=copy(operation(working.get(name)));result.onsuccess?.();}catch{aborted=true;tx.onerror?.();}finally{outstanding--;queueMicrotask(finish);}};if(started)queueMicrotask(job);else jobs.push(job);return result;};return {get:key=>request('get',key,rows=>rows.get(key)),getAll:()=>request('getAll',null,rows=>[...rows.values()]),put:value=>{const saved=copy(value);return request('put',saved.key||saved.id,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.set(saved.key||saved.id,saved);});},clear:()=>request('clear',null,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.clear();}),delete:key=>request('delete',key,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.delete(key);})};}};
+  const tx={abort(){if(ended)return;aborted=true;queueMicrotask(finish);},objectStore(name){if(!names.includes(name))throw Error('Unknown unit store');const request=(action,key,operation)=>{const result={};outstanding++;const job=()=>{if(aborted){outstanding--;queueMicrotask(finish);return;}let value,failure=null;try{reads.push({transaction,mode,name,action,key});if(failWrite&&mode==='readwrite'&&['put','clear','delete'].includes(action)){failWrite=false;throw Error('Unit storage failure');}if(failRead&&action==='get'){failRead--;throw Error('Unit read failure');}value=copy(operation(working.get(name)));}catch(error){failure=error;}
+   // A failed request fires its error event first; unless a handler prevents it, it reaches the transaction and aborts it.
+   try{if(!failure){result.result=value;result.onsuccess?.();}else{const event={defaultPrevented:false,stopped:false,preventDefault(){this.defaultPrevented=true;},stopPropagation(){this.stopped=true;}};result.error=failure;result.onerror?.(event);if(!event.stopped)tx.onerror?.(event);if(!event.defaultPrevented)aborted=true;}}catch{aborted=true;tx.onerror?.();}finally{outstanding--;queueMicrotask(finish);}};if(started)queueMicrotask(job);else jobs.push(job);return result;};return {get:key=>request('get',key,rows=>rows.get(key)),getAll:()=>request('getAll',null,rows=>[...rows.values()]),put:value=>{const saved=copy(value);return request('put',saved.key||saved.id,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.set(saved.key||saved.id,saved);});},clear:()=>request('clear',null,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.clear();}),delete:key=>request('delete',key,rows=>{if(mode!=='readwrite')throw Error('Readonly mutation');rows.delete(key);})};}};
   queue.push(()=>{started=true;working=new Map(names.map(name=>[name,new Map([...stores.get(name)].map(([key,value])=>[key,copy(value)]))]));for(const job of jobs)queueMicrotask(job);queueMicrotask(finish);});next();return tx;
  }};
  function next(){if(active||!queue.length)return;active=true;queueMicrotask(queue.shift());}
@@ -515,7 +517,8 @@ test('the device fingerprint follows writes and the endpoint and stays stable wh
 });
 
 // Found by review: "Alle Lesekopien löschen?" erases only the stored state it was asked about. Another tab's write while
-// the question was open, or one landing between the check and the erase, refuses it without locking or revoking anything.
+// the question was open, or one landing just before the erase transaction, refuses it without locking or revoking anything;
+// so does a readable record where the question saw an unreadable one.
 test('a device-wide erase removes only the stored state its question was asked about',async()=>{
  const DENIED='household-shopping-readlists-denied',EVENT='household-shopping-device-event',stale=error=>error.code==='STALE';
  const watch=f=>{const seen={locks:0,denied:f.values.get(DENIED),event:f.values.get(EVENT),raw:U.canonical(f.disk.raw())};f.sandbox.addEventListener('household-shopping-lock',()=>seen.locks++);return seen;};
@@ -531,15 +534,16 @@ test('a device-wide erase removes only the stored state its question was asked a
   const seen=watch(f);await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'another tab saved meanwhile');assert.equal(f.disk.raw().snapshots.length,2);}
  {const f=await savedRuntime(),asked=await f.device.fingerprint(),db=f.disk.indexedDB.open().result,original=db.transaction;let armed=true;
   db.transaction=function(names,mode){if(armed&&mode==='readwrite'){armed=false;const [device]=f.disk.raw().meta;original.call(this,['meta'],'readwrite').objectStore('meta').put({...device,revision:device.revision+1});}return original.call(this,names,mode);};
-  const seen=watch(f);await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a write between the check and the erase',{raw:false});
+  const seen=watch(f);await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a write just before the erase transaction',{raw:false});
   assert.equal(f.disk.raw().snapshots.length,1);assert.equal(f.disk.raw().meta[0].revision,f.receipt.lease.revision+1,'that write stays');}
  {const f=await savedRuntime(),seen=watch(f);await assert.rejects(f.device.erase(),stale);await assert.rejects(f.device.erase('unreadable'),stale);quiet(f,seen,'no fingerprint, or an unreadable one while the store reads');}
  {const f=await savedRuntime();f.clock.now+=U.LIMITS.age+1;assert.equal(await f.device.erase(await f.device.fingerprint()),true,'expired copies are erased');assert.equal(f.disk.raw().snapshots.length,0);}
  for(const damaged of [{key:'device',schema:9},{key:'device',schema:1,revision:1n}]){
   const f=await savedRuntime();await put(f,damaged);
   assert.equal(await f.device.erase(await f.device.fingerprint()),true,'a damaged store is erased');assert.equal(f.disk.raw().snapshots.length,0);assert.equal(f.disk.raw().meta[0].schema,1);}
- {const f=await savedRuntime();f.disk.failNextRead(3);const asked=await f.device.fingerprint();assert.equal(asked,'unreadable');
-  assert.equal(await f.device.erase(asked),true,'storage unreadable before the question and again now is erased');f.disk.failNextRead(0);assert.equal(f.disk.raw().snapshots.length,0);}
+ {const f=await savedRuntime();f.disk.failNextRead(2);const asked=await f.device.fingerprint();assert.equal(asked,'unreadable');
+  assert.equal(await f.device.erase(asked),true,'storage unreadable before the question and again in the erase is erased');assert.equal(f.disk.raw().snapshots.length,0);}
+ {const f=await savedRuntime(),asked=await f.device.fingerprint(),seen=watch(f);f.disk.failNextRead();await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a readable state that cannot be read in the erase');}
  {const f=await savedRuntime(),asked=await f.device.fingerprint();f.disk.failNextWrite();
   await assert.rejects(f.device.erase(asked),error=>error.code!=='STALE');assert.equal(f.disk.raw().snapshots.length,1);assert.ok(f.values.get(DENIED),'a failed erase still revokes, as a failed reset does');}
 });

@@ -114,14 +114,13 @@ const _householdText_shopping_device_js = (source, ...args) => { const i18n = gl
  // foreign or damaged copies can still be erased. A record that cannot be read counts as one value.
  function stamp(device){try{return JSON.stringify(device?[device.epoch,device.revision,device.owner,device.authorized_until]:null);}catch{return 'unreadable';}}
  async function fingerprint(){try{return await transaction('readonly',api=>{const request=api.meta.get('device');request.onsuccess=()=>api.set(stamp(request.result));});}catch{return 'unreadable';}}
- // An erase approved in a question acts only on the stored state it was asked about (expected, taken before the question).
- // A changed state refuses it without locking or revoking anything: it is checked first and again inside the erase
- // transaction, so a write landing in between refuses it too. A state unreadable before the question and again now has
- // nothing to compare and is erased, so damaged storage stays erasable. Any other failure locks and revokes, as reset() does.
+ // An erase approved in a question acts only on the stored state it was asked about (expected, taken before the question):
+ // the erase transaction reads the device record again and wipes only while it still matches, so a write landing at any
+ // point since refuses it, without locking or revoking anything. A record that cannot be read there matches only an
+ // unreadable expectation, so damaged storage stays erasable. Any other failure locks and revokes, as reset() does.
  async function erase(expected){
   const refused=U.error('STALE',_householdText_shopping_device_js("Gerätefreigabe oder gespeicherter Stand wurde geändert. Ansicht erneut öffnen."));
-  if(await fingerprint()!==expected)throw refused;
-  try{await transaction('readwrite',api=>{if(expected==='unreadable'){wipe(api);return;}const request=api.meta.get('device');request.onsuccess=()=>{try{if(stamp(request.result)===expected)wipe(api);else api.fail(refused);}catch(failure){api.fail(failure);}};});}
+  try{await transaction('readwrite',api=>{const request=api.meta.get('device'),settle=found=>{try{if(found===expected)wipe(api);else api.fail(refused);}catch(failure){api.fail(failure);}};request.onsuccess=()=>settle(stamp(request.result));request.onerror=event=>{event.preventDefault();event.stopPropagation();settle('unreadable');};});}
   catch(failure){if(failure!==refused)withhold();throw failure;}
   withhold();announce('reset');return true;
  }
