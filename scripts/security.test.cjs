@@ -115,6 +115,9 @@ test('successful background form clears the saving status while a rejected reque
  await settled(()=>success.job.getAttribute('aria-busy')==='false');
  // The sent request is named first (household:security-sending), then the saved answer.
  assert.deepEqual(success.jobEvents.map(event=>event.type),['household:security-sending','household:security-saved']);
+ // Found by review: the request is named only to its own form and only by its account name; the password and the
+ // CSRF token of the request do not leave it.
+ assert.equal(success.jobEvents[0].bubbles,false);assert.equal(JSON.stringify(success.jobEvents[0].detail),'{"username":""}');
  assert.equal(success.jobEvents[1].detail.id,'queued-job');
  assert.equal(success.reloads,0);
  assert.equal(success.job.output.hidden,true);
