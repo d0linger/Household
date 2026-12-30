@@ -517,8 +517,9 @@ test('the device fingerprint follows writes and the endpoint and stays stable wh
 });
 
 // Found by review: "Alle Lesekopien löschen?" erases only the stored state it was asked about. Another tab's write while
-// the question was open, or one landing just before the erase transaction, refuses it without locking or revoking anything;
-// so does a readable record where the question saw an unreadable one.
+// the question was open, or one landing just before the erase transaction, refuses it without locking or revoking anything,
+// and so does a read failing in the erase. A state the question could not read cannot be compared: that question says
+// everything stored is erased, and its yes erases a state saved since as well, as a reset does.
 test('a device-wide erase removes only the stored state its question was asked about',async()=>{
  const DENIED='household-shopping-readlists-denied',EVENT='household-shopping-device-event',stale=error=>error.code==='STALE';
  const watch=f=>{const seen={locks:0,denied:f.values.get(DENIED),event:f.values.get(EVENT),raw:U.canonical(f.disk.raw())};f.sandbox.addEventListener('household-shopping-lock',()=>seen.locks++);return seen;};
@@ -536,16 +537,34 @@ test('a device-wide erase removes only the stored state its question was asked a
   db.transaction=function(names,mode){if(armed&&mode==='readwrite'){armed=false;const [device]=f.disk.raw().meta;original.call(this,['meta'],'readwrite').objectStore('meta').put({...device,revision:device.revision+1});}return original.call(this,names,mode);};
   const seen=watch(f);await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a write just before the erase transaction',{raw:false});
   assert.equal(f.disk.raw().snapshots.length,1);assert.equal(f.disk.raw().meta[0].revision,f.receipt.lease.revision+1,'that write stays');}
- {const f=await savedRuntime(),seen=watch(f);await assert.rejects(f.device.erase(),stale);await assert.rejects(f.device.erase('unreadable'),stale);quiet(f,seen,'no fingerprint, or an unreadable one while the store reads');}
+ {const f=await savedRuntime(),seen=watch(f);await assert.rejects(f.device.erase(),stale);quiet(f,seen,'no fingerprint');}
  {const f=await savedRuntime();f.clock.now+=U.LIMITS.age+1;assert.equal(await f.device.erase(await f.device.fingerprint()),true,'expired copies are erased');assert.equal(f.disk.raw().snapshots.length,0);}
  for(const damaged of [{key:'device',schema:9},{key:'device',schema:1,revision:1n}]){
   const f=await savedRuntime();await put(f,damaged);
   assert.equal(await f.device.erase(await f.device.fingerprint()),true,'a damaged store is erased');assert.equal(f.disk.raw().snapshots.length,0);assert.equal(f.disk.raw().meta[0].schema,1);}
- {const f=await savedRuntime();f.disk.failNextRead(2);const asked=await f.device.fingerprint();assert.equal(asked,'unreadable');
-  assert.equal(await f.device.erase(asked),true,'storage unreadable before the question and again in the erase is erased');assert.equal(f.disk.raw().snapshots.length,0);}
+ {const f=await savedRuntime();f.disk.failNextRead();const asked=await f.device.fingerprint();assert.equal(asked,f.device.UNREADABLE);
+  assert.equal(await f.device.erase(asked),true,'storage the question could not read is erased');assert.equal(f.disk.raw().snapshots.length,0);}
+ {const f=await savedRuntime();f.disk.failNextRead();const asked=await f.device.fingerprint(),other=runtime('shopping-device.js',f);
+  await other.device.save(await other.device.prepare(context(),[list(2).id]),await envelope([list(2)]));assert.equal(f.disk.raw().snapshots.length,2);
+  const seen=watch(f);assert.equal(await f.device.erase(asked),true,'an unverifiable question erases whatever is stored, a state saved since included');
+  assert.equal(f.disk.raw().snapshots.length,0);assert.notEqual(f.values.get(DENIED),seen.denied,'it revokes like a reset');assert.equal(JSON.parse(f.values.get(EVENT)).kind,'reset');assert.equal(seen.locks,1);}
  {const f=await savedRuntime(),asked=await f.device.fingerprint(),seen=watch(f);f.disk.failNextRead();await assert.rejects(f.device.erase(asked),stale);quiet(f,seen,'a readable state that cannot be read in the erase');}
+ {const f=await savedRuntime(),asked=await f.device.fingerprint(),other=runtime('shopping-device.js',f);other.sandbox.indexedDB=undefined;
+  await assert.rejects(other.device.erase(asked),error=>error.code==='STORAGE');assert.equal(f.disk.raw().snapshots.length,1);assert.ok(f.values.get(DENIED),'storage that cannot be opened is not erased, but still revoked');}
  {const f=await savedRuntime(),asked=await f.device.fingerprint();f.disk.failNextWrite();
   await assert.rejects(f.device.erase(asked),error=>error.code!=='STALE');assert.equal(f.disk.raw().snapshots.length,1);assert.ok(f.values.get(DENIED),'a failed erase still revokes, as a failed reset does');}
+});
+// Found by review: a delete-all revokes inside its erase, before the wipe can commit, as a reset does. A save that another
+// tab prepares on the wiped state then carries the new denial, so this erase does not revoke it afterwards and the copy
+// that save stored stays readable.
+test('a delete-all revokes before its wipe, so a save prepared on the wiped state keeps its authorization',async()=>{
+ const f=await savedRuntime(),other=runtime('shopping-device.js',f),asked=await f.device.fingerprint(),db=f.disk.indexedDB.open().result,original=db.transaction;
+ let armed=true,sibling;
+ // The erasing tab learns of its commit late: before its completion handler runs, the other tab prepares and stores a save.
+ db.transaction=function(names,mode){const tx=original.call(this,names,mode);if(armed&&mode==='readwrite'){armed=false;let complete;Object.defineProperty(tx,'oncomplete',{configurable:true,set(fn){complete=fn;},get(){return complete&&(()=>{sibling=(async()=>other.device.save(await other.device.prepare(context(),[list(2).id]),await envelope([list(2)])))();sibling.then(()=>complete(),()=>complete());});}});}return tx;};
+ assert.equal(await f.device.erase(asked),true);
+ const receipt=await sibling;assert.deepEqual(Array.from(receipt.snapshots,item=>item.id),[list(2).id],'the other tab stored its copy on the wiped state');
+ const state=await other.device.inspect();assert.deepEqual(Array.from(state.snapshots,item=>item.id),[list(2).id],'that copy stays readable: the erase revoked before it, not after');
 });
 // Each part of the stored record counts on its own, so a write that changed only one of them is still seen.
 test('the offline store fingerprint follows each part of the device record',async()=>{
@@ -556,24 +575,24 @@ test('the offline store fingerprint follows each part of the device record',asyn
  }
 });
 // Both delete-all buttons take the stored state before their question and hand it to the erase; a lock while the question
-// is open refuses the yes on the page already.
+// is open refuses the yes on the page already. A state that cannot be read is named in the question.
 test('the offline delete-all questions erase only the state they asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-offline.js'),'utf8').split('\n');
  const workspace=lines.find(line=>line.trimStart().startsWith("for(const id of ['so-reset','so-discard'])")),manager=lines.find(line=>line.trimStart().startsWith("panel.querySelector('[data-offline-manager-reset]')"));
  assert.ok(workspace&&manager,'both delete-all handlers exist');
- const run=async(source,meanwhile,failure)=>{
+ const run=async(source,meanwhile,failure,stored='asked')=>{
   const listeners={},calls=[];let thrown=null;
-  const context={sequence:4,locks:4,stored:'asked',status:{textContent:''},
+  const context={sequence:4,locks:4,stored,status:{textContent:''},
    $:key=>({addEventListener:(_type,fn)=>{listeners[key]=fn;}}),panel:{querySelector:key=>({addEventListener:(_type,fn)=>{listeners[key]=fn;}})},
    action:async fn=>{try{await fn();}catch(error){thrown=error;}},failureMessage:error=>error.message,
    U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_shopping_offline_js:text=>text,
    lock:()=>{calls.push('lock');context.sequence++;context.locks++;},clearError:()=>calls.push('clearError'),message:()=>calls.push('message'),
-   D:{fingerprint:async()=>context.stored,erase:async expected=>{calls.push('erase '+expected);if(failure)throw failure;if(expected!==context.stored)throw Object.assign(new Error('refused'),{code:'STALE'});return true;}},
-   HouseholdConfirm:async()=>{if(meanwhile==='lock'){context.sequence++;context.locks++;}if(meanwhile==='write')context.stored='changed';return true;}};
+   D:{UNREADABLE:'unreadable',fingerprint:async()=>context.stored,erase:async expected=>{calls.push('erase '+expected);if(failure)throw failure;if(expected!==context.stored)throw Object.assign(new Error('refused'),{code:'STALE'});return true;}},
+   HouseholdConfirm:async options=>{context.body=options.body;if(meanwhile==='lock'){context.sequence++;context.locks++;}if(meanwhile==='write')context.stored='changed';return true;}};
   vm.createContext(context);vm.runInContext(source,context);
   await (listeners['so-reset']||listeners['[data-offline-manager-reset]'])();
   for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
-  return {calls,code:thrown?.code,status:context.status.textContent};
+  return {calls,code:thrown?.code,status:context.status.textContent,body:context.body};
  };
  let result=await run(workspace);assert.deepEqual(result.calls,['lock','erase asked','clearError','message'],'an unchanged store is erased');
  result=await run(workspace,'lock');assert.deepEqual(result.calls,[],'a lock while asking erases nothing');assert.equal(result.code,'STALE');
@@ -582,6 +601,10 @@ test('the offline delete-all questions erase only the state they asked about',as
  result=await run(manager,'lock');assert.deepEqual(result.calls,['lock'],'a lock while asking erases nothing');assert.equal(result.status,'Geräteansicht hat sich geändert.');
  result=await run(manager,'write');assert.deepEqual(result.calls,['lock','erase asked'],'the erase gets the state from before the question');assert.equal(result.status,'refused','a refused erase is not reported as a failed deletion');
  result=await run(manager,null,Object.assign(new Error('Speicher voll.'),{code:'STORAGE'}));assert.equal(result.status,'Löschung nicht bestätigt. Private Ansichten sind gesperrt. Speicher voll.');
+ const unverifiable='Der gespeicherte Stand ist nicht lesbar und lässt sich nicht prüfen. Gelöscht wird alles, was dieses Gerät für Einkaufslisten gespeichert hat, auch inzwischen gespeicherte Kopien.';
+ for(const source of [workspace,manager]){
+  result=await run(source);assert.ok(result.body&&result.body!==unverifiable,'a readable state gets the usual question');
+  result=await run(source,null,null,'unreadable');assert.equal(result.body,unverifiable,'an unreadable state is named in the question');assert.deepEqual(result.calls.slice(0,2),['lock','erase unreadable']);}
 });
 
 // The pages' own locks reach those questions: a lock event while either delete-all question is open (another tab's

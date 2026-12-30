@@ -2438,6 +2438,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Der gemeinsame Editor benötigt JavaScript. Buchungen und Aufteilungen kannst du über die": "The combined editor requires JavaScript. You can manage postings and splits through the",
   "Der geprüfte Chargenstand wurde geändert. Die physische Zählung bleibt erhalten; Buchbestand und Zählung ausdrücklich erneut prüfen.": "The reviewed batch state has changed. Your physical count is retained; explicitly review recorded stock and the count again.",
   "Der Geräteentwurf „": "The device draft “",
+  "Der gespeicherte Stand ist nicht lesbar und lässt sich nicht prüfen. Gelöscht wird alles, was dieses Gerät für Einkaufslisten gespeichert hat, auch inzwischen gespeicherte Kopien.": "The saved state cannot be read and cannot be checked. Everything this device has saved for shopping lists is deleted, including copies saved in the meantime.",
   "Der gespeicherte Stand ist ungültig. Neu laden.": "The saved version is invalid. Reload it.",
   "Der gespeicherte Stand konnte nicht sicher verglichen werden.": "The saved state could not be compared reliably.",
   "Der gespeicherte Stand wurde erneut bestätigt; Inhalt und Reihenfolge sind unverändert.": "The saved version was confirmed again; content and order are unchanged.",
