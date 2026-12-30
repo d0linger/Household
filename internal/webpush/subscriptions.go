@@ -3,8 +3,10 @@ package webpush
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +60,19 @@ func (s *Service) open(row storedSubscription) (envelope, error) {
 		return envelope{}, store.ErrConflict
 	}
 	return data, nil
+}
+
+// connectionRevision names a stored connection's current registration and whether it is disabled. Every registration
+// gives the row a new created_at and clears disabled_at, and every disable sets disabled_at, so a write that names the
+// revision the page listed refuses once the connection was renewed, disabled or re-enabled since: a withdrawal then
+// disables no registration it was not asked about, and a registration under way re-enables no withdrawn one.
+func connectionRevision(rid string, created time.Time, disabled *time.Time) string {
+	state := "active"
+	if disabled != nil {
+		state = strconv.FormatInt(disabled.UnixMicro(), 10)
+	}
+	sum := sha256.Sum256([]byte("webpush-connection-revision-v1\x00" + rid + "\x00" + strconv.FormatInt(created.UnixMicro(), 10) + "\x00" + state))
+	return hex.EncodeToString(sum[:])
 }
 
 func equalBytes(a, b []byte) bool {
@@ -148,7 +163,7 @@ func (s *Service) Subscriptions(ctx context.Context, id auth.Identity) (Subscrip
 				state = "expired"
 			}
 		}
-		result.Subscriptions = append(result.Subscriptions, SubscriptionView{ID: row.id, DeviceID: data.DeviceID, State: state, VAPIDKeyID: data.VAPIDKeyID, RegisteredAt: data.RegisteredAt})
+		result.Subscriptions = append(result.Subscriptions, SubscriptionView{ID: row.id, DeviceID: data.DeviceID, State: state, VAPIDKeyID: data.VAPIDKeyID, RegisteredAt: data.RegisteredAt, Revision: connectionRevision(row.id, row.created, row.disabled)})
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Subscriptions{}, err
@@ -174,7 +189,7 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	if s == nil || s.state != "ready" {
 		return SubscriptionView{}, ErrUnavailable
 	}
-	if !value.ValidUUID(in.DeviceID) || strings.ToLower(in.DeviceID) != in.DeviceID || in.VAPIDKeyID != s.vapidID {
+	if !value.ValidUUID(in.DeviceID) || strings.ToLower(in.DeviceID) != in.DeviceID || in.VAPIDKeyID != s.vapidID || in.Replaces != nil && *in.Replaces != "" && !hexDigest(*in.Replaces) {
 		return SubscriptionView{}, store.Invalid{Message: "Push-Gerät oder Anwendungsschlüssel erneut prüfen"}
 	}
 	if err := validateReceiver(in.Subscription); err != nil {
@@ -221,6 +236,7 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	}
 	var chosen *storedSubscription
 	var chosenData envelope
+	chosenRevision := ""
 	active := 0
 	for i := range rows {
 		row := &rows[i]
@@ -234,6 +250,8 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 			}
 			chosen = row
 			chosenData = data
+			// The revision as stored, before this registration retires a connection that is no longer current.
+			chosenRevision = connectionRevision(row.id, row.created, row.disabled)
 		}
 		current, err := currentEnvelope(ctx, tx, data)
 		if err != nil {
@@ -249,6 +267,12 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 		if row.disabled == nil && data.ExpiresAt.After(time.Now()) && current && data.VAPIDKeyID == s.vapidID && data.DeviceID != in.DeviceID {
 			active++
 		}
+	}
+	// A registration acts only on the connection the page listed for this device: none, or that revision. One renewed,
+	// disabled or re-enabled since, by another view or another device, refuses it, so a withdrawal that committed while
+	// it was under way stays in force.
+	if in.Replaces != nil && *in.Replaces != chosenRevision {
+		return SubscriptionView{}, store.ErrConflict
 	}
 	if existingID != "" && (chosen == nil || chosen.id != existingID) {
 		return SubscriptionView{}, store.ErrConflict
@@ -300,14 +324,20 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	if err = tx.Commit(ctx); err != nil {
 		return SubscriptionView{}, err
 	}
-	return SubscriptionView{ID: rid, DeviceID: in.DeviceID, State: "registered", VAPIDKeyID: s.vapidID, RegisteredAt: now}, nil
+	return SubscriptionView{ID: rid, DeviceID: in.DeviceID, State: "registered", VAPIDKeyID: s.vapidID, RegisteredAt: now, Revision: connectionRevision(rid, now, nil)}, nil
 }
 
-func (s *Service) Disable(ctx context.Context, id auth.Identity, rid string) (Disabled, error) {
+// Disable withdraws the owner's connection rid only while it is still at revision, the state the withdrawal was asked
+// about. One renewed or re-enabled since refuses it (store.ErrConflict), so a registration that committed first is not
+// disabled behind its page's back; Register refuses in turn once this withdrawal has committed.
+func (s *Service) Disable(ctx context.Context, id auth.Identity, rid, revision string) (Disabled, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if !value.ValidUUID(rid) {
 		return Disabled{}, store.ErrNotFound
+	}
+	if !hexDigest(revision) {
+		return Disabled{}, store.Invalid{Message: "Push-Gerät oder Anwendungsschlüssel erneut prüfen"}
 	}
 	if err := s.managementBudget(ctx, id, "webpush-disable-v1", 60); err != nil {
 		return Disabled{}, err
@@ -317,6 +347,20 @@ func (s *Service) Disable(ctx context.Context, id auth.Identity, rid string) (Di
 		return Disabled{}, err
 	}
 	defer rollback(tx)
+	var stored string
+	var created time.Time
+	var disabled *time.Time
+	err = tx.QueryRow(ctx, `SELECT id::text,created_at,disabled_at FROM core.push_subscriptions WHERE id=$1 AND household_id=$2 AND user_id=$3 FOR UPDATE`, rid, id.HouseholdID, id.UserID).Scan(&stored, &created, &disabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Disabled{}, store.ErrNotFound
+	}
+	if err != nil {
+		return Disabled{}, err
+	}
+	// The revision names the stored connection, as the list computes it, whatever the case of the id in the request.
+	if connectionRevision(stored, created, disabled) != revision {
+		return Disabled{}, store.ErrConflict
+	}
 	tag, err := tx.Exec(ctx, `UPDATE core.push_subscriptions SET disabled_at=coalesce(disabled_at,clock_timestamp()) WHERE id=$1 AND household_id=$2 AND user_id=$3`, rid, id.HouseholdID, id.UserID)
 	if err != nil {
 		return Disabled{}, err

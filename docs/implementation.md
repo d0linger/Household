@@ -5008,3 +5008,61 @@ Checks run on 4bac058:
 - Three local CodeRabbit deep reviews ran against round 63's head. The review of cbac411 found the failed reload and the review of f514868 the reuse outside the lock, together with the question; both are fixed and the question is answered above. The review of 4bac058, all of round 64, found nothing.
 - The shopping-extensions browser check passed: 37 checks, 3 accessibility scans, no external request and no page error. Its push step checks only the server's push configuration, which was disabled in this stack as it is in CI, so no browser check drives a push connect or removal. The Werkbank browser check passed with 476 checks and 56 axe scans, including the created-user notice that now reads the event's username. A first attempt on a fresh fixture stopped at its setup guard before any assertion: like the full suite, the check expects the bootstrap password to have been changed first, and the rerun made that change before it. The settings-security browser check did not run: it accepts only a fixture handoff from its own review campaign, and CI does not run it either.
 - Gemini did not run.
+
+## Werkbank redesign: round 65, push writes bound to the listed connection revision (2026-12-30)
+
+Part A's hosted review of round 64 (8959f45) added one thread, and the security architecture review on its Change Stack raised one new concern:
+
+- **Revocation after the connect's hold (minor, thread; fixed).** After its hold of the connection lock, the connect compared the serial of the page's shared ticket, and its local confirmation after the POST used that ticket as well. A revocation moves the serial in `invalidate()`, which dispatches `household-push-lock`, and that event's listener cleared the shared ticket. Both reads therefore threw "Cannot read properties of null (reading 'serial')" instead of reporting STALE, and the subscription was not released. Round 64's record says that a connect that learns of a revocation after its hold releases its subscription while it is still the current one; in a page, that release never ran. Base (013c28f) read the cleared ticket at the same point, so the failure predates the redesign. The connect now keeps the ticket that `stage()` returned (`pendingTicket`) for every later check, and the shared ticket is gone.
+- **Withdrawal and registration by row id (Medium, inferred; fixed).** The server disabled a connection by its id and owner, and a registration of the same device keeps that id. A withdrawal and a reconnect of the same device in another tab could therefore undo each other:
+  - When the reconnect committed between the withdrawal's last check and its DELETE, the DELETE disabled the renewed registration.
+  - When the DELETE committed first, the reconnect re-enabled the connection that had just been withdrawn. The local cleanup after the DELETE removes only the asked state, so it kept the subscription.
+
+  Round 60 listed this as known and pre-existing, because base ran the same DELETE. That held for the first order only. After the DELETE, base reset the device, so in the second order the re-enabled row pointed at a subscription that was gone. Round 62's `discard(asked)` keeps a state that changed since the question, so from round 62 on the second order left the connection working, against the withdrawal.
+
+  Each connection now has a revision, and both writes name the one the page listed:
+  - The list gives each connection a `revision`: a SHA-256 digest of its id, its `created_at` and its `disabled_at`, or that it is active. Every registration renews `created_at` and clears `disabled_at`, and every disable sets `disabled_at`, so each of them changes the revision. A repeated disable keeps it.
+  - `DELETE …/{id}?revision=` locks the row and disables it only at that revision; at another it answers 409 and changes nothing. A missing, repeated or malformed revision, or any other query parameter, is refused with 422. The first version computed the revision from the id in the request path, which may be in upper case, while the list computes it from the stored id, so such a path refused every withdrawal; my own review of the fix found that, and the withdrawal now uses the stored id.
+  - `POST` requires `replaces`: the revision of this device's connection as the list showed it, or `""` where it showed none. Under the owner lock, the registration compares it with the stored revision before it writes, and answers 409 once that changed. A registration decided on a disabled connection as listed reconnects it.
+  - The page's withdrawal names the revision of the row it asks about, and it reloads the list after a 409, so the next question is asked about the current state. The connect names the revision of this device's row in the list it loaded before staging. When that list shows two rows for the device, which the server refuses as well, it registers nothing.
+
+  Whichever of the two commits second is therefore refused. The withdrawal question for a device state that cannot be read said that the chosen connection is disabled even when another window renewed it meanwhile. It now says that the connection is disabled in the state the overview shows.
+
+  No migration is needed: the revision is derived from existing columns. A page left open across the update, or across a rollback, needs a reload before its push device panel works again. Its closed list reader refuses the other version's rows, which carry an unknown `revision` or lack it, so the panel reports the list as unreadable. A connect reloads the list first and stops there. After an update, the new server answers an old page's withdrawal, from a button still shown from before, with 422. After a rollback, the older server ignores such a withdrawal's revision and disables without the check.
+
+The local CodeRabbit review asked one unverified question: whether an omitted or null `replaces` reaches `Register` as nil over HTTP, which would skip its check. It does not. The registration handler reads its body with the strict reader, which refuses a null token and any missing member. `TestShoppingPushJSONRequiresReplaces` and the HTTP cases `missing_replaces` and `null_replaces` (422) check this, and a later registration of the same device naming `""` would be refused if one of them had registered.
+
+Checks run on d6c223c:
+
+- `npm test` passed 775 tests.
+  - One test is new: a connect registers with the ticket `stage()` returned and names the listed revision: `""` with none listed, the device's revision with one, and nothing registered with two. A revocation during the POST ends in STALE, and a refused POST confirms nothing locally.
+  - The connect test now revokes the way the page's lock event did (the serial moves and the ticket is cleared): after the hold, for a made and an adopted subscription, and during the locked re-read of an adopted one.
+  - The closed request test checks `replaces` and the list row's `revision`. The withdrawal test checks the revision in the DELETE and the reload after a 409, also when that reload fails, and that a 500 does not reload.
+
+  On c3261da's `push-device.js`, five of these tests failed, the connect test with "Cannot read properties of null (reading 'serial')". Both localization checks passed, and `node --check` passed on the changed script.
+- `go vet` with and without CI's tags passed, and `go test` passed for `./internal/webpush/` and `./internal/web/`. New unit tests check:
+  - that the revision is a stable digest that changes with the id, a registration and a disable;
+  - that the DELETE takes exactly one revision;
+  - that the reader requires `replaces`.
+
+  golangci-lint 2.16.0, CI's version, found 0 issues in those packages, run in its Linux image. The Windows build here cannot type-check against this Go toolchain.
+- All ten `TestShoppingPush` integration tests passed on a task-owned PostgreSQL 18 database. They include the new test of both orders: a refused withdrawal changes nothing, a refused registration does not re-enable, and a reconnect is decided on the disabled state as listed. In three concurrent rounds, exactly one of a withdrawal and a registration naming the same revision commits. After the stored-id change, the four tests that withdraw a connection passed again, one of them withdrawing by the upper-case id.
+- 81 revert proofs each failed the scripts' or Go unit tests with only their change made. They are round 64's 60, with the check after the hold now on `pendingTicket`, and 21 new ones:
+  - the connect without that check, confirming with a ticket at the current serial, naming no revision or another device's, or registering over two listed rows;
+  - the withdrawal without its revision, without its reload after a refusal, reloading after any failure, or hiding the refusal behind a failed reload;
+  - the list row without its revision or its check, and the request body without `replaces` or accepting any value;
+  - the unreadable question's old text;
+  - the revision ignoring the disable, the registration or the id, or taking only whether it is disabled;
+  - the DELETE accepting a repeated revision or other parameters;
+  - the reader without `replaces`.
+
+  Five server revert proofs each failed the integration tests with only their change made:
+  - the registration without its revision check;
+  - the withdrawal without its check, or computing the revision from the id as requested;
+  - the list without revisions;
+  - a registration answering with a revision that the list does not show.
+
+  The first try of the registration proof removed the check together with the last use of the stored revision, so it did not compile. Its rerun kept that variable and failed both tests.
+- A local CodeRabbit deep review of d6c223c against c3261da found nothing in its 12 files and asked the question answered above.
+- The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans, no external request and no page error. Push was disabled in that stack, as it is in CI, so no browser check drives a push connect or removal; the unit and integration tests above are the proof for those. The Werkbank browser check passed with 476 checks and 56 axe scans. The notification settings check did not run locally, although its page also loads `push-device.js`; CI runs it on every head, with push disabled too.
+- Gemini did not run.

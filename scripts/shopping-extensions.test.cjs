@@ -60,8 +60,15 @@ test('local filter searches complete saved notes and labels while paging remains
 test('Push uses independent Core scope and strips Native expirationTime and unknown members from the closed request',()=>{
  const own={user_id:id(1),household_id:id(2),session_scope:'a'.repeat(64),auth_scope:'f'.repeat(64)},key='c'.repeat(64);
  P.core({context:{...own,role:'reader'},state:'ready',application_server_key:'B'+'a'.repeat(86),vapid_key_id:key,device_limit:5});
- const body=P.subscriptionBody(id(3),key,{endpoint:'https://push.invalid/private',expirationTime:null,keys:{p256dh:'opaque-key',auth:'opaque-auth'},extra:'not public'});
- assert.deepEqual(Object.keys(body.subscription).sort(),['endpoint','keys']);assert.deepEqual(Object.keys(body).sort(),['device_id','subscription','vapid_key_id']);assert.equal(P.same(own,{...own,auth_scope:'b'.repeat(64)}),false);
+ const native={endpoint:'https://push.invalid/private',expirationTime:null,keys:{p256dh:'opaque-key',auth:'opaque-auth'},extra:'not public'},body=P.subscriptionBody(id(3),key,native,'');
+ assert.deepEqual(Object.keys(body.subscription).sort(),['endpoint','keys']);assert.deepEqual(Object.keys(body).sort(),['device_id','replaces','subscription','vapid_key_id']);assert.equal(body.replaces,'');
+ // A registration names the revision of the device's connection as the list showed it, '' where it showed none.
+ assert.equal(P.subscriptionBody(id(3),key,native,'e'.repeat(64)).replaces,'e'.repeat(64));
+ for(const replaces of [undefined,null,'E'.repeat(64),'e'.repeat(63),1])assert.throws(()=>P.subscriptionBody(id(3),key,native,replaces),/unvollständige Angaben/);
+ // A listed connection carries the revision that a withdrawal and a registration name.
+ const row={id:id(7),device_id:id(3),state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'e'.repeat(64)},{revision:_omitted,...unrevised}=row;
+ assert.equal(P.receipt(row),row);assert.throws(()=>P.receipt(unrevised));
+ for(const revision of [undefined,'','E'.repeat(64),'e'.repeat(65)])assert.throws(()=>P.receipt({...row,revision}),/nicht vollständig lesbar/);assert.equal(P.same(own,{...own,auth_scope:'b'.repeat(64)}),false);
  assert.equal(P.permissionState(true,'granted'),'granted');assert.equal(P.permissionState(true,'denied'),'denied');assert.equal(P.permissionState(false,'granted'),'unsupported');
 });
 test('Push metadata contains no endpoint or receiver key and registered is distinct from server delivery',()=>{
@@ -151,7 +158,7 @@ test('cross-tab denial between commit and authorization cannot be erased by an o
 });
 test('actual Push API wrapper discards visible old authority and withdraws native capability on401/403 only',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8'),start=source.indexOf('  async function read(url,options)'),end=source.indexOf('\n  function locks()',start);assert.ok(start>=0&&end>start);
- for(const statusCode of [401,403,500]){const f=runtime('push-device.js');let clears=0;const failure=Object.assign(Error('safe refusal'),{status:statusCode}),harness=vm.runInNewContext(source.split('\n').find(line=>line.startsWith('const _householdText_'))+'\nlet revision=0,current={ready:true},rows=[{}],ticket={pending:true};'+source.slice(start,end)+';({read,state:()=>({revision,current,rows,ticket})})',{U:{...U,raw:async()=>{throw failure;}},$:()=>({replaceChildren(){clears++;}}),locks(){},reset:f.device.reset,status(){}});await assert.rejects(harness.read('/api/v1/core/push/context'));const state=harness.state();if(statusCode===500){assert.equal(state.rows.length,1);assert.equal(f.native.unsubscribe,0);}else{assert.equal(state.current,null);assert.equal(state.ticket,null);assert.equal(state.rows.length,0);assert.equal(clears,1);assert.equal(f.native.unsubscribe,1);assert.equal(f.disk.raw().meta[0].owner,null);}}
+ for(const statusCode of [401,403,500]){const f=runtime('push-device.js');let clears=0;const failure=Object.assign(Error('safe refusal'),{status:statusCode}),harness=vm.runInNewContext(source.split('\n').find(line=>line.startsWith('const _householdText_'))+'\nlet revision=0,current={ready:true},rows=[{}];'+source.slice(start,end)+';({read,state:()=>({revision,current,rows})})',{U:{...U,raw:async()=>{throw failure;}},$:()=>({replaceChildren(){clears++;}}),locks(){},reset:f.device.reset,status(){}});await assert.rejects(harness.read('/api/v1/core/push/context'));const state=harness.state();if(statusCode===500){assert.equal(state.rows.length,1);assert.equal(f.native.unsubscribe,0);}else{assert.equal(state.current,null);assert.equal(state.rows.length,0);assert.equal(clears,1);assert.equal(f.native.unsubscribe,1);assert.equal(f.disk.raw().meta[0].owner,null);}}
 });
 function browserWait(){
  const source=fs.readFileSync(path.join(__dirname,'browser-shopping-extensions-check.cjs'),'utf8'),start=source.indexOf('async function waitForActual('),end=source.indexOf('\nasync function rawDevice(',start);assert.ok(start>=0&&end>start);
@@ -458,7 +465,7 @@ test('a device change during the replace question cancels the replacement',async
 test('the reconnect question discards only the state it was asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
- const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('ticket=await stage('));
+ const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('const pendingTicket=await stage('));
  assert.ok(start>=0&&stop>start,'connect and its reconnect branch exist');
  for(const refused of [false,true]){
   const calls=[];
@@ -493,11 +500,11 @@ test('a device removal acts only on the state its question was asked about',asyn
  const clear=lines.find(line=>line.trimStart().startsWith("$('[data-push-clear]').addEventListener(")),withdraw=lines.find(line=>line.trimStart().startsWith('async function withdraw(item)'));
  assert.ok(clear&&withdraw,'the clear action and the withdrawal exist');
  const unreadable='unreadable',changed=Object.assign(new Error('changed'),{code:'STALE'});
- function panel({state='asked',meanwhile=state,refuse=false,device='d1',loadFails=false,discardFailure=null,inspectFails=false}={}){
+ function panel({state='asked',meanwhile=state,refuse=false,device='d1',loadFails=false,discardFailure=null,inspectFails=false,deleteFailure=null}={}){
   const calls=[],bodies=[];let current=state,clicked,pending;
   const context={U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,UNREADABLE:unreadable,
    fingerprint:async()=>current,HouseholdConfirm:async options=>{bodies.push(options.body);current=meanwhile;return true;},
-   status:text=>{calls.push('status '+text);},safeFailure:failure=>failure.message,csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);},
+   status:text=>{calls.push('status '+text);},safeFailure:failure=>failure.message,csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);if(deleteFailure)throw deleteFailure;},
    inspect:async()=>{if(current===unreadable||inspectFails)throw Object.assign(new Error('storage'),{code:'STORAGE'});return {device_id:device};},load:async()=>{calls.push('load');if(loadFails)throw Error('Ansicht nicht geladen.');},reset:async()=>{calls.push('reset');return true;},
    discard:async asked=>{calls.push('discard '+asked);if(discardFailure)throw discardFailure;if(refuse||asked===unreadable)throw changed;return true;},
    $:()=>({addEventListener:(_type,fn)=>{clicked=fn;}}),work:fn=>{pending=fn().then(()=>'done',error=>error.code+': '+error.message);}};
@@ -508,7 +515,7 @@ test('a device removal acts only on the state its question was asked about',asyn
  {const f=panel();assert.equal(await f.clear(),'done');assert.deepEqual(f.calls,['discard asked',cleared]);assert.deepEqual(f.bodies,[usual]);}
  {const f=panel({meanwhile:'changed',refuse:true});assert.equal(await f.clear(),'STALE: changed');assert.deepEqual(f.calls,['discard asked'],'the asked state goes to discard, which refuses a changed one');}
  {const f=panel({state:unreadable});assert.equal(await f.clear(),'done');assert.deepEqual(f.calls,['reset',cleared],'an unreadable state is reset after its own question');assert.match(f.bodies[0],/^Der Gerätestand ist nicht lesbar und lässt sich nicht prüfen\. .*auch eine inzwischen neu angelegte/);}
- const item={id:'s1',device_id:'d1'},removed='DELETE /api/v1/core/push/subscriptions/s1',disabled='status Eigene Serververbindung deaktiviert.';
+ const item={id:'s1',device_id:'d1',revision:'e'.repeat(64)},removed='DELETE /api/v1/core/push/subscriptions/s1?revision='+'e'.repeat(64),disabled='status Eigene Serververbindung deaktiviert.';
  const kept='STALE: Eigene Serververbindung deaktiviert. Der lokale Gerätestand hat sich seit der Frage geändert oder war nicht lesbar und bleibt erhalten. Ihn bei Bedarf gesondert entfernen.';
  {const f=panel();assert.equal(await f.withdraw(item),'done');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load',disabled]);assert.deepEqual(f.bodies,['Listenhinweise in der App bleiben unabhängig davon.']);}
  {const f=panel({meanwhile:'changed'});assert.equal(await f.withdraw(item),'STALE: Gerätestand wurde geändert.');assert.deepEqual(f.calls,[],'the withdrawal sends nothing once the state changed');}
@@ -522,7 +529,14 @@ test('a device removal acts only on the state its question was asked about',asyn
  {const f=panel({inspectFails:true});assert.equal(await f.withdraw(item),'STORAGE: Eigene Serververbindung deaktiviert. storage');assert.deepEqual(f.calls,['csrf',removed,'load'],'a failed read after the server\'s removal does not hide it');}
  // Found by the local review of round 64: a full cleanup followed by a failed reload still names the server's removal.
  {const f=panel({loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load']);}
- {const f=panel({device:'d2',loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'load']);}assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. .*lokal wird nichts entfernt\./);}
+ {const f=panel({device:'d2',loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'load']);}assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. Deaktiviert wird die gewählte Serververbindung in dem Stand, den die Übersicht zeigt; lokal wird nichts entfernt\./);}
+ // Found by the hosted review of round 64: the server refuses a withdrawal once the connection's revision changed (a
+ // renewal or a re-enable since). Nothing was disabled and nothing local is touched; the list is reloaded, so the next
+ // question is asked about the current revision, and a reload that fails does not hide the refusal.
+ const refusal=Object.assign(new Error('inzwischen geändert; bitte neu laden und prüfen'),{code:'HTTP',status:409});
+ {const f=panel({deleteFailure:refusal});assert.equal(await f.withdraw(item),'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.deepEqual(f.calls,['csrf',removed,'load'],'a refused withdrawal reloads the list and removes nothing');}
+ {const f=panel({deleteFailure:refusal,loadFails:true});assert.equal(await f.withdraw(item),'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.deepEqual(f.calls,['csrf',removed,'load']);}
+ {const f=panel({deleteFailure:Object.assign(new Error('Vorgang fehlgeschlagen; bitte erneut versuchen'),{code:'HTTP',status:500})});assert.equal(await f.withdraw(item),'HTTP: Vorgang fehlgeschlagen; bitte erneut versuchen');assert.deepEqual(f.calls,['csrf',removed],'another failure neither reloads nor removes anything');}
 });
 // The fingerprint those questions compare changes with every stored write, each part of the record on its own, and with
 // the browser endpoint. A state with a part that cannot be read or serialized, a subscription without an endpoint
@@ -704,23 +718,27 @@ test('device notifications are offered only with Web Locks',()=>{
 // Found by the local review of round 64: the connection is settled in one hold of the lock. The browser's subscription
 // is read again there; one read before is adopted only while it is still that one, and a subscribe runs only where none
 // was read and none has appeared.
+// Found by the hosted review of round 64: a revocation (invalidate(): the serial moves, and until round 65 the page's
+// lock listener also cleared the shared ticket) after the hold, of a subscription made or adopted, or during the locked
+// re-read of an adopted one, releases it while it is still current and ends with STALE, not with a TypeError.
 test('a connect settles its subscription under the connection lock and a stale one is released only while current',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
  const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('try{'));
  assert.ok(start>=0&&stop>start,'connect and its subscribe exist');
  const key=Buffer.from([4,...Array(64).fill(7)]).toString('base64url'),S={endpoint:'https://push.invalid/s'};
- for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after','appeared','reused','reused, gone','reused, replaced','reused, removed before']){
+ for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after','appeared','reused','reused, gone','reused, replaced','reused, removed before','reused, after','reused, revoked during the read']){
   const calls=[],answers=when.endsWith('removed before')?[false]:when.startsWith('during')?[true,false]:[true,true];let held=false;
-  const reads=when==='appeared'?[null,S]:when==='reused'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S]:[null,null];
+  const reads=when==='appeared'?[null,S]:when==='reused'||when==='reused, after'||when==='reused, revoked during the read'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S]:[null,null];
   const made={endpoint:'https://push.invalid/new',unsubscribe:async()=>{calls.push('unsubscribe '+(held?'locked':'unlocked'));if(when==='during, not removed')throw Error('push service');return when!=='during, not confirmed';}};
-  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+  const revoke=()=>{context.serial++;context.ticket=null;};
+  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
    fingerprint:async()=>'asked',inspect:async()=>when.startsWith('reused')?{owner:{u:1},vapid_key_id:'k1'}:null,stage:async()=>({serial:1}),bounded:promise=>promise,atob,
-   nativeSubscription:async()=>{calls.push('read '+(held?'locked':'unlocked'));return reads.shift()??null;},
+   nativeSubscription:async()=>{calls.push('read '+(held?'locked':'unlocked'));if(held&&when==='reused, revoked during the read')revoke();return reads.shift()??null;},
    staged:async()=>{calls.push('staged '+(held?'locked':'unlocked'));return answers.shift();},
    U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
    navigator:{serviceWorker:{ready:Promise.resolve({pushManager:{subscribe:async()=>{calls.push('subscribe '+(held?'locked':'unlocked'));return made;}}})}},
-   exclusive:async fn=>{held=true;try{return await fn();}finally{held=false;if(when==='after')context.serial=2;}},
+   exclusive:async fn=>{held=true;try{return await fn();}finally{held=false;if(when==='after'||when==='reused, after')revoke();}},
    release:async subscription=>{calls.push('release '+subscription.endpoint);return true;}};
   vm.createContext(context);
   vm.runInContext(lines.slice(start,stop).join('\n')+'\n return subscription;}\nthis.connect=connect;',context);
@@ -735,6 +753,45 @@ test('a connect settles its subscription under the connection lock and a stale o
   if(when==='during'){assert.equal(outcome,'STALE: Verspätete Browserverbindung wurde verworfen.');assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a record replaced during the subscribe removes the new subscription under the lock');}
   if(when.startsWith('during, not')){assert.equal(outcome,'DEVICE: Verspätete Browserverbindung konnte nicht entfernt werden.',when);assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a late subscription that was not removed is not reported as discarded');}
   if(when==='after'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,[...checked,'release https://push.invalid/new'],'a stale subscription is released, not unsubscribed blindly');}
+  if(when==='reused, after'||when==='reused, revoked during the read'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.',when);assert.deepEqual(calls,[...read,'release '+S.endpoint],'an adopted subscription is released after a revocation while it is still current');}
+ }
+});
+
+// Found by the hosted review of round 64: after the subscription settles, the connect registers with the ticket that
+// stage() returned. A revocation during the request moves the serial (until round 65 the page's lock listener also
+// cleared the shared ticket), and the local confirmation then refuses with STALE instead of failing on a cleared ticket.
+// The request names the revision of this device's connection as the list showed it ('' where it showed none), so the
+// server refuses it once a withdrawal or another registration changed that connection meanwhile.
+test('a connect registers with its own ticket and names the listed revision',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
+ const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('async function recover('));
+ assert.ok(start>=0&&stop>start,'connect exists');
+ const S={endpoint:'https://push.invalid/s',toJSON:()=>({endpoint:'https://push.invalid/s',keys:{p256dh:'p',auth:'a'}})};
+ const device=id(5),key='c'.repeat(64),revision='e'.repeat(64),owner={u:1};
+ const uncertain='status Registrierungsausgang ungewiss. Dieselbe Gerätekennung bleibt erhalten; aktuellen Status prüfen statt neue Verbindung anlegen.';
+ const registeredStatus='status Eigene Geräteverbindung am Server registriert. Eine spätere Anzeige ist damit noch nicht bestätigt.';
+ const posted='POST /api/v1/core/push/subscriptions',context='GET /api/v1/core/push/context';
+ for(const when of ['none listed','listed','listed twice','revoked during the request','refused']){
+  const calls=[],bodies=[],other={device_id:id(6),revision:'f'.repeat(64)};
+  const rows=when==='listed'?[other,{device_id:device,revision}]:when==='listed twice'?[{device_id:device,revision},{device_id:device,revision:'d'.repeat(64)}]:[other];
+  const page={current:{state:'ready',context:owner,vapid_key_id:key,application_server_key:'unused'},ticket:null,serial:1,rows,
+   status:text=>{calls.push('status '+text);},load:async()=>{calls.push('load');},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,core:value=>value,
+   fingerprint:async()=>'asked',inspect:async()=>({owner,vapid_key_id:key}),nativeSubscription:async()=>S,
+   stage:async()=>{const ticket={serial:page.serial,device_id:device,vapid_key_id:key,owner};page.ticket=ticket;return ticket;},
+   staged:async()=>true,bounded:promise=>promise,atob,exclusive:async fn=>fn(),release:async()=>{calls.push('release');return true;},subscriptionBody:P.subscriptionBody,
+   U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,navigator:{serviceWorker:{ready:Promise.resolve({})}},
+   read:async(url,options={})=>{calls.push((options.method||'GET')+' '+url);if(options.method!=='POST')return {context:owner,vapid_key_id:key};bodies.push(options.body);
+    if(when==='refused')throw Object.assign(new Error('inzwischen geändert; bitte neu laden und prüfen'),{code:'HTTP',status:409});
+    if(when==='revoked during the request'){page.serial++;page.ticket=null;}
+    return {id:id(7),device_id:device,state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'b'.repeat(64)};},
+   registered:async(ticket,result)=>{calls.push('registered '+result.id);if(page.serial!==ticket.serial)throw Object.assign(new Error('Gerätefreigabe wurde während der Anfrage geändert. Aktuellen Status prüfen.'),{code:'STALE'});}};
+  vm.createContext(page);vm.runInContext(lines.slice(start,stop).join('\n')+'\nthis.connect=connect;',page);
+  let outcome='done';try{await page.connect('granted');}catch(error){outcome=error.code+': '+error.message;}
+  if(when==='none listed'||when==='listed'){assert.equal(outcome,'done',when);assert.equal(bodies[0].replaces,when==='listed'?revision:'',when);assert.equal(bodies[0].device_id,device);assert.deepEqual(calls,['load',posted,context,'registered '+id(7),'load',registeredStatus]);}
+  if(when==='listed twice'){assert.equal(outcome,'FORMAT: Serververbindung ist nicht vollständig lesbar.');assert.deepEqual(calls,['load'],'an ambiguous list registers nothing');}
+  if(when==='revoked during the request'){assert.equal(outcome,'STALE: Gerätefreigabe wurde während der Anfrage geändert. Aktuellen Status prüfen.');assert.deepEqual(calls,['load',posted,context,'registered '+id(7),uncertain]);}
+  if(when==='refused'){assert.equal(outcome,'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.equal(bodies[0].replaces,'');assert.deepEqual(calls,['load',posted,uncertain],'a refused registration confirms nothing locally');}
  }
 });
 
@@ -753,7 +810,7 @@ test('a tab never removes a subscription another tab made or adopted',async()=>{
   const shared={locked:false,current:null,revision:0,removed:[],subscribes:0};
   const S={endpoint:'https://push.invalid/s',unsubscribe:async()=>{if(shared.current!==S)return false;shared.current=null;shared.removed.push(S.endpoint);return true;}};
   const tab=({gate,reads,during}={})=>{
-   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
     fingerprint:async()=>'asked',inspect:async()=>({owner:{u:1},vapid_key_id:'k1'}),nativeSubscription:async()=>reads?.length?reads.shift():shared.current,
     stage:async()=>({serial:1,revision:++shared.revision}),staged:async ticket=>ticket.revision===shared.revision,bounded:promise=>promise,atob,
     U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,

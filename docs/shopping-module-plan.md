@@ -82,9 +82,9 @@ Der Consumer nutzt aktuelle Verarbeitungszeit für noch offene60-Sekunden-Bucket
 | `GET /api/v1/shopping/notification-preferences` | Begrenzte eigene Übersicht mit aktuell erlaubten Listenbezeichnungen. |
 | `POST /api/v1/shopping/offline-snapshots` | Ausdrücklich gewählte eindeutige Listen-IDs; vollständiger konsistenter Snapshot oder gesamte Ablehnung. |
 | `GET /api/v1/core/push/context` | Eigener aktueller Geräte-/Konfigurationsstatus und öffentlicher VAPID-Schlüssel. |
-| `GET /api/v1/core/push/subscriptions` | Ausschließlich eigene begrenzte Gerätestatus, niemals Endpoint-/Schlüsselmaterial. |
-| `POST /api/v1/core/push/subscriptions` | Aktuelle eigene Geräteverbindung mit streng validiertem verschlüsseltem Envelope. |
-| `DELETE /api/v1/core/push/subscriptions/{id}` | Eigene Verbindung widerrufen; auch ohne aktive Shopping-Bearbeitung möglich. |
+| `GET /api/v1/core/push/subscriptions` | Ausschließlich eigene begrenzte Gerätestatus mit der Revision jeder Verbindung, niemals Endpoint-/Schlüsselmaterial. |
+| `POST /api/v1/core/push/subscriptions` | Aktuelle eigene Geräteverbindung mit streng validiertem verschlüsseltem Envelope. Nennt die gelistete Revision der Verbindung dieses Geräts (`replaces`, leer ohne gelistete) und wird abgelehnt, sobald sie sich inzwischen geändert hat. |
+| `DELETE /api/v1/core/push/subscriptions/{id}?revision=…` | Eigene Verbindung in der gelisteten Revision widerrufen; eine inzwischen erneuerte oder wieder aktivierte wird abgelehnt. Auch ohne aktive Shopping-Bearbeitung möglich. |
 | Bestehende `/notifications` und Read/Dismiss | Für den neuen Shopping-Typ generationen-/zielgeprüfte Projektion; bestehende andere Typen erhalten. |
 | `GET /offline/shopping` | Öffentliche neutrale Shell; keinerlei eingebettete private Daten. |
 
