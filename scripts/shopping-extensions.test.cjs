@@ -452,68 +452,149 @@ test('a device change during the replace question cancels the replacement',async
  }
 });
 
-// Found by review: a connection settled by another tab while "Gerät neu verbinden?" is open is not discarded by the yes.
-test('a connection settled during the reconnect question is kept',async()=>{
+// Found by review: the yes on "Gerät neu verbinden?" discards only the connection it was asked about. Its fingerprint
+// is read before the record and the connection the question shows, and discard (tested below over the store) refuses
+// a connection that another tab settled or replaced at any point since.
+test('the reconnect question discards only the state it was asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
  const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('ticket=await stage('));
  assert.ok(start>=0&&stop>start,'connect and its reconnect branch exist');
- for(const settledMeanwhile of [true,false]){
-  const calls=[];let local={owner:false,vapid_key_id:'old'};
+ for(const refused of [false,true]){
+  const calls=[];
   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1'},status:()=>{},
-   load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
-   inspect:async()=>local,nativeSubscription:async()=>({endpoint:'https://push.invalid/a'}),
+   load:async()=>{calls.push('load');},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+   fingerprint:async()=>{calls.push('fingerprint');return 'asked';},
+   inspect:async()=>{calls.push('inspect');return {owner:false,vapid_key_id:'old'};},
+   nativeSubscription:async()=>{calls.push('native');return {endpoint:'https://push.invalid/a'};},
    U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
-   HouseholdConfirm:async()=>{if(settledMeanwhile)local={owner:true,vapid_key_id:'k1'};return true;},
-   reset:async()=>calls.push('reset')};
+   HouseholdConfirm:async()=>{calls.push('confirm');return true;},
+   discard:async asked=>{calls.push('discard '+asked);if(refused)throw Object.assign(new Error('changed'),{code:'STALE'});return true;},
+   reset:async()=>{calls.push('reset');}};
   vm.createContext(context);
   vm.runInContext(lines.slice(start,stop).join('\n')+'\n return "reached";}\nthis.connect=connect;',context);
   let outcome;try{outcome=await context.connect('granted');}catch(error){outcome=error.code;}
-  if(settledMeanwhile){assert.equal(outcome,'STALE');assert.deepEqual(calls,[],'the settled connection is not reset');}
-  else{assert.equal(outcome,'reached');assert.deepEqual(calls,['reset'],'the old connection is discarded');}
+  const asked=['load','fingerprint','inspect','native','confirm','discard asked'];
+  if(refused){assert.equal(outcome,'STALE');assert.deepEqual(calls,asked,'a refused discard ends the reconnect');}
+  else{assert.equal(outcome,'reached');assert.deepEqual(calls,[...asked,'load'],'the yes discards the state read before the question');}
  }
 });
 
-// Found by review: a yes on a device removal (the clear action or a listed connection) is checked against the device
-// state it was asked about. A connection another tab made while the question was open is not removed; the panel asks
-// again instead.
-test('a device state changed during a removal question is not removed',async()=>{
+// Found by review: a yes on a device removal (the clear action or a listed connection) acts only on the device state its
+// question was asked about. The clear action passes the fingerprint taken before its question to discard, which removes
+// nothing once the state changed; a state that cannot be read gets a question that says so, and a reset. A listed
+// connection is not withdrawn once the state changed during its question. The local cleanup after an own withdrawal is
+// discard's as well: a state replaced since is kept, and the status says that the server connection is disabled.
+test('a device removal acts only on the state its question was asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const clear=lines.find(line=>line.trimStart().startsWith("$('[data-push-clear]').addEventListener(")),withdraw=lines.find(line=>line.trimStart().startsWith('async function withdraw(item)'));
  assert.ok(clear&&withdraw,'the clear action and the withdrawal exist');
- for(const changedMeanwhile of [true,false]){
-  const calls=[];let state='asked',click,pending;
-  const context={U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
-   fingerprint:async()=>state,HouseholdConfirm:async()=>{if(changedMeanwhile)state='changed';return true;},
-   status:()=>{},csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);},
-   inspect:async()=>({device_id:'d1'}),load:async()=>{calls.push('load');},reset:async()=>{calls.push('reset');},
-   $:()=>({addEventListener:(_type,fn)=>{click=fn;}}),work:fn=>{pending=fn().then(()=>'done',error=>error.code);}};
-  vm.createContext(context);
-  vm.runInContext(clear+'\n'+withdraw+'\nthis.withdraw=withdraw;',context);
-  click();assert.equal(await pending,changedMeanwhile?'STALE':'done');
-  assert.deepEqual(calls,changedMeanwhile?[]:['reset'],'the clear action removes only the state it asked about');
-  state='asked';calls.length=0;context.work(()=>context.withdraw({id:'s1',device_id:'d1'}));
-  assert.equal(await pending,changedMeanwhile?'STALE':'done');
-  assert.deepEqual(calls,changedMeanwhile?[]:['csrf','DELETE /api/v1/core/push/subscriptions/s1','reset','load'],'the withdrawal sends nothing once the state changed');
+ const unreadable='unreadable',changed=Object.assign(new Error('changed'),{code:'STALE'});
+ function panel({state='asked',meanwhile=state,refuse=false,device='d1',loadFails=false}={}){
+  const calls=[],bodies=[];let current=state,clicked,pending;
+  const context={U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,UNREADABLE:unreadable,
+   fingerprint:async()=>current,HouseholdConfirm:async options=>{bodies.push(options.body);current=meanwhile;return true;},
+   status:text=>{calls.push('status '+text);},safeFailure:failure=>failure.message,csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);},
+   inspect:async()=>({device_id:device}),load:async()=>{calls.push('load');if(loadFails)throw Error('Ansicht nicht geladen.');},reset:async()=>{calls.push('reset');return true;},
+   discard:async asked=>{calls.push('discard '+asked);if(refuse||asked===unreadable)throw changed;return true;},
+   $:()=>({addEventListener:(_type,fn)=>{clicked=fn;}}),work:fn=>{pending=fn().then(()=>'done',error=>error.code+': '+error.message);}};
+  vm.createContext(context);vm.runInContext(clear+'\n'+withdraw+'\nthis.withdraw=withdraw;',context);
+  return {calls,bodies,clear:()=>{clicked();return pending;},withdraw:item=>{context.work(()=>context.withdraw(item));return pending;}};
  }
+ const usual='Lokale Gerätefreigabe und Browserverbindung werden entfernt. Eine unbekannte Serverregistrierung kann danach in der Übersicht gesondert deaktiviert werden.',cleared='status Lokale Browserverbindung vollständig entfernt. Ansicht neu öffnen, bevor du erneut verbindest.';
+ {const f=panel();assert.equal(await f.clear(),'done');assert.deepEqual(f.calls,['discard asked',cleared]);assert.deepEqual(f.bodies,[usual]);}
+ {const f=panel({meanwhile:'changed',refuse:true});assert.equal(await f.clear(),'STALE: changed');assert.deepEqual(f.calls,['discard asked'],'the asked state goes to discard, which refuses a changed one');}
+ {const f=panel({state:unreadable});assert.equal(await f.clear(),'done');assert.deepEqual(f.calls,['reset',cleared],'an unreadable state is reset after its own question');assert.match(f.bodies[0],/^Der Gerätestand ist nicht lesbar und lässt sich nicht prüfen\. .*auch eine inzwischen neu angelegte/);}
+ const item={id:'s1',device_id:'d1'},removed='DELETE /api/v1/core/push/subscriptions/s1',disabled='status Eigene Serververbindung deaktiviert.';
+ const kept='STALE: Eigene Serververbindung deaktiviert. Der lokale Gerätestand hat sich seit der Frage geändert oder war nicht lesbar und bleibt erhalten. Ihn bei Bedarf gesondert entfernen.';
+ {const f=panel();assert.equal(await f.withdraw(item),'done');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load',disabled]);assert.deepEqual(f.bodies,['Listenhinweise in der App bleiben unabhängig davon.']);}
+ {const f=panel({meanwhile:'changed'});assert.equal(await f.withdraw(item),'STALE: Gerätestand wurde geändert.');assert.deepEqual(f.calls,[],'the withdrawal sends nothing once the state changed');}
+ {const f=panel({device:'d2'});assert.equal(await f.withdraw(item),'done');assert.deepEqual(f.calls,['csrf',removed,'load',disabled],'another device\'s connection leaves the local state alone');}
+ {const f=panel({refuse:true});assert.equal(await f.withdraw(item),kept);assert.deepEqual(f.calls,['csrf',removed,'discard asked','load'],'a local state replaced after the question is kept');}
+ {const f=panel({refuse:true,loadFails:true});assert.equal(await f.withdraw(item),kept+' Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load'],'a failed reload keeps the outcome in view');}
+ {const f=panel({state:unreadable});assert.equal(await f.withdraw(item),kept);assert.deepEqual(f.calls,['csrf',removed,'discard unreadable','load']);assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. .*lokal wird nichts entfernt\./);}
 });
 // The fingerprint those questions compare changes with every stored write, each part of the record on its own, and with
-// the browser endpoint. A part that cannot be read keeps one value, so a broken device state can still be removed.
-test('the device fingerprint follows writes and the endpoint and stays stable while unreadable',async()=>{
- const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n').find(line=>line.trimStart().startsWith('async function fingerprint()'));
- assert.ok(source,'the fingerprint exists');
- let record={epoch:'e1',revision:1,state:'registered'},endpoint='https://push.invalid/a',storage=true,native=true;
+// the browser endpoint. A state with a part that cannot be read or serialized, a subscription without an endpoint
+// included, reads as UNREADABLE every time.
+test('the device fingerprint follows writes and the endpoint and reads as unreadable while a part cannot be read',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n'),pick=prefix=>lines.find(line=>line.trimStart().startsWith(prefix));
+ const source=[pick('const UNREADABLE='),pick('function stamp('),pick('async function fingerprint()')];
+ assert.ok(source.every(Boolean),'the fingerprint and its stamp exist');
+ let record={epoch:'e1',revision:1,state:'registered'},endpoint='https://push.invalid/a',storage=true,native=true,subscription=null;
  const context={transaction:async(mode,fn)=>{assert.equal(mode,'readonly');if(!storage)throw Error('storage');let result;fn(record,{},value=>{result=value;});return result;},
-  nativeSubscription:async()=>{if(!native)throw Error('native');return endpoint?{endpoint}:null;}};
- vm.createContext(context);vm.runInContext(source+'\nthis.fingerprint=fingerprint;',context);
+  nativeSubscription:async()=>{if(!native)throw Error('native');return subscription||(endpoint?{endpoint}:null);}};
+ vm.createContext(context);vm.runInContext(source.join('\n')+'\nthis.fingerprint=fingerprint;this.UNREADABLE=UNREADABLE;',context);
  const seen=[await context.fingerprint()];
  assert.equal(await context.fingerprint(),seen[0],'an unchanged state reads the same');
  for(const change of [()=>{record={...record,revision:2};},()=>{record={...record,epoch:'e2'};},()=>{record={epoch:'e3',revision:0,state:'disabled'};},()=>{record={...record,state:'pending'};},()=>{endpoint='https://push.invalid/b';},()=>{endpoint='';},()=>{record=undefined;}]){
-  change();const next=await context.fingerprint();assert.ok(!seen.includes(next),'each write or endpoint change reads differently: '+next);seen.push(next);
+  change();const next=await context.fingerprint();assert.ok(!seen.includes(next)&&next!==context.UNREADABLE,'each write or endpoint change reads differently: '+next);seen.push(next);
  }
- storage=false;const broken=await context.fingerprint();assert.equal(await context.fingerprint(),broken,'unreadable storage reads the same twice');
- native=false;const both=await context.fingerprint();assert.equal(await context.fingerprint(),both,'an unreadable endpoint too');
- storage=true;record={epoch:'e4',revision:1n,state:'pending'};const odd=await context.fingerprint();assert.equal(await context.fingerprint(),odd,'a record JSON cannot hold reads the same twice');
+ storage=false;assert.equal(await context.fingerprint(),context.UNREADABLE,'storage that cannot be read');
+ storage=true;native=false;assert.equal(await context.fingerprint(),context.UNREADABLE,'an endpoint that cannot be read');
+ native=true;subscription={};assert.equal(await context.fingerprint(),context.UNREADABLE,'a subscription without an endpoint');
+ subscription=null;record={epoch:'e4',revision:1n,state:'pending'};assert.equal(await context.fingerprint(),context.UNREADABLE,'a record JSON cannot hold');
+});
+
+// The removal those questions approve, over the store: discard clears the record and unsubscribes the browser
+// connection only while both are still the pair the question was asked about, compared inside the clearing transaction.
+function pushRuntime(existing){
+ const f=runtime('push-device.js',existing),locks=[],native={current:null,fail:false};
+ const connection=endpoint=>{const value={endpoint,active:true,unsubscribed:0,async unsubscribe(){value.unsubscribed++;const was=value.active;value.active=false;return was;}};return value;};
+ f.sandbox.navigator.serviceWorker.getRegistration=async()=>{if(native.fail)throw Error('native');return {pushManager:{getSubscription:async()=>native.current}};};
+ f.sandbox.addEventListener('household-push-lock',()=>locks.push('lock'));
+ return {...f,locks,native,connection};
+}
+// A stored record and a connection (A unless given), and the fingerprint a question takes of them.
+async function pushQuestion(f,current=f.connection('https://push.invalid/a')){await f.device.reset();f.native.current=current;f.locks.length=0;f.messages.length=0;return {A:current,before:f.disk.raw().meta[0],asked:await f.device.fingerprint()};}
+test('a device removal clears and unsubscribes only the state its question was asked about',async()=>{
+ const stale=error=>error.code==='STALE';
+ {const f=pushRuntime(),{A,before,asked}=await pushQuestion(f);
+  assert.equal(await f.device.discard(asked),true);
+  const after=f.disk.raw().meta;assert.equal(after.length,1);assert.notEqual(after[0].epoch,before.epoch,'the record is cleared');assert.equal(after[0].owner,null);
+  assert.equal(A.unsubscribed,1);assert.deepEqual(f.locks,['lock']);assert.deepEqual(copy(f.messages),[{type:'PUSH_DEVICE_RESET'}]);}
+ // Each change since the question, and each read failing now, refuses the removal without locking or removing anything.
+ const changes={
+  'a record another tab wrote':async f=>{await pushRuntime({disk:f.disk,values:f.values,clock:f.clock}).device.reset();},
+  'a replaced connection':async f=>{f.native.current=f.connection('https://push.invalid/b');},
+  'a removed connection':async f=>{f.native.current=null;},
+  'a connection that cannot be read':async f=>{f.native.fail=true;},
+  'a record that cannot be read':async f=>{f.disk.failNextRead();},
+ };
+ for(const [name,change] of Object.entries(changes)){
+  const f=pushRuntime(),{A,asked}=await pushQuestion(f);await change(f);const stored=f.disk.raw().meta,current=f.native.current;
+  await assert.rejects(f.device.discard(asked),stale,name);
+  assert.deepEqual(f.disk.raw().meta,stored,name+': the record stays');assert.equal(A.unsubscribed,0,name+': the asked connection stays');
+  if(current&&current!==A)assert.equal(current.unsubscribed,0,name+': the replacement stays');
+  assert.deepEqual(f.locks,[],name+': nothing is locked');assert.deepEqual(f.messages,[],name+': no reset is announced');
+ }
+ {// A question asked about no connection is refused while the connection cannot be read now.
+  const f=pushRuntime(),{asked}=await pushQuestion(f,null);f.native.fail=true;const stored=f.disk.raw().meta;
+  await assert.rejects(f.device.discard(asked),stale);assert.deepEqual(f.disk.raw().meta,stored);assert.deepEqual(f.locks,[]);}
+ {// UNREADABLE cannot be compared and is refused, also while the state still reads as unreadable.
+  const odd={unsubscribed:0,async unsubscribe(){odd.unsubscribed++;return true;}},f=pushRuntime(),{asked}=await pushQuestion(f,odd);
+  assert.equal(asked,f.device.UNREADABLE);const stored=f.disk.raw().meta;
+  await assert.rejects(f.device.discard(asked),stale);assert.deepEqual(f.disk.raw().meta,stored);assert.equal(odd.unsubscribed,0);assert.deepEqual(f.locks,[]);}
+});
+test('a device removal compares inside its clearing transaction, locks before the clear and keeps a connection made after it',async()=>{
+ {// A write landing between the connection read and the clearing transaction refuses the removal.
+  const f=pushRuntime(),{A,asked}=await pushQuestion(f),db=f.disk.indexedDB.open().result,original=db.transaction;let armed=true;
+  db.transaction=function(names,mode){if(armed&&mode==='readwrite'){armed=false;const row=f.disk.raw().meta[0];original.call(this,'meta','readwrite').objectStore('meta').put({...row,revision:row.revision+1});}return original.call(this,names,mode);};
+  await assert.rejects(f.device.discard(asked),error=>error.code==='STALE');
+  assert.equal(f.disk.raw().meta[0].revision,1,'the other write stays');assert.equal(A.unsubscribed,0);assert.deepEqual(f.locks,[]);}
+ {// On a match the lock comes before the clear commits.
+  const f=pushRuntime(),{asked}=await pushQuestion(f);let atCommit;f.disk.afterNextCommit(()=>{atCommit=[...f.locks];});
+  assert.equal(await f.device.discard(asked),true);assert.deepEqual(atCommit,['lock']);}
+ {// A connection another tab made after the clear is kept: only the matched one is unsubscribed, and the cleanup is
+  // reported incomplete because that one was already gone.
+  const f=pushRuntime(),{A,asked}=await pushQuestion(f),B=f.connection('https://push.invalid/b');
+  f.disk.afterNextCommit(()=>{A.active=false;f.native.current=B;});
+  await assert.rejects(f.device.discard(asked),error=>error.code==='DEVICE');
+  assert.equal(A.unsubscribed,1);assert.equal(B.unsubscribed,0,'the new connection stays');}
+ {// A clear failing after the match still removes the matched connection and reports the cleanup incomplete.
+  const f=pushRuntime(),{A,asked}=await pushQuestion(f);f.disk.failNextWrite();
+  await assert.rejects(f.device.discard(asked),error=>error.code==='DEVICE');
+  assert.equal(A.unsubscribed,1);assert.deepEqual(f.locks,['lock']);}
 });
 
 // Found by review: "Alle Lesekopien löschen?" erases only the stored state it was asked about. Another tab's write while
