@@ -4698,3 +4698,22 @@ Checks:
   - With the lock released as soon as the booking itself is read, it failed at "A reread that cannot finish keeps the booking locked and the reread available".
 - Local CodeRabbit deep review (fresh) of 9172d60 against 29bb766: no findings in the 5 changed files.
 - Gemini did not run.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 54 (2026-12-30)
+
+CodeRabbit's follow-up review of part A (#68, at aed7de2, reviewing round 53) generated no actionable comments. Its Change Stack rates the merge risk low. It lists only earlier concerns as open, and its previous run had confirmed each of those fixes in files that round 53 did not change. The follow-up review of part B (#69, at 55654f9) raised two minor threads on DESIGN.md. Both were valid and are fixed. For them I checked the review slip rule against all four flows, and found two more mismatches, also fixed.
+
+- **DESIGN.md, the shared confirmation dialog:** the rule said that every binding decision uses `HouseholdConfirm`. The four binding changes with a review slip confirm in their own review instead: fuel save, finishing a purchase and booking consumption in their inline review panel, and finishing cooking in its own `#cooking-confirm` dialog. The rule now names them as the exception.
+- **DESIGN.md, the CSV export:** round 53's sentence said that the export covers the whole collection. It covers the collection's default view across all pages, without the search. On the shopping pages, that view leaves out archived and template lists and the items on archived lists: `entityCSV` reads the list's default query, and only the household export reads them all. The sentence now says so.
+- **Consumption booking, the unclear notice:** the booking showed "Ergebnis unklar" in its red error notice. The rule and the other three flows frame it in the warning colour. The booking's notice now switches to the warning frame (`slip-unclear`) for an unclear outcome, and back to the error style for everything else. Two new steps in `browser-cooking-stock-check` pin both styles.
+- **DESIGN.md, a server error that saved nothing:** the rule said that such an error shows "Nicht gespeichert." with "Erneut versuchen". Only the consumption booking does that.
+  - A purchase keeps its draft and repeats the same request when it is confirmed unchanged.
+  - Finishing cooking asks for the saved state to be loaded first.
+  - Fuel save treats any failed save as unclear.
+  - Each of these is deliberate and safe, so the rule now describes the four flows instead of changing three of them. It also lists an unreadable answer among the unclear ones, as rounds 51 to 53 implemented.
+
+Checks:
+
+- Passed: `npm test` (755 tests), `go vet ./internal/web/`, `go test ./internal/web/`, `node scripts/check-localization.cjs` and `node scripts/build-localization.cjs --check`.
+- Not run locally: `browser-cooking-stock-check`, its revert proofs and the local CodeRabbit review. Docker Desktop's engine stopped at 01:01:58Z with an internal error, before this round's runs, and the review database and the CodeRabbit container both run in Docker. The CI browser suite runs the booking check, with both new steps, on the pushed head.
+- Gemini did not run.
