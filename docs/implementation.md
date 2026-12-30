@@ -5066,3 +5066,34 @@ Checks run on d6c223c:
 - A local CodeRabbit deep review of d6c223c against c3261da found nothing in its 12 files and asked the question answered above.
 - The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans, no external request and no page error. Push was disabled in that stack, as it is in CI, so no browser check drives a push connect or removal; the unit and integration tests above are the proof for those. The Werkbank browser check passed with 476 checks and 56 axe scans. The notification settings check did not run locally, although its page also loads `push-device.js`; CI runs it on every head, with push disabled too.
 - Gemini did not run.
+
+## Werkbank redesign: round 66, a push connect staged only under the connection lock (2026-12-30)
+
+Part A's hosted review of round 65 (392ea08) left one nitpick in its review body and opened no thread. The security architecture review on its Change Stack raised two concerns:
+
+- **The revocation test checked a mock (nitpick; fixed).** The connect test that revokes during the request used a mock `registered()` that compared the serial itself. Replacing the shipped guard in `registered()` with `if(false)` therefore left every test passing; with the previous tests, the three focused suites passed 119 tests on that change. `registered()` is now exported. A new test over the IndexedDB stand-in confirms an unchanged ticket. It refuses a reset, another tab's write, a lock-out, another epoch and another owner, and each refusal leaves the stored record unchanged.
+- **A refused connect replaced the active connect's ticket (Medium, reliability; fixed).** A connect staged its record before it asked for the connection lock, and it takes that lock only when it is free. In two tabs, a second connect could stage over the first one's ticket while the first held the lock for its subscribe, and was then refused the lock. The first connect's check after the subscribe found its record replaced and removed the subscription it had just made. Neither attempt reached the server, and the pending record belonged to the refused one. Base had no connection lock, so this outcome is new in the redesign; round 64's two-tab test asserted it. The record is now staged in the hold that settles the connection, so a connect refused the lock writes nothing and the one holding the lock keeps its ticket.
+  - The record is now staged later, so the hold stages only under the serial read where the record was staged before. A revocation in between, while the service worker gets ready or the lock is requested, stops the connect before anything is written; before, the check in the hold stopped it. A reconnect's own discard revokes as well and comes before that read.
+  - Both checks of the staged record stay. A reset never waits for the lock, and a removal can still replace the record during the subscribe; the hold then removes the subscription it made.
+  - A service worker that does not get ready, or an invalid key, now ends the connect before a pending record exists. No test or browser check expected one.
+  - The lock still does not cover the registration request. A connect that another tab starts after the hold, while the first tab's request is under way, still stages over the first tab's ticket. The first tab's local confirmation then refuses, and its status says that the outcome is uncertain. The server accepts only one of two registrations that name the same listed revision and refuses the other with 409, so the device keeps one registered row. The later connect's local confirmation, or "Aktuellen Gerätestatus prüfen" (`recover()`), then confirms the pending record from that row.
+
+  The two-tab test's first block now asserts the new outcome: the newer tab is refused without staging, and the older tab keeps the subscription it made. A new block keeps the removal covered: when a removal or a reset replaces the record during the subscribe, the hold removes the subscription it made.
+- **The page needs a revision-aware server (Medium, security; part A only).** Part A pairs the new page with base's server, which lists no revision and refuses `replaces`. That pair does not ship: #67 ships the page with part B's server. The server's list rows carry exactly the keys the page's closed reader accepts: `id`, `device_id`, `state`, `vapid_key_id`, `registered_at` and `revision`. For pages left open across the update or a rollback, round 65's note applies: reloading the page is the manual step. Asset paths carry a content hash. The service worker serves from its cache only the hashed paths of its own version, and it loads pages from the network first. An online reload therefore gets the page and scripts that match the server.
+
+Checks run on 8ca0740:
+
+- `npm test` passed 776 tests.
+  - One test is new: the local confirmation over the store, described above.
+  - The connect test records whether `stage()` runs under the lock, and it has three new cases. A connect refused the lock stages nothing. A revocation before the hold stops the connect before its record is staged. A reconnect's own discard does not stop the connect it belongs to.
+  - The two-tab test's first block now asserts that the older tab keeps its subscription. A new block covers the removal when a removal or a reset replaces the record during the subscribe.
+
+  On 5b675fb's `push-device.js`, three of these tests failed. One of them was the reconnect test, whose stop marker, the new serial read, does not exist there. Both localization checks passed: 9102 translations validated, and all 6877 messages have reviewed English copy. `node --check` passed on the changed script.
+- 90 revert proofs each failed the scripts' tests with only their change made:
+  - round 65's 81, five of them with their anchors moved to the new shape of the hold;
+  - five for the confirmation guard: the whole guard, the serial, the epoch, the revision and the owner;
+  - four for the hold: the record staged before the lock as in round 65, the hold without the admitted serial, that serial read at the start of the connect, and the check after the hold against the current serial.
+- No Go file changed in this round, so the Go checks and the integration tests were not rerun here. CI runs them.
+- A local CodeRabbit deep review of 8ca0740 against a85dda9 found nothing in its 2 files and asked no question.
+- The shopping-extensions browser check passed on a fresh task-owned fixture: 37 checks, 3 accessibility scans with no violation, no external request and no page error. Push was disabled in that stack, as it is in CI, so no browser check drives a push connect; the unit tests above are the proof for this round. The Werkbank and notification settings browser checks were not run locally for this round. CI runs the notification settings checks.
+- Gemini did not run.
