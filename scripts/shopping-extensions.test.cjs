@@ -486,19 +486,20 @@ test('the reconnect question discards only the state it was asked about',async()
 // connection is not withdrawn once the state changed during its question. The local cleanup after an own withdrawal is
 // discard's as well: a state replaced since is kept, and the status says that the server connection is disabled. An
 // unreadable state is not read again after the server's removal: its question already said that nothing is removed
-// locally, and a broken store must not hide that the connection is disabled.
+// locally, and a broken store must not hide that the connection is disabled. Any other local failure after the server's
+// removal is reported together with it, after the list reloads.
 test('a device removal acts only on the state its question was asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const clear=lines.find(line=>line.trimStart().startsWith("$('[data-push-clear]').addEventListener(")),withdraw=lines.find(line=>line.trimStart().startsWith('async function withdraw(item)'));
  assert.ok(clear&&withdraw,'the clear action and the withdrawal exist');
  const unreadable='unreadable',changed=Object.assign(new Error('changed'),{code:'STALE'});
- function panel({state='asked',meanwhile=state,refuse=false,device='d1',loadFails=false}={}){
+ function panel({state='asked',meanwhile=state,refuse=false,device='d1',loadFails=false,discardFailure=null,inspectFails=false}={}){
   const calls=[],bodies=[];let current=state,clicked,pending;
   const context={U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,UNREADABLE:unreadable,
    fingerprint:async()=>current,HouseholdConfirm:async options=>{bodies.push(options.body);current=meanwhile;return true;},
    status:text=>{calls.push('status '+text);},safeFailure:failure=>failure.message,csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);},
-   inspect:async()=>{if(current===unreadable)throw Object.assign(new Error('storage'),{code:'STORAGE'});return {device_id:device};},load:async()=>{calls.push('load');if(loadFails)throw Error('Ansicht nicht geladen.');},reset:async()=>{calls.push('reset');return true;},
-   discard:async asked=>{calls.push('discard '+asked);if(refuse||asked===unreadable)throw changed;return true;},
+   inspect:async()=>{if(current===unreadable||inspectFails)throw Object.assign(new Error('storage'),{code:'STORAGE'});return {device_id:device};},load:async()=>{calls.push('load');if(loadFails)throw Error('Ansicht nicht geladen.');},reset:async()=>{calls.push('reset');return true;},
+   discard:async asked=>{calls.push('discard '+asked);if(discardFailure)throw discardFailure;if(refuse||asked===unreadable)throw changed;return true;},
    $:()=>({addEventListener:(_type,fn)=>{clicked=fn;}}),work:fn=>{pending=fn().then(()=>'done',error=>error.code+': '+error.message);}};
   vm.createContext(context);vm.runInContext(clear+'\n'+withdraw+'\nthis.withdraw=withdraw;',context);
   return {calls,bodies,clear:()=>{clicked();return pending;},withdraw:item=>{context.work(()=>context.withdraw(item));return pending;}};
@@ -514,7 +515,11 @@ test('a device removal acts only on the state its question was asked about',asyn
  {const f=panel({device:'d2'});assert.equal(await f.withdraw(item),'done');assert.deepEqual(f.calls,['csrf',removed,'load',disabled],'another device\'s connection leaves the local state alone');}
  {const f=panel({refuse:true});assert.equal(await f.withdraw(item),kept);assert.deepEqual(f.calls,['csrf',removed,'discard asked','load'],'a local state replaced after the question is kept');}
  {const f=panel({refuse:true,loadFails:true});assert.equal(await f.withdraw(item),kept+' Ansicht nicht geladen.');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load'],'a failed reload keeps the outcome in view');}
- {const f=panel({state:unreadable});assert.equal(await f.withdraw(item),kept);assert.deepEqual(f.calls,['csrf',removed,'load'],'an unreadable state is not read or removed after the server\'s removal');assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. .*lokal wird nichts entfernt\./);}
+ {const f=panel({state:unreadable});assert.equal(await f.withdraw(item),kept);assert.deepEqual(f.calls,['csrf',removed,'load'],'an unreadable state is not read or removed after the server\'s removal');
+ const busy=Object.assign(new Error('Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.'),{code:'DEVICE'});
+ {const f=panel({discardFailure:busy});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load'],'a local failure after the server\'s removal is reported with it');}
+ {const f=panel({discardFailure:busy,loadFails:true});assert.equal(await f.withdraw(item),'DEVICE: Eigene Serververbindung deaktiviert. Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen. Ansicht nicht geladen.');}
+ {const f=panel({inspectFails:true});assert.equal(await f.withdraw(item),'STORAGE: Eigene Serververbindung deaktiviert. storage');assert.deepEqual(f.calls,['csrf',removed,'load'],'a failed read after the server\'s removal does not hide it');}assert.match(f.bodies[0],/^Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen\. .*lokal wird nichts entfernt\./);}
 });
 // The fingerprint those questions compare changes with every stored write, each part of the record on its own, and with
 // the browser endpoint. A state with a part that cannot be read or serialized, a subscription without an endpoint
@@ -545,7 +550,7 @@ test('the device fingerprint follows writes and the endpoint and reads as unread
 function pushRuntime(existing){
  const f=runtime('push-device.js',existing),locks=[],native=existing?.native||{current:null,fail:false,removed:[],gate:null,onUnsubscribe:null};
  const connection=endpoint=>({endpoint,async unsubscribe(){native.onUnsubscribe?.();if(native.gate)await native.gate;if(native.refuse)return false;const was=native.current;native.current=null;if(was)native.removed.push(was.endpoint);return Boolean(was);}});
- f.sandbox.navigator.serviceWorker.getRegistration=async()=>{if(native.fail)throw Error('native');return {pushManager:{getSubscription:async()=>native.current}};};
+ f.sandbox.navigator.serviceWorker.getRegistration=async()=>{native.onRead?.();if(native.fail)throw Error('native');return {pushManager:{getSubscription:async()=>native.current}};};
  if(existing?.webLocks)f.sandbox.navigator.locks=existing.webLocks;
  f.sandbox.addEventListener('household-push-lock',()=>locks.push('lock'));
  return {...f,locks,native,connection,webLocks:existing?.webLocks};
@@ -607,21 +612,70 @@ test('a device removal compares inside its clearing transaction, locks before th
   const f=pushRuntime(),{asked}=await pushQuestion(f);f.native.refuse=true;
   await assert.rejects(f.device.discard(asked),error=>error.code==='DEVICE');
   assert.equal(f.native.current.endpoint,'https://push.invalid/a');assert.deepEqual(f.locks,['lock']);}
+ // Found by review: a question asked about no connection is not answered with a full removal when a subscription
+ // appears after the removal read the connection, before its clear (as the review describes) or after it. The
+ // subscription stays, as the question did not show it, and the cleanup is reported incomplete.
+ for(const when of ['before the clear','after the clear']){
+  const f=pushRuntime(),{before,asked}=await pushQuestion(f,null),S=f.connection('https://push.invalid/s');
+  if(when==='after the clear')f.disk.afterNextCommit(()=>{f.native.current=S;});
+  else{const db=f.disk.indexedDB.open().result,original=db.transaction;let armed=true;db.transaction=function(names,mode){if(armed&&mode==='readwrite'){armed=false;f.native.current=S;}return original.call(this,names,mode);};}
+  await assert.rejects(f.device.discard(asked),error=>error.code==='DEVICE',when);
+  assert.notEqual(f.disk.raw().meta[0].epoch,before.epoch,when+': the asked record is cleared');assert.deepEqual(f.native.removed,[],when);assert.equal(f.native.current,S,when+': the subscription that appeared stays');
+ }
+ {// Nothing compared and still nothing: the removal is complete.
+  const f=pushRuntime(),{asked}=await pushQuestion(f,null);
+  assert.equal(await f.device.discard(asked),true);assert.equal(f.native.current,null);assert.deepEqual(f.locks,['lock']);}
 });
 // Removals and subscribes share one Web Lock across the browser's tabs. A removal holds it from reading the connection
 // again until the browser's unsubscribe settles, and one that finds it taken refuses instead of waiting.
-function webLocks(){let held=false;return {get held(){return held;},take(){held=true;},request(name,options,fn){assert.equal(name,'household-push-connection');assert.equal(options?.ifAvailable,true,'a taken lock refuses');if(held)return Promise.resolve().then(()=>fn(null));held=true;return Promise.resolve().then(()=>fn({name})).finally(()=>{held=false;});}};}
-test('a removal holds the connection lock until the browser answers, and a taken lock refuses',async()=>{
+function webLocks(){let held=false;return {get held(){return held;},take(){held=true;},free(){held=false;},request(name,options,fn){assert.equal(name,'household-push-connection');assert.equal(options?.ifAvailable,true,'a taken lock refuses');if(held)return Promise.resolve().then(()=>fn(null));held=true;return Promise.resolve().then(()=>fn({name})).finally(()=>{held=false;});}};}
+test('a removal holds the connection lock from its read until the browser answers, and a taken lock refuses it before anything changes',async()=>{
  const webLock=webLocks(),f=pushRuntime({webLocks:webLock}),{asked}=await pushQuestion(f),seen=[];let open;
- f.native.gate=new Promise(resolve=>{open=resolve;});f.native.onUnsubscribe=()=>seen.push(webLock.held);
+ f.native.onRead=()=>seen.push('read '+webLock.held);f.disk.afterNextCommit(()=>seen.push('clear '+webLock.held));
+ f.native.gate=new Promise(resolve=>{open=resolve;});f.native.onUnsubscribe=()=>seen.push('unsubscribe '+webLock.held);
  const first=f.device.discard(asked);
- await until(()=>seen.length===1);
- assert.deepEqual(seen,[true],'the unsubscribe runs under the lock');
- // Another tab removes the state it sees now: its release finds the lock taken and removes nothing.
- const g=pushRuntime({disk:f.disk,values:f.values,clock:f.clock,native:f.native,webLocks:webLock}),again=await g.device.fingerprint();
- await assert.rejects(g.device.discard(again),error=>error.code==='DEVICE');
- assert.equal(seen.length,1,'the tab that found the lock taken unsubscribes nothing');assert.equal(webLock.held,true,'the first removal still holds the lock');
+ await until(()=>seen.includes('unsubscribe true'));
+ assert.deepEqual(seen,['read true','clear true','read true','unsubscribe true'],'the read, the clear, the check and the unsubscribe run under the lock');
+ // Another tab removes the state it sees now: it finds the lock taken and refuses before it clears or locks anything.
+ const g=pushRuntime({disk:f.disk,values:f.values,clock:f.clock,native:f.native,webLocks:webLock}),again=await g.device.fingerprint(),stored=f.disk.raw().meta;
+ seen.length=0;
+ await assert.rejects(g.device.discard(again),error=>error.code==='DEVICE'&&error.message==='Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.');
+ assert.deepEqual(f.disk.raw().meta,stored,'the other tab clears nothing');assert.deepEqual(g.locks,[],'the other tab locks nothing');assert.deepEqual(seen,[],'the other tab reads and unsubscribes nothing');
+ assert.equal(webLock.held,true,'the first removal still holds the lock');
  open();assert.equal(await first,true);assert.deepEqual(f.native.removed,['https://push.invalid/a']);assert.equal(webLock.held,false,'the lock is released once the browser answered');
+});
+// The caller gets an answer after at most 20 s, while the lock stays held until the browser answers.
+test('a removal answers its caller after its bound and keeps the lock until the browser answers',async()=>{
+ const webLock=webLocks(),f=pushRuntime({webLocks:webLock}),{asked}=await pushQuestion(f),timers=[],realSet=f.sandbox.setTimeout;let open,unsubscribing=false;
+ f.sandbox.setTimeout=(fn,ms)=>{if(ms===20000){timers.push(fn);return 0;}return realSet(fn,ms);};
+ f.native.gate=new Promise(resolve=>{open=resolve;});f.native.onUnsubscribe=()=>{unsubscribing=true;};
+ const first=f.device.discard(asked);
+ await until(()=>unsubscribing);
+ assert.equal(timers.length,1,'the removal is bounded at 20 s for its caller');timers[0]();
+ await assert.rejects(first,error=>error.code==='DEVICE'&&error.message==='Gerätehinweise sind gesperrt; die vollständige lokale Bereinigung konnte nicht bestätigt werden. Erneut entfernen.');
+ assert.equal(webLock.held,true,'the lock stays held while the browser has not answered');
+ open();await until(()=>!webLock.held);assert.deepEqual(f.native.removed,['https://push.invalid/a']);
+});
+// connect releases a subscription it found stale after its subscribe under the same lock, only while it is current.
+test('a stale subscription is released under the connection lock and only while it is still the current one',async()=>{
+ const webLock=webLocks(),f=pushRuntime({webLocks:webLock}),{A}=await pushQuestion(f),seen=[],B=f.connection('https://push.invalid/b');
+ f.native.onUnsubscribe=()=>seen.push(webLock.held);
+ f.native.current=B;assert.equal(await f.device.release(A),false,'a replaced subscription is not removed');assert.equal(f.native.current,B);
+ f.native.current=A;webLock.take();
+ await assert.rejects(f.device.release(A),error=>error.code==='DEVICE');assert.equal(f.native.current,A,'a taken lock removes nothing');assert.deepEqual(seen,[]);
+ webLock.free();assert.equal(await f.device.release(A),true);assert.deepEqual(seen,[true]);assert.equal(f.native.current,null);
+});
+// A subscribe confirms its staged record under the lock: stage() wrote it, and nothing has replaced it since.
+test('a subscribe goes ahead only while its staged record is still the stored one',async()=>{
+ const own={user_id:id(1),household_id:id(2),session_scope:'a'.repeat(64),auth_scope:'b'.repeat(64)},key='c'.repeat(64),f=pushRuntime();await f.device.reset();
+ const ticket=await f.device.stage(own,key);assert.equal(await f.device.staged(ticket),true);
+ await writeRecord(f);assert.equal(await f.device.staged(ticket),false,'another tab\'s write replaces it');
+ const second=await f.device.stage(own,key);assert.equal(await f.device.staged(second),true);
+ f.disk.failNextRead();assert.equal(await f.device.staged(second),false,'a failed read counts as replaced');assert.equal(await f.device.staged(second),true);
+ assert.equal(await f.device.staged({...second,owner:{...own,auth_scope:'f'.repeat(64)}}),false,'another owner does not match');
+ assert.equal(await f.device.staged({...second,epoch:id(9)}),false,'another epoch does not match');
+ await f.device.reset();assert.equal(await f.device.staged(second),false,'a reset replaces it');
+ const third=await f.device.stage(own,key);assert.equal(await f.device.staged({...third,serial:third.serial-1}),false,'a ticket from before a lock-out does not match');
 });
 // reset() is the revocation path (sign-out, account switch, a refused session): it removes the connection without
 // waiting for the connection lock, which another tab may hold.
@@ -641,30 +695,34 @@ test('device notifications are offered only with Web Locks',()=>{
  }
 });
 // Found by review: the browser removes whichever subscription is current. A subscribe therefore holds the connection
-// lock until the browser answers, a late subscription is removed under it, and one found stale afterwards is released
-// only while it is still the current one.
+// lock until the browser answers. It subscribes only while its staged record is still the stored one, removes the new
+// subscription under the lock when that record was replaced meanwhile, and a subscription found stale afterwards is
+// released only while it is still the current one.
 test('a subscribe runs under the connection lock and a stale one is released only while current',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
  const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('try{'));
  assert.ok(start>=0&&stop>start,'connect and its subscribe exist');
  const key=Buffer.from([4,...Array(64).fill(7)]).toString('base64url');
- for(const when of ['fresh','during','during, not removed','after']){
-  const calls=[];let held=false;
-  const made={endpoint:'https://push.invalid/new',unsubscribe:async()=>{calls.push('unsubscribe '+(held?'locked':'unlocked'));if(when==='during, not removed')throw Error('push service');return true;}};
+ for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after']){
+  const calls=[],answers=when==='removed before'?[false]:when.startsWith('during')?[true,false]:[true,true];let held=false;
+  const made={endpoint:'https://push.invalid/new',unsubscribe:async()=>{calls.push('unsubscribe '+(held?'locked':'unlocked'));if(when==='during, not removed')throw Error('push service');return when!=='during, not confirmed';}};
   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
    fingerprint:async()=>'asked',inspect:async()=>null,nativeSubscription:async()=>null,stage:async()=>({serial:1}),bounded:promise=>promise,atob,
+   staged:async()=>{calls.push('staged '+(held?'locked':'unlocked'));return answers.shift();},
    U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
-   navigator:{serviceWorker:{ready:Promise.resolve({pushManager:{subscribe:async()=>{calls.push('subscribe '+(held?'locked':'unlocked'));if(when.startsWith('during'))context.serial=2;return made;}}})}},
+   navigator:{serviceWorker:{ready:Promise.resolve({pushManager:{subscribe:async()=>{calls.push('subscribe '+(held?'locked':'unlocked'));return made;}}})}},
    exclusive:async fn=>{held=true;try{return await fn();}finally{held=false;if(when==='after')context.serial=2;}},
    release:async subscription=>{calls.push('release '+subscription.endpoint);return true;}};
   vm.createContext(context);
   vm.runInContext(lines.slice(start,stop).join('\n')+'\n return subscription;}\nthis.connect=connect;',context);
   let outcome;try{outcome=(await context.connect('granted')).endpoint;}catch(error){outcome=error.code+': '+error.message;}
-  if(when==='fresh'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,['subscribe locked']);}
-  if(when==='during'){assert.equal(outcome,'STALE: Verspätete Browserverbindung wurde verworfen.');assert.deepEqual(calls,['subscribe locked','unsubscribe locked'],'a late subscription is removed under the lock');}
-  if(when==='during, not removed'){assert.equal(outcome,'DEVICE: Verspätete Browserverbindung konnte nicht entfernt werden.');assert.deepEqual(calls,['subscribe locked','unsubscribe locked'],'a late subscription that could not be removed is not reported as discarded');}
-  if(when==='after'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,['subscribe locked','release https://push.invalid/new'],'a stale subscription is released, not unsubscribed blindly');}
+  const checked=['staged locked','subscribe locked','staged locked'];
+  if(when==='fresh'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,checked,'the record is confirmed under the lock before and after the subscribe');}
+  if(when==='removed before'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,['staged locked'],'a record replaced before the subscribe subscribes nothing');}
+  if(when==='during'){assert.equal(outcome,'STALE: Verspätete Browserverbindung wurde verworfen.');assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a record replaced during the subscribe removes the new subscription under the lock');}
+  if(when.startsWith('during, not')){assert.equal(outcome,'DEVICE: Verspätete Browserverbindung konnte nicht entfernt werden.',when);assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a late subscription that was not removed is not reported as discarded');}
+  if(when==='after'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,[...checked,'release https://push.invalid/new'],'a stale subscription is released, not unsubscribed blindly');}
  }
 });
 

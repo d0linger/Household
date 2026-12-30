@@ -423,7 +423,7 @@ test('the created-user notice names the account of the request that succeeded', 
   };
   vm.createContext(context);
   vm.runInContext(read('internal/web/static/security-users.js'), context);
-  const send = name => { for (const handler of handlers['form:household:security-sending'] || []) handler({detail: new URLSearchParams({username: name})}); };
+  const send = name => { for (const handler of handlers['form:household:security-sending'] || []) handler({detail: {username: name}}); };
   const saved = () => { for (const handler of handlers['form:household:security-saved']) handler(); };
   send(' anna ');
   username.value = 'bert';
