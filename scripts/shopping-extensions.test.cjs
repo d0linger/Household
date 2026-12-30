@@ -837,7 +837,8 @@ test('a connect registers with its own ticket and names the listed revision',asy
 // Found by the hosted review of round 65 (part B): the status check confirms a registration still pending here only by
 // this device's server connection that addresses the browser's current subscription. One that addresses another
 // subscription, from a registration that replaced it, is not adopted, nor is any while the browser has none. The
-// confirmation names the device state the check read, so a revocation while the subscription is read refuses it.
+// confirmation names the device state the check read, so a revocation while the subscription is read refuses it, and
+// it looks the connection up in the latest list, so one that a reload meanwhile shows withdrawn is not adopted.
 test('a pending registration is confirmed only by the connection that addresses this browser subscription',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function recover('));
@@ -855,13 +856,14 @@ test('a pending registration is confirmed only by the connection that addresses 
   'disabled':{rows:[row(mine,{state:'disabled'})],expect:['load',missing]},
   'twice':{rows:[row(mine),row(mine,{id:id(8)})],expect:['load',missing]},
   'revoked during the check':{rows:[row(mine)],revoke:true,expect:['load','registered '+id(7)+' serial 1'],outcome:'STALE'},
+  'withdrawn during the check':{rows:[row(mine)],reloaded:[row(mine,{state:'disabled'})],expect:['load',missing]},
   'not pending':{rows:[row(mine)],local:{...pending,state:'registered'},expect:['load','status Aktuellen eigenen Gerätestand geladen. quiet']},
  };
- for(const [when,{rows,native=S,revoke=false,expect,outcome='done',local=pending}] of Object.entries(cases)){
+ for(const [when,{rows,native=S,revoke=false,reloaded=null,expect,outcome='done',local=pending}] of Object.entries(cases)){
   const calls=[];
   const page={serial:1,rows:[],status:(text,quiet)=>{calls.push('status '+text+(quiet?' quiet':''));},
    load:async()=>{calls.push('load');page.rows=rows;return local;},
-   nativeSubscription:async()=>{if(revoke)page.serial++;return native;},endpointDigest:P.endpointDigest,
+   nativeSubscription:async()=>{if(revoke)page.serial++;if(reloaded)page.rows=reloaded;return native;},endpointDigest:P.endpointDigest,
    registered:async(ticket,result)=>{calls.push('registered '+result.id+' serial '+ticket.serial);const {serial:_serial,...asked}=ticket;assert.deepEqual(asked,{epoch:local.epoch,revision:local.revision,device_id:device,owner,vapid_key_id:key},when);if(page.serial!==ticket.serial)throw Object.assign(new Error('stale'),{code:'STALE'});},
    _householdText_push_device_js:text=>text};
   vm.createContext(page);vm.runInContext(lines[start]+'\nthis.recover=recover;',page);
