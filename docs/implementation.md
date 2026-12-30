@@ -4779,3 +4779,30 @@ Checks:
 - Revert proof: with round 55's `pantry-scans.js`, the guard failed.
 - Not run locally: the browser checks and the local CodeRabbit review. Docker Desktop's engine is still down.
 - Gemini did not run.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 57 (2026-12-30)
+
+CodeRabbit's review of part B (#69, at 27f0964, covering rounds 55 and 56) raised one minor thread on DESIGN.md. The login heading uses `clamp(22px, 3vw, 26px)` (`.auth-card > .brand + h1`), not the 28px to 34px base title that the public-page sentence gave it. The finding is valid.
+
+Round 55 had checked that sentence only against the shared title rule. This time I checked every page that renders without a session, or during a required password change, against all stylesheets:
+
+- **Base title:** `h1{font-size:clamp(28px,3vw,34px)}` applies to:
+  - the required password change;
+  - the offline page;
+  - the scans and shopping offline shells;
+  - the not-found page that unknown addresses get without a session.
+
+  Each sets its `h1` without a wrapper that has its own size, and `<main class="public">` keeps the signed-in 40px rule off.
+- **Offline recipes shell:** it sets its title in `.page-heading`, which is 30px at 760px and below.
+- **Login:** both login steps put the heading directly after the logo link, so `.auth-card > .brand + h1` (22px to 26px) outranks `.auth-card h1`.
+- **Help and offline shells:** the help page needs a session. The offline shells render without one, because `offlinePage` loads no session.
+
+The sentence now names the public pages and states the two exceptions.
+
+Part A's head (eb9f47f, rounds 55 and 56) has not been reviewed yet. Its review follows within the hourly limit.
+
+Checks:
+
+- Passed: `npm test` (756 tests). No test reads that sentence, and the change is wording only.
+- Not run: the local CodeRabbit review, because Docker Desktop's engine is still down.
+- Gemini did not run.
