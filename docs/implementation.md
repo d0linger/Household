@@ -4665,3 +4665,36 @@ Checks:
 - The first browser run of the checkout check failed at its new step for a reason in the run itself: I had changed the message text after that run had built its server. A diagnostic rerun passed every condition, and the run listed above used one build.
 - Local CodeRabbit deep reviews (fresh) against 83d59d1: of c83a873 one finding, the reload gap above, fixed in 7b9c48b; of 7b9c48b no findings in the 7 changed files.
 - Gemini did not run.
+
+## Werkbank redesign: CodeRabbit follow-up on PR #69, round 53 (2026-12-30)
+
+CodeRabbit's follow-up review of part A (#68, at e95e31e, reviewing round 52) generated no actionable comments. Its Change Stack lists only earlier concerns, each already answered (see round 52). The follow-up review of part B (#69, at 300a03c) raised two minor comments: one as a thread, one in its review body only. Both were valid and are fixed. While checking the first one, I found a third gap in the same file, also fixed.
+
+- **Consumption booking, a refused repeat after an unclear answer:** DESIGN.md's review slip rule says that a refused repeat settles nothing about the first submission. The consumption booking did not follow it.
+  - Once a booking's answer was lost, a refused repeat unlocked the editor (403 after write permission was withdrawn, for example). A new review with a new key could then be built while the first booking was unresolved.
+  - The store checks write permission and the module generation before it looks up the saved posting, so the refusal says nothing about the first booking. The store refuses a second posting for the same cooking record (the proof lookup in `PostCookingStock`), so this was a gap in the lock rule, not a double consumption.
+  - The slip now stays, locked, and the repeat goes. "Aktuelle Chargenstände prüfen" stays available, and the message says "Die erste Übermittlung kann gespeichert sein. Prüfe die aktuellen Chargenstände, bevor du weitermachst."
+  - A reread that finds the booking saved shows its receipt. One that finds nothing saved releases editing, but only once the current state is shown: a lot read that fails before that keeps the lock and the reread.
+  - A refusal of a booking whose answer was not lost still unlocks editing at once, as before, because it is a definite answer.
+- **Consumption booking, a success answer that cannot be read:** this is the gap that round 52 closed for cooking.
+  - A booking answered 200 with `null` cleared its request and showed an empty receipt before it failed.
+  - The booking page's request helper now treats a success answer that is not an object like a body that does not parse. The booking stays unclear and keeps its request and key.
+  - Every success answer the booking page reads is an object: a built record, a page, or an object decoded from the database. That covers `PostCookingStock`, the booking preview and receipt, and the lot, priority, product and reference reads, so no valid answer is refused. Error answers are unchanged.
+- **DESIGN.md, CSV export:** the export sentence still said "only when the page has records". The template has shown the export on every collection page since d64ff5c, and the flows check pins it on a search without matches and on an empty later page. The sentence now says that the export always shows and covers the whole collection.
+- **Checked, no change:**
+  - The other review slips. Cooking finish: a refused repeat sets `needsRefresh`, which keeps the fieldsets disabled until the saved session loads. Purchase: round 52. Fuel save: any failure of the execute keeps the unclear panel and the operation key until the status query or the lock settles it. DESIGN.md's rule now names each flow's control, and says that fuel save keeps its panel.
+  - The other flows that repeat an unclear write:
+    - Chores keeps an operation that was ever unclear through a refused retry, and blocks new operations until it is checked.
+    - Today replaces the row's control with "Nicht bestätigt. Vielleicht schon gespeichert." and reloads.
+    - The shopping add keeps the unclear request, so a changed input is asked for first.
+    - A shopping check-off sets a state instead of adding a record.
+
+Checks:
+
+- Passed: `npm test` (755 tests), `go vet ./internal/web/`, `go test ./internal/web/`, `node scripts/check-localization.cjs`, `node scripts/build-localization.cjs --check` and `browser-cooking-stock-check` (43 checks, 5 axe scans; 38 before this round).
+- Revert proofs, each with one version of the booking page swapped in and the file restored afterwards:
+  - With round 52's booking page, the check failed at "A booking whose success answer cannot be read stays unclear and offers the same submission".
+  - With only the lock reverted, it failed at "A refused repeat of an unclear booking keeps the slip locked and asks for the current state".
+  - With the lock released as soon as the booking itself is read, it failed at "A reread that cannot finish keeps the booking locked and the reread available".
+- Local CodeRabbit deep review (fresh) of 9172d60 against 29bb766: no findings in the 5 changed files.
+- Gemini did not run.
