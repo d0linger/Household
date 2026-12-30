@@ -401,6 +401,12 @@ func TestShoppingPushKeepsAWithdrawnConnectionForTheStaleRegistrationWindow(t *t
 		}
 		return view
 	}
+	withdraw := func(view webpush.SubscriptionView) {
+		t.Helper()
+		if _, err := service.Disable(f.ctx, reader, view.ID, view.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stored := func(id string) int {
 		t.Helper()
 		var count int
@@ -419,13 +425,17 @@ func TestShoppingPushKeepsAWithdrawnConnectionForTheStaleRegistrationWindow(t *t
 			t.Fatal(err)
 		}
 	}
+	housekeeping := func() {
+		t.Helper()
+		if err := service.Housekeeping(f.ctx, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
 	in := shoppingPushInput(t, service)
 	connection := register(in)
-	if _, err := service.Disable(f.ctx, reader, connection.ID, connection.Revision); err != nil {
-		t.Fatal(err)
-	}
-	age(connection.ID, "created_at", "31 days")
-	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(connection.ID) != 1 {
+	withdraw(connection)
+	housekeeping()
+	if stored(connection.ID) != 1 {
 		t.Fatal("housekeeping deleted a connection withdrawn moments ago")
 	}
 	in.Replaces = &none
@@ -436,18 +446,37 @@ func TestShoppingPushKeepsAWithdrawnConnectionForTheStaleRegistrationWindow(t *t
 		t.Fatal("a refused registration changed the withdrawn connection")
 	}
 	age(connection.ID, "disabled_at", "9 minutes")
-	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(connection.ID) != 1 {
+	housekeeping()
+	if stored(connection.ID) != 1 {
 		t.Fatal("housekeeping deleted a connection withdrawn less than ten minutes ago")
 	}
 	age(connection.ID, "disabled_at", "1 minute 1 second")
-	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(connection.ID) != 0 {
+	housekeeping()
+	if stored(connection.ID) != 0 {
 		t.Fatal("housekeeping kept a connection withdrawn more than ten minutes ago")
 	}
 
-	recent, old := register(shoppingPushInput(t, service)), register(shoppingPushInput(t, service))
-	age(recent.ID, "created_at", "29 days")
-	age(old.ID, "created_at", "30 days 1 second")
-	if err := service.Housekeeping(f.ctx, 100); err != nil || stored(recent.ID) != 1 || stored(old.ID) != 0 {
+	// A registration more than 30 days old does not shorten the window. Moving created_at leaves the row unreadable,
+	// because its sealed registration time no longer matches, but housekeeping reads only active rows.
+	old := register(shoppingPushInput(t, service))
+	withdraw(old)
+	age(old.ID, "created_at", "31 days")
+	housekeeping()
+	if stored(old.ID) != 1 {
+		t.Fatal("housekeeping deleted a connection withdrawn moments ago because of its registration's age")
+	}
+	age(old.ID, "disabled_at", "10 minutes 1 second")
+	housekeeping()
+	if stored(old.ID) != 0 {
+		t.Fatal("housekeeping kept a connection withdrawn more than ten minutes ago")
+	}
+
+	// An active connection registered more than 30 days ago is deleted before housekeeping would read it, and a current
+	// one is kept.
+	current, expired := register(shoppingPushInput(t, service)), register(shoppingPushInput(t, service))
+	age(expired.ID, "created_at", "30 days 1 second")
+	housekeeping()
+	if stored(current.ID) != 1 || stored(expired.ID) != 0 {
 		t.Fatal("housekeeping did not delete exactly the active connection registered more than 30 days ago")
 	}
 }
