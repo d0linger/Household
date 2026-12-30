@@ -5,6 +5,7 @@ package web
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -127,7 +128,7 @@ func TestShoppingPushHTTPReaderRegistrationAndClosedBoundaries(t *testing.T) {
 		t.Fatal("actual reader registration did not return its committed connection")
 	}
 	var own, foreign webpush.Subscriptions
-	if err = json.Unmarshal(call(t, http.MethodGet, endpoint, token, "", "", http.StatusOK), &own); err != nil || len(own.Subscriptions) != 1 || own.Subscriptions[0].ID != accepted.ID || own.Subscriptions[0].Revision != accepted.Revision || len(accepted.Revision) != 64 {
+	if err = json.Unmarshal(call(t, http.MethodGet, endpoint, token, "", "", http.StatusOK), &own); err != nil || len(own.Subscriptions) != 1 || own.Subscriptions[0].ID != accepted.ID || own.Subscriptions[0].Revision != accepted.Revision || len(accepted.Revision) != 64 || own.Subscriptions[0].EndpointDigest != accepted.EndpointDigest || len(accepted.EndpointDigest) != 64 {
 		t.Fatal("actual own-device HTTP list does not match registration")
 	}
 	// The page listed no connection for this device, but one exists now: the registration is refused.
@@ -192,6 +193,12 @@ func TestShoppingPushOwnReaderDeviceEncryptionAndPrivacy(t *testing.T) {
 	list, err := service.Subscriptions(f.ctx, reader)
 	if err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].Revision != view.Revision {
 		t.Fatal("own connection not available at the revision its registration returned")
+	}
+	// The list names the endpoint by its digest alone: not the endpoint, and not the stored endpoint hash.
+	listed, _ := json.Marshal(list)
+	if list.Subscriptions[0].EndpointDigest != view.EndpointDigest || len(view.EndpointDigest) != 64 || view.EndpointDigest == hex.EncodeToString(hash) ||
+		bytes.Contains(listed, []byte(in.Subscription.Endpoint)) || bytes.Contains(listed, []byte(hex.EncodeToString(hash))) {
+		t.Fatal("own connection list does not name its endpoint by its digest alone")
 	}
 	st := f.app.Store.States()["shopping"]
 	if err = f.app.Store.SetModule(f.ctx, f.identity, "shopping", false, st.Version, value.UUID()); err != nil {
@@ -373,6 +380,104 @@ func TestShoppingPushRevisionsOrderWithdrawalsAndRegistrations(t *testing.T) {
 		if committed != 1 || refused != 1 {
 			t.Fatalf("round %d: %d committed and %d refused, want one of each", round, committed, refused)
 		}
+	}
+}
+
+// A withdrawn connection is kept, disabled, for ten minutes before housekeeping deletes it, however old its
+// registration, so a registration under way from a list that showed no connection for the device, decided before that
+// connection was registered and withdrawn, still finds it and is refused instead of creating it again. An active
+// connection is deleted once registered more than 30 days ago.
+func TestShoppingPushKeepsAWithdrawnConnectionForTheStaleRegistrationWindow(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	reader := shoppingTestMember(t, f, "push-retention-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+	none := ""
+	register := func(in webpush.RegisterInput) webpush.SubscriptionView {
+		t.Helper()
+		in.Replaces = &none
+		view, err := service.Register(f.ctx, reader, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	withdraw := func(view webpush.SubscriptionView) {
+		t.Helper()
+		if _, err := service.Disable(f.ctx, reader, view.ID, view.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func(id string) int {
+		t.Helper()
+		var count int
+		if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.push_subscriptions WHERE id=$1", id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	age := func(id, column, by string) {
+		t.Helper()
+		query := "UPDATE core.push_subscriptions SET disabled_at=disabled_at-$2::interval WHERE id=$1"
+		if column == "created_at" {
+			query = "UPDATE core.push_subscriptions SET created_at=created_at-$2::interval WHERE id=$1"
+		}
+		if _, err := f.owner.Exec(f.ctx, query, id, by); err != nil {
+			t.Fatal(err)
+		}
+	}
+	housekeeping := func() {
+		t.Helper()
+		if err := service.Housekeeping(f.ctx, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := shoppingPushInput(t, service)
+	connection := register(in)
+	withdraw(connection)
+	housekeeping()
+	if stored(connection.ID) != 1 {
+		t.Fatal("housekeeping deleted a connection withdrawn moments ago")
+	}
+	in.Replaces = &none
+	if _, err := service.Register(f.ctx, reader, in); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("a registration under way from before the connection created a withdrawn one again")
+	}
+	if list, err := service.Subscriptions(f.ctx, reader); err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].State != "disabled" {
+		t.Fatal("a refused registration changed the withdrawn connection")
+	}
+	age(connection.ID, "disabled_at", "9 minutes")
+	housekeeping()
+	if stored(connection.ID) != 1 {
+		t.Fatal("housekeeping deleted a connection withdrawn less than ten minutes ago")
+	}
+	age(connection.ID, "disabled_at", "1 minute 1 second")
+	housekeeping()
+	if stored(connection.ID) != 0 {
+		t.Fatal("housekeeping kept a connection withdrawn more than ten minutes ago")
+	}
+
+	// A registration more than 30 days old does not shorten the window. Moving created_at leaves the row unreadable,
+	// because its sealed registration time no longer matches, but housekeeping reads only active rows.
+	old := register(shoppingPushInput(t, service))
+	withdraw(old)
+	age(old.ID, "created_at", "31 days")
+	housekeeping()
+	if stored(old.ID) != 1 {
+		t.Fatal("housekeeping deleted a connection withdrawn moments ago because of its registration's age")
+	}
+	age(old.ID, "disabled_at", "10 minutes 1 second")
+	housekeeping()
+	if stored(old.ID) != 0 {
+		t.Fatal("housekeeping kept a connection withdrawn more than ten minutes ago")
+	}
+
+	// An active connection registered more than 30 days ago is deleted before housekeeping would read it, and a current
+	// one is kept.
+	current, expired := register(shoppingPushInput(t, service)), register(shoppingPushInput(t, service))
+	age(expired.ID, "created_at", "30 days 1 second")
+	housekeeping()
+	if stored(current.ID) != 1 || stored(expired.ID) != 0 {
+		t.Fatal("housekeeping did not delete exactly the active connection registered more than 30 days ago")
 	}
 }
 

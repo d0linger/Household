@@ -65,11 +65,22 @@ test('Push uses independent Core scope and strips Native expirationTime and unkn
  // A registration names the revision of the device's connection as the list showed it, '' where it showed none.
  assert.equal(P.subscriptionBody(id(3),key,native,'e'.repeat(64)).replaces,'e'.repeat(64));
  for(const replaces of [undefined,null,'E'.repeat(64),'e'.repeat(63),1])assert.throws(()=>P.subscriptionBody(id(3),key,native,replaces),/unvollständige Angaben/);
- // A listed connection carries the revision that a withdrawal and a registration name.
- const row={id:id(7),device_id:id(3),state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'e'.repeat(64)},{revision:_omitted,...unrevised}=row;
- assert.equal(P.receipt(row),row);assert.throws(()=>P.receipt(unrevised));
+ // A listed connection carries the revision that a withdrawal and a registration name, and the digest of the browser
+ // subscription it addresses.
+ const row={id:id(7),device_id:id(3),state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'e'.repeat(64),endpoint_digest:'d'.repeat(64)},{revision:_omitted,...unrevised}=row,{endpoint_digest:_undigested,...undigested}=row;
+ assert.equal(P.receipt(row),row);assert.throws(()=>P.receipt(unrevised));assert.throws(()=>P.receipt(undigested));
+ for(const endpoint_digest of [undefined,null,'','D'.repeat(64),'d'.repeat(63)])assert.throws(()=>P.receipt({...row,endpoint_digest}),/nicht vollständig lesbar/);
  for(const revision of [undefined,'','E'.repeat(64),'e'.repeat(65)])assert.throws(()=>P.receipt({...row,revision}),/nicht vollständig lesbar/);assert.equal(P.same(own,{...own,auth_scope:'b'.repeat(64)}),false);
  assert.equal(P.permissionState(true,'granted'),'granted');assert.equal(P.permissionState(true,'denied'),'denied');assert.equal(P.permissionState(false,'granted'),'unsupported');
+});
+// A listed connection names the browser subscription it addresses as Core Push names it (endpointDigest in
+// internal/webpush, whose test checks the same value): over the canonical endpoint, so the host's case and a default
+// port do not change it. An endpoint Core Push refuses names none.
+test('a listed connection is matched to the browser subscription by the digest Core Push names it by',async()=>{
+ const want='5a77f474dfc27317612e172184dd6edbd3f0344b5244f297c6f21f15d63f041e';
+ for(const endpoint of ['https://fcm.googleapis.com/fcm/send/AbC?x=1','HTTPS://FCM.GoogleAPIs.com:443/fcm/send/AbC?x=1'])assert.equal(await P.endpointDigest(endpoint),want,endpoint);
+ assert.notEqual(await P.endpointDigest('https://fcm.googleapis.com/fcm/send/abc?x=1'),want,'the path keeps its case');
+ for(const endpoint of [undefined,'','http://fcm.googleapis.com/fcm/send/AbC','https://fcm.googleapis.com:8443/fcm/send/AbC','https://user@fcm.googleapis.com/fcm/send/AbC','https://fcm.googleapis.com/fcm/send/AbC#x'])assert.equal(await P.endpointDigest(endpoint),null,String(endpoint));
 });
 test('Push metadata contains no endpoint or receiver key and registered is distinct from server delivery',()=>{
  const row={schema:1,key:'device',epoch:id(4),revision:1,device_id:id(5),owner:{user_id:id(1),household_id:id(2),session_scope:'a'.repeat(64),auth_scope:'b'.repeat(64)},subscription_id:id(6),vapid_key_id:'c'.repeat(64),registered_at:new Date(now).toISOString(),state:'registered'};P.metadata(row);
@@ -465,7 +476,7 @@ test('a device change during the replace question cancels the replacement',async
 test('the reconnect question discards only the state it was asked about',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
- const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('const pendingTicket=await stage('));
+ const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('const admitted=serial,'));
  assert.ok(start>=0&&stop>start,'connect and its reconnect branch exist');
  for(const refused of [false,true]){
   const calls=[];
@@ -694,6 +705,24 @@ test('a subscribe goes ahead only while its staged record is still the stored on
  await f.device.reset();assert.equal(await f.device.staged(second),false,'a reset replaces it');
  const third=await f.device.stage(own,key);assert.equal(await f.device.staged({...third,serial:third.serial-1}),false,'a ticket from before a lock-out does not match');
 });
+// Found by the hosted review of round 65: a registration's local confirmation checks the staged record again inside its
+// transaction. A reset, another tab's write, a lock-out, another epoch or another owner since stage() refuses it and
+// leaves the stored record as it is; only an unchanged ticket marks the record registered.
+test('a registration is confirmed locally only while its staged record is still the stored one',async()=>{
+ const own={user_id:id(1),household_id:id(2),session_scope:'a'.repeat(64),auth_scope:'b'.repeat(64)},key='c'.repeat(64),f=pushRuntime();await f.device.reset();
+ const result=ticket=>({id:id(7),device_id:ticket.device_id,state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'b'.repeat(64),endpoint_digest:'d'.repeat(64)});
+ const refused=async(ticket,why)=>{const before=f.disk.raw();await assert.rejects(f.device.registered(ticket,result(ticket)),error=>error.code==='STALE',why);assert.deepEqual(f.disk.raw(),before,why+': the stored record is unchanged');};
+ const ticket=await f.device.stage(own,key);assert.equal(f.disk.raw().meta[0].state,'pending');
+ await f.device.registered(ticket,result(ticket));
+ const [confirmed]=f.disk.raw().meta;assert.equal(confirmed.state,'registered');assert.equal(confirmed.subscription_id,id(7));
+ const second=await f.device.stage(own,key);await f.device.reset();await refused(second,'a reset before the confirmation');
+ const third=await f.device.stage(own,key);await writeRecord(f);await refused(third,'another tab\'s write');
+ const fourth=await f.device.stage(own,key);
+ await refused({...fourth,serial:fourth.serial-1},'a ticket from before a lock-out');
+ await refused({...fourth,epoch:id(9)},'another epoch');
+ await refused({...fourth,owner:{...own,auth_scope:'f'.repeat(64)}},'another owner');
+ await f.device.registered(fourth,result(fourth));assert.equal(f.disk.raw().meta[0].state,'registered','the unchanged ticket is confirmed');
+});
 // reset() is the revocation path (sign-out, account switch, a refused session): it removes the connection without
 // waiting for the connection lock, which another tab may hold.
 test('a reset revokes without waiting for the connection lock',async()=>{
@@ -721,29 +750,36 @@ test('device notifications are offered only with Web Locks',()=>{
 // Found by the hosted review of round 64: a revocation (invalidate(): the serial moves, and until round 65 the page's
 // lock listener also cleared the shared ticket) after the hold, of a subscription made or adopted, or during the locked
 // re-read of an adopted one, releases it while it is still current and ends with STALE, not with a TypeError.
+// Found by the hosted review of round 65: the record is staged in the same hold, so a connect refused the lock stages
+// nothing. The hold stages only under the serial read where the record was staged before (until round 65, before the
+// hold): a revocation before the hold stops the connect before anything is written, and a reconnect's own discard,
+// which revokes as well, comes before that read.
 test('a connect settles its subscription under the connection lock and a stale one is released only while current',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
  const stop=lines.findIndex((line,index)=>index>start&&line.trimStart().startsWith('try{'));
  assert.ok(start>=0&&stop>start,'connect and its subscribe exist');
  const key=Buffer.from([4,...Array(64).fill(7)]).toString('base64url'),S={endpoint:'https://push.invalid/s'};
- for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after','appeared','reused','reused, gone','reused, replaced','reused, removed before','reused, after','reused, revoked during the read']){
+ for(const when of ['fresh','removed before','during','during, not removed','during, not confirmed','after','appeared','reused','reused, gone','reused, replaced','reused, removed before','reused, after','reused, revoked during the read','refused','revoked before the hold','reconnected']){
   const calls=[],answers=when.endsWith('removed before')?[false]:when.startsWith('during')?[true,false]:[true,true];let held=false;
-  const reads=when==='appeared'?[null,S]:when==='reused'||when==='reused, after'||when==='reused, revoked during the read'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S]:[null,null];
+  const reads=when==='reconnected'?[S,null]:when==='appeared'?[null,S]:when==='reused'||when==='reused, after'||when==='reused, revoked during the read'?[S,S]:when==='reused, gone'?[S,null]:when==='reused, replaced'?[S,{endpoint:'https://push.invalid/other'}]:when==='reused, removed before'?[S]:[null,null];
   const made={endpoint:'https://push.invalid/new',unsubscribe:async()=>{calls.push('unsubscribe '+(held?'locked':'unlocked'));if(when==='during, not removed')throw Error('push service');return when!=='during, not confirmed';}};
   const revoke=()=>{context.serial++;context.ticket=null;};
-  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
-   fingerprint:async()=>'asked',inspect:async()=>when.startsWith('reused')?{owner:{u:1},vapid_key_id:'k1'}:null,stage:async()=>({serial:1}),bounded:promise=>promise,atob,
+  const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],listedAt:Date.now(),status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+   fingerprint:async()=>'asked',inspect:async()=>when.startsWith('reused')?{owner:{u:1},vapid_key_id:'k1'}:when==='reconnected'?{owner:false,vapid_key_id:'old'}:null,bounded:promise=>promise,atob,
+   stage:async()=>{calls.push('stage '+(held?'locked':'unlocked'));return {serial:context.serial};},
+   HouseholdConfirm:async()=>{calls.push('confirm');return true;},discard:async()=>{calls.push('discard');context.serial++;return true;},
    nativeSubscription:async()=>{calls.push('read '+(held?'locked':'unlocked'));if(held&&when==='reused, revoked during the read')revoke();return reads.shift()??null;},
    staged:async()=>{calls.push('staged '+(held?'locked':'unlocked'));return answers.shift();},
    U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
    navigator:{serviceWorker:{ready:Promise.resolve({pushManager:{subscribe:async()=>{calls.push('subscribe '+(held?'locked':'unlocked'));return made;}}})}},
-   exclusive:async fn=>{held=true;try{return await fn();}finally{held=false;if(when==='after'||when==='reused, after')revoke();}},
+   exclusive:async fn=>{if(when==='refused')throw Object.assign(new Error('Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.'),{code:'DEVICE'});if(when==='revoked before the hold')revoke();
+    held=true;try{return await fn();}finally{held=false;if(when==='after'||when==='reused, after')revoke();}},
    release:async subscription=>{calls.push('release '+subscription.endpoint);return true;}};
   vm.createContext(context);
   vm.runInContext(lines.slice(start,stop).join('\n')+'\n return subscription;}\nthis.connect=connect;',context);
   let outcome;try{outcome=(await context.connect('granted')).endpoint;}catch(error){outcome=error.code+': '+error.message;}
-  const before=['read unlocked','staged locked'],read=[...before,'read locked'],checked=[...read,'subscribe locked','staged locked'];
+  const before=['read unlocked','stage locked','staged locked'],read=[...before,'read locked'],checked=[...read,'subscribe locked','staged locked'];
   if(when==='fresh'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,checked,'the record is confirmed and the subscription read again under the lock before the subscribe, and the record after it');}
   if(when==='removed before'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,before,'a record replaced before the subscribe subscribes nothing');}
   if(when==='appeared'){assert.equal(outcome,'STALE: Gerätestand wurde geändert.');assert.deepEqual(calls,read,'a subscription that appeared since the first read is not subscribed over');}
@@ -753,6 +789,9 @@ test('a connect settles its subscription under the connection lock and a stale o
   if(when==='during'){assert.equal(outcome,'STALE: Verspätete Browserverbindung wurde verworfen.');assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a record replaced during the subscribe removes the new subscription under the lock');}
   if(when.startsWith('during, not')){assert.equal(outcome,'DEVICE: Verspätete Browserverbindung konnte nicht entfernt werden.',when);assert.deepEqual(calls,[...checked,'unsubscribe locked'],'a late subscription that was not removed is not reported as discarded');}
   if(when==='after'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,[...checked,'release https://push.invalid/new'],'a stale subscription is released, not unsubscribed blindly');}
+  if(when==='refused'){assert.equal(outcome,'DEVICE: Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.');assert.deepEqual(calls,['read unlocked'],'a connect refused the lock stages nothing');}
+  if(when==='revoked before the hold'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.');assert.deepEqual(calls,['read unlocked'],'a revocation before the hold stops the connect before its record is staged');}
+  if(when==='reconnected'){assert.equal(outcome,'https://push.invalid/new');assert.deepEqual(calls,['read unlocked','confirm','discard',...checked.slice(1)],'the reconnect\'s own discard does not stop the connect it belongs to');}
   if(when==='reused, after'||when==='reused, revoked during the read'){assert.equal(outcome,'STALE: Gerätefreigabe wurde inzwischen aufgehoben.',when);assert.deepEqual(calls,[...read,'release '+S.endpoint],'an adopted subscription is released after a revocation while it is still current');}
  }
 });
@@ -762,6 +801,8 @@ test('a connect settles its subscription under the connection lock and a stale o
 // cleared the shared ticket), and the local confirmation then refuses with STALE instead of failing on a cleared ticket.
 // The request names the revision of this device's connection as the list showed it ('' where it showed none), so the
 // server refuses it once a withdrawal or another registration changed that connection meanwhile.
+// Found by the local review of round 66: the page's timers do not run while it or the device sleeps, so the request
+// leaves only within two minutes of its list by the wall clock; Core Push keeps a withdrawn connection for ten.
 test('a connect registers with its own ticket and names the listed revision',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
@@ -772,10 +813,12 @@ test('a connect registers with its own ticket and names the listed revision',asy
  const uncertain='status Registrierungsausgang ungewiss. Dieselbe Gerätekennung bleibt erhalten; aktuellen Status prüfen statt neue Verbindung anlegen.';
  const registeredStatus='status Eigene Geräteverbindung am Server registriert. Eine spätere Anzeige ist damit noch nicht bestätigt.';
  const posted='POST /api/v1/core/push/subscriptions',context='GET /api/v1/core/push/context';
- for(const when of ['none listed','listed','listed twice','revoked during the request','refused']){
+ const outdated='STALE: Geräteübersicht ist veraltet. Es wurde nichts registriert; erneut verbinden.';
+ for(const when of ['none listed','listed','listed twice','revoked during the request','refused','listed a while ago','listed long ago','listed in the future']){
   const calls=[],bodies=[],other={device_id:id(6),revision:'f'.repeat(64)};
   const rows=when==='listed'?[other,{device_id:device,revision}]:when==='listed twice'?[{device_id:device,revision},{device_id:device,revision:'d'.repeat(64)}]:[other];
-  const page={current:{state:'ready',context:owner,vapid_key_id:key,application_server_key:'unused'},ticket:null,serial:1,rows,
+  const listedAt=Date.now()+({'listed a while ago':-110000,'listed long ago':-121000,'listed in the future':60000}[when]??0);
+  const page={current:{state:'ready',context:owner,vapid_key_id:key,application_server_key:'unused'},ticket:null,serial:1,rows,listedAt,
    status:text=>{calls.push('status '+text);},load:async()=>{calls.push('load');},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,core:value=>value,
    fingerprint:async()=>'asked',inspect:async()=>({owner,vapid_key_id:key}),nativeSubscription:async()=>S,
    stage:async()=>{const ticket={serial:page.serial,device_id:device,vapid_key_id:key,owner};page.ticket=ticket;return ticket;},
@@ -784,14 +827,53 @@ test('a connect registers with its own ticket and names the listed revision',asy
    read:async(url,options={})=>{calls.push((options.method||'GET')+' '+url);if(options.method!=='POST')return {context:owner,vapid_key_id:key};bodies.push(options.body);
     if(when==='refused')throw Object.assign(new Error('inzwischen geändert; bitte neu laden und prüfen'),{code:'HTTP',status:409});
     if(when==='revoked during the request'){page.serial++;page.ticket=null;}
-    return {id:id(7),device_id:device,state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'b'.repeat(64)};},
+    return {id:id(7),device_id:device,state:'registered',vapid_key_id:key,registered_at:new Date(now).toISOString(),revision:'b'.repeat(64),endpoint_digest:'d'.repeat(64)};},
    registered:async(ticket,result)=>{calls.push('registered '+result.id);if(page.serial!==ticket.serial)throw Object.assign(new Error('Gerätefreigabe wurde während der Anfrage geändert. Aktuellen Status prüfen.'),{code:'STALE'});}};
   vm.createContext(page);vm.runInContext(lines.slice(start,stop).join('\n')+'\nthis.connect=connect;',page);
   let outcome='done';try{await page.connect('granted');}catch(error){outcome=error.code+': '+error.message;}
-  if(when==='none listed'||when==='listed'){assert.equal(outcome,'done',when);assert.equal(bodies[0].replaces,when==='listed'?revision:'',when);assert.equal(bodies[0].device_id,device);assert.deepEqual(calls,['load',posted,context,'registered '+id(7),'load',registeredStatus]);}
+  if(when==='listed long ago'||when==='listed in the future'){assert.equal(outcome,outdated,when);assert.deepEqual(calls,['load'],when+': nothing is registered');}
+  if(when==='none listed'||when==='listed'||when==='listed a while ago'){assert.equal(outcome,'done',when);assert.equal(bodies[0].replaces,when==='listed'?revision:'',when);assert.equal(bodies[0].device_id,device);assert.deepEqual(calls,['load',posted,context,'registered '+id(7),'load',registeredStatus]);}
   if(when==='listed twice'){assert.equal(outcome,'FORMAT: Serververbindung ist nicht vollständig lesbar.');assert.deepEqual(calls,['load'],'an ambiguous list registers nothing');}
   if(when==='revoked during the request'){assert.equal(outcome,'STALE: Gerätefreigabe wurde während der Anfrage geändert. Aktuellen Status prüfen.');assert.deepEqual(calls,['load',posted,context,'registered '+id(7),uncertain]);}
   if(when==='refused'){assert.equal(outcome,'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.equal(bodies[0].replaces,'');assert.deepEqual(calls,['load',posted,uncertain],'a refused registration confirms nothing locally');}
+ }
+});
+
+// Found by the hosted review of round 65 (part B): the status check confirms a registration still pending here only by
+// this device's server connection that addresses the browser's current subscription. One that addresses another
+// subscription, from a registration that replaced it, is not adopted, nor is any while the browser has none. The
+// confirmation names the device state the check read, so a revocation while the subscription is read refuses it, and
+// it looks the connection up in the latest list, so one that a reload meanwhile shows withdrawn is not adopted.
+test('a pending registration is confirmed only by the connection that addresses this browser subscription',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
+ const start=lines.findIndex(line=>line.trimStart().startsWith('async function recover('));
+ assert.ok(start>=0,'recover exists');
+ const S={endpoint:'https://fcm.googleapis.com/fcm/send/current'},device=id(5),key='c'.repeat(64),owner={u:1};
+ const mine=await P.endpointDigest(S.endpoint),theirs=await P.endpointDigest('https://fcm.googleapis.com/fcm/send/replaced');
+ const pending={state:'pending',epoch:id(4),revision:3,device_id:device,owner,vapid_key_id:key};
+ const row=(digest,extra={})=>({id:id(7),device_id:device,state:'registered',vapid_key_id:key,endpoint_digest:digest,...extra});
+ const found='status Dieselbe eigene Geräteverbindung am Server gefunden.',missing='status Keine passende bestätigte Verbindung gefunden. Nur ausdrücklich erneut verbinden oder entfernen.';
+ const cases={
+  'this subscription':{rows:[row(mine)],expect:['load','registered '+id(7)+' serial 1','load',found]},
+  'another subscription':{rows:[row(theirs)],expect:['load',missing]},
+  'no subscription':{rows:[row(mine)],native:null,expect:['load',missing]},
+  'another device':{rows:[row(mine,{device_id:id(6)})],expect:['load',missing]},
+  'disabled':{rows:[row(mine,{state:'disabled'})],expect:['load',missing]},
+  'twice':{rows:[row(mine),row(mine,{id:id(8)})],expect:['load',missing]},
+  'revoked during the check':{rows:[row(mine)],revoke:true,expect:['load','registered '+id(7)+' serial 1'],outcome:'STALE'},
+  'withdrawn during the check':{rows:[row(mine)],reloaded:[row(mine,{state:'disabled'})],expect:['load',missing]},
+  'not pending':{rows:[row(mine)],local:{...pending,state:'registered'},expect:['load','status Aktuellen eigenen Gerätestand geladen. quiet']},
+ };
+ for(const [when,{rows,native=S,revoke=false,reloaded=null,expect,outcome='done',local=pending}] of Object.entries(cases)){
+  const calls=[];
+  const page={serial:1,rows:[],status:(text,quiet)=>{calls.push('status '+text+(quiet?' quiet':''));},
+   load:async()=>{calls.push('load');page.rows=rows;return local;},
+   nativeSubscription:async()=>{if(revoke)page.serial++;if(reloaded)page.rows=reloaded;return native;},endpointDigest:P.endpointDigest,
+   registered:async(ticket,result)=>{calls.push('registered '+result.id+' serial '+ticket.serial);const {serial:_serial,...asked}=ticket;assert.deepEqual(asked,{epoch:local.epoch,revision:local.revision,device_id:device,owner,vapid_key_id:key},when);if(page.serial!==ticket.serial)throw Object.assign(new Error('stale'),{code:'STALE'});},
+   _householdText_push_device_js:text=>text};
+  vm.createContext(page);vm.runInContext(lines[start]+'\nthis.recover=recover;',page);
+  let actual='done';try{await page.recover();}catch(error){actual=error.code;}
+  assert.equal(actual,outcome,when);assert.deepEqual(calls,expect,when);
  }
 });
 
@@ -800,6 +882,8 @@ test('a connect registers with its own ticket and names the listed revision',asy
 // what is current after it; and a tab that read no subscription never subscribes over one another tab made since,
 // because the browser would return that one and the tab could then remove a subscription it did not make. Two tabs
 // share the browser's subscription, the stored record and the lock.
+// Found by the hosted review of round 65: staging takes the lock as well, so a newer tab refused the lock leaves the
+// older tab's record as it is, and the older tab keeps the subscription it made.
 test('a tab never removes a subscription another tab made or adopted',async()=>{
  const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n');
  const start=lines.findIndex(line=>line.trimStart().startsWith('async function connect('));
@@ -810,7 +894,7 @@ test('a tab never removes a subscription another tab made or adopted',async()=>{
   const shared={locked:false,current:null,revision:0,removed:[],subscribes:0};
   const S={endpoint:'https://push.invalid/s',unsubscribe:async()=>{if(shared.current!==S)return false;shared.current=null;shared.removed.push(S.endpoint);return true;}};
   const tab=({gate,reads,during}={})=>{
-   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
+   const context={current:{state:'ready',context:{u:1},vapid_key_id:'k1',application_server_key:key},ticket:null,serial:1,rows:[],listedAt:Date.now(),status:()=>{},load:async()=>{},csrf:async()=>{},scope:c=>c,same:(a,b)=>a===b,
     fingerprint:async()=>'asked',inspect:async()=>({owner:{u:1},vapid_key_id:'k1'}),nativeSubscription:async()=>reads?.length?reads.shift():shared.current,
     stage:async()=>({serial:1,revision:++shared.revision}),staged:async ticket=>ticket.revision===shared.revision,bounded:promise=>promise,atob,
     U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,
@@ -822,13 +906,21 @@ test('a tab never removes a subscription another tab made or adopted',async()=>{
   };
   return {shared,S,tab};
  }
- {// A newer tab reads the subscription an older tab is still making and stages over its record. It adopts nothing while
-  // the older tab holds the lock; the older tab then finds its record replaced and removes the subscription it made.
-  const {shared,tab}=browser();let open;const older=tab({gate:new Promise(resolve=>{open=resolve;})});
+ {// A newer tab reads the subscription an older tab is still making. It is refused the lock before it stages anything,
+  // so the older tab keeps its record and the subscription it made (until round 65 the newer tab staged over that
+  // record first, and the older tab then removed its own subscription).
+  const {shared,S,tab}=browser();let open;const older=tab({gate:new Promise(resolve=>{open=resolve;})});
   await until(()=>shared.current!==null);
   assert.equal(await tab(),'DEVICE: busy','the newer tab adopts nothing while the older one holds the lock');
-  open();assert.equal(await older,'STALE: Verspätete Browserverbindung wurde verworfen.');
-  assert.equal(shared.current,null);assert.equal(shared.subscribes,1);
+  assert.equal(shared.revision,1,'the refused tab stages nothing');
+  open();assert.equal(await older,S.endpoint,'the older tab keeps the subscription it made');
+  assert.equal(shared.current,S);assert.deepEqual(shared.removed,[]);assert.equal(shared.subscribes,1);
+ }
+ {// A removal or a reset that replaces the record during the subscribe still has the hold remove the subscription it
+  // made, before the lock is released.
+  const {shared,S,tab}=browser();
+  assert.equal(await tab({during:()=>{shared.revision++;}}),'STALE: Verspätete Browserverbindung wurde verworfen.');
+  assert.equal(shared.current,null);assert.deepEqual(shared.removed,[S.endpoint]);assert.equal(shared.subscribes,1);
  }
  {// Once the older tab kept the subscription it made, the newer tab adopts it under the lock and it stays.
   const {shared,S,tab}=browser();assert.equal(await tab(),S.endpoint,'the older tab makes and keeps its subscription');

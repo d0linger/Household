@@ -75,6 +75,13 @@ func connectionRevision(rid string, created time.Time, disabled *time.Time) stri
 	return hex.EncodeToString(sum[:])
 }
 
+// endpointDigest names the canonical endpoint a connection addresses, as a page computes it from its current browser
+// subscription: SHA-256 over a purpose label, a zero byte and the endpoint, so it differs from the stored endpoint hash.
+func endpointDigest(endpoint string) string {
+	sum := sha256.Sum256([]byte("webpush-endpoint-match-v1\x00" + endpoint))
+	return hex.EncodeToString(sum[:])
+}
+
 func equalBytes(a, b []byte) bool {
 	if len(a) != len(b) {
 		return false
@@ -163,7 +170,7 @@ func (s *Service) Subscriptions(ctx context.Context, id auth.Identity) (Subscrip
 				state = "expired"
 			}
 		}
-		result.Subscriptions = append(result.Subscriptions, SubscriptionView{ID: row.id, DeviceID: data.DeviceID, State: state, VAPIDKeyID: data.VAPIDKeyID, RegisteredAt: data.RegisteredAt, Revision: connectionRevision(row.id, row.created, row.disabled)})
+		result.Subscriptions = append(result.Subscriptions, SubscriptionView{ID: row.id, DeviceID: data.DeviceID, State: state, VAPIDKeyID: data.VAPIDKeyID, RegisteredAt: data.RegisteredAt, Revision: connectionRevision(row.id, row.created, row.disabled), EndpointDigest: endpointDigest(data.Subscription.Endpoint)})
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Subscriptions{}, err
@@ -324,7 +331,7 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	if err = tx.Commit(ctx); err != nil {
 		return SubscriptionView{}, err
 	}
-	return SubscriptionView{ID: rid, DeviceID: in.DeviceID, State: "registered", VAPIDKeyID: s.vapidID, RegisteredAt: now, Revision: connectionRevision(rid, now, nil)}, nil
+	return SubscriptionView{ID: rid, DeviceID: in.DeviceID, State: "registered", VAPIDKeyID: s.vapidID, RegisteredAt: now, Revision: connectionRevision(rid, now, nil), EndpointDigest: endpointDigest(in.Subscription.Endpoint)}, nil
 }
 
 // Disable withdraws the owner's connection rid only while it is still at revision, the state the withdrawal was asked
