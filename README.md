@@ -34,22 +34,41 @@ data, and Docker Compose runs it. One installation serves one household.
 <tr>
 <td align="center"><b>Today</b></td>
 <td align="center"><b>Shopping</b></td>
-<td align="center"><b>Cookbook</b></td>
-<td align="center"><b>Tasks</b></td>
+<td align="center"><b>Cooking</b></td>
+<td align="center"><b>Review slip</b></td>
 </tr>
 <tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/today-m-dark.webp"><img alt="Today on a phone: task progress, personal tasks and the next shopping items" src="docs/img/today-m-light.webp" width="200"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/shopping-m-dark.webp"><img alt="Shopping list with progress, quick add and shopping mode" src="docs/img/shopping-m-light.webp" width="200"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/cookbook-m-dark.webp"><img alt="Cookbook with recipe cards, search and import review" src="docs/img/cookbook-m-light.webp" width="200"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/tasks-m-dark.webp"><img alt="Today's chores for the signed-in member with due times" src="docs/img/tasks-m-light.webp" width="200"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/today-m-dark.webp"><img alt="Today on a phone: task progress, the recipe being cooked and the next shopping items" src="docs/img/today-m-light.webp" width="200"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/shopping-m-dark.webp"><img alt="Shopping list in shopping mode: checked-off cherry tomatoes stay in place with an Undo button" src="docs/img/shopping-m-light.webp" width="200"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/cooking-m-dark.webp"><img alt="Cooking step 3 of 4 in large type on a dark surface, with a button for its 15-minute timer" src="docs/img/cooking-m-light.webp" width="200"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/refuelling-m-dark.webp"><img alt="Review slip for a refuelling: every value is listed before anything is saved" src="docs/img/refuelling-m-light.webp" width="200"></picture></td>
 </tr>
 </table>
 
-<p align="center"><b>Today</b>: personal tasks, the active shopping list, today's meal and the financial summary on one page</p>
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/today-dark.webp"><img alt="Desktop Today page with tasks, shopping list, meal of the day and finances" src="docs/img/today-light.webp" width="760"></picture></p>
+<p align="center"><b>Today</b>: what is in progress and your tasks on the left; notifications, today's meals and finances on the right</p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/today-dark.webp"><img alt="Desktop Today page with cooking and shopping in progress, tasks that can be completed in place, the meal of the day and finances" src="docs/img/today-light.webp" width="760"></picture></p>
 
 <p align="center"><b>Meal planning</b>: a week of breakfasts, lunches and dinners with portions and planning status</p>
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/mealplan-dark.webp"><img alt="Desktop meal-planning week with one column per day" src="docs/img/mealplan-light.webp" width="760"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/mealplan-dark.webp"><img alt="Desktop meal-planning week with one column per day and meals planned from recipes" src="docs/img/mealplan-light.webp" width="760"></picture></p>
+
+## Day to day
+
+- **Today** starts with what is in progress, the recipe on the stove and the open
+  shopping list, followed by your tasks. When nothing else has to happen first, you
+  can complete a task right there and take it back for 10 seconds.
+- **Shopping:** a checked item stays in its place for 10 seconds with its own undo.
+  Type "2 × 500 g pasta" and the app shows what it recognised; you decide whether to
+  add it that way or as plain text. On phones the entry field sits just above the
+  navigation.
+- **Cooking:** the current step is set in large type, with its timer and the
+  ingredient checklist. Finishing books nothing in the pantry; stock use is a
+  separate review.
+- **Refuelling:** a single vehicle and its odometer are already selected. Enter two of
+  quantity, unit price and amount, and the app shows the third with its rounding.
+- **Review slips:** saving a refuelling, finishing a purchase, finishing cooking and
+  booking consumption first list what will be saved. If the connection drops, the slip
+  says "Outcome unclear" and lets you repeat the same submission. It is never booked
+  twice.
 
 ## Modules
 
@@ -62,7 +81,7 @@ data, and Docker Compose runs it. One installation serves one household.
 
 | Area | What it covers |
 | --- | --- |
-| **Today** | Personal attention items, active cooking and household-day meals. |
+| **Today** | Active cooking and shopping, your tasks, today's meals, notifications and finances. |
 | **Shopping** | Shared lists, quantities, ordering, reviewed imports and exports, barcode and repurchase suggestions. |
 | **Vehicles** | Fuel and odometer records, maintenance, exact consumption and optional expense handoff. |
 | **Recipes** | Versioned recipes, cooking sessions and timers, reviewed stock use and Shopping transfer. |
@@ -81,10 +100,12 @@ handoff is optional.
 - **Navigation:** members order their own module navigation. On phones, swipe the
   bottom rail for more modules and expand the section menu for secondary views.
 - **Appearance:** Warm Midnight and Pink families, each with Light, Dark and System
-  appearance. Settings and security use the dark Midnight Atlas palette; the account
-  menu stays plum/copper. See the [design system](DESIGN.md), the
-  [rollout checklist](docs/warm-midnight-rollout.md) and the
-  [visual review](docs/visual-fidelity.md).
+  appearance, chosen at the top of the account menu. Settings and security use the dark
+  Midnight Atlas palette; the account menu stays plum/copper. See the
+  [design system](DESIGN.md), the [rollout checklist](docs/warm-midnight-rollout.md) and
+  the [visual review](docs/visual-fidelity.md).
+- **Logo:** each browser shows one of four marks, picked at random. Installed app icons
+  always show the leaf roof seen above.
 - **PWA:** the app caches public assets and an offline shell, but never private
   API responses. Installed on a phone, it accepts photos and PDFs from the system
   share sheet.
@@ -232,8 +253,8 @@ To keep the repository password in a file:
 ## Backup and restore
 
 Administrators manage backups in the app under **Settings → Backup**: the health
-of the local and offsite targets, the last restore test, every restore point and
-the history of requested and scheduled work. Buttons there *request* work; the
+of the local and offsite targets, the last restore test, the newest 120 restore
+points and the history of requested and scheduled work. Buttons there *request* work; the
 `backup` service claims each request and checks it again with its own privileges.
 
 - **What a backup file holds:** by default, a PostgreSQL dump, uploaded files, a
@@ -300,6 +321,8 @@ checksum-checked, forward-only and versioned per schema.
 - Read the release notes first and keep the last verified backup until the new
   version runs. To control updates exactly, pin the image by digest:
   `HOUSEHOLD_IMAGE=ghcr.io/d0linger/household@sha256:…`.
+- Update `app` and `backup` together, as the commands above do. They share the locks
+  that keep files and tables in place while a backup copies them.
 - For incompatible maintenance, follow the
   [upgrade and rollback procedure](docs/operations.md#upgrades-and-rollback): take
   a final backup with the old release, verify it, and migrate a restored copy with
@@ -381,6 +404,30 @@ changing behaviour. [PRODUCT.md](PRODUCT.md) defines the scope and
 [DESIGN.md](DESIGN.md) the visual system. The optional
 [design laboratory](design-preview/index.html) is a prototype, separate from the
 running app.
+
+### Update a local installation from a checkout
+
+This runs your own build of a branch instead of the published image. Set
+`HOUSEHOLD_IMAGE=household:local` in `.env` once, then run in the checkout that holds
+`.env`:
+
+```sh
+docker compose run --rm --no-deps backup backup                 # backup with the old version
+docker compose run --rm --no-deps backup restore-check latest   # and prove that it restores
+docker tag household:local household:previous                   # keep the old image for rollback
+git pull --ff-only
+docker build --target ocr --build-arg HOUSEHOLD_COMMIT=$(git rev-parse HEAD) -t household:local .
+docker compose up -d
+docker compose exec app household healthcheck
+```
+
+The first time, take the backup before you change `HOUSEHOLD_IMAGE`, and skip
+`docker tag` because there is no `household:local` yet. The database, uploads and
+backups live in named volumes and `.env` stays as it is.
+
+Migrations run at start, so read [Upgrades](#upgrades) before going back to
+`household:previous`. An open browser keeps the old interface until you accept the
+update it offers or close every Household window.
 
 ### CI and releases
 

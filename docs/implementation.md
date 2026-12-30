@@ -3010,7 +3010,7 @@ Validation:
 - [x] On the sign-in page in Firefox 159, F5 and page changes kept the mark, each of seven hard reloads changed it, and a second open tab followed. `location.reload(true)` stood in for Ctrl+Shift+R. The return from the back/forward cache was only tested in the script tests, and Safari was not tried.
 - [x] `npm test` (588 tests), `go vet` and `go test` of `internal/web`, golangci-lint 2.15.0 and gosec 2.30.0 on that package, `check-localization.cjs`, `check-workflows.cjs`, `build-design-preview.cjs --check` and `check-local-artifacts.cjs --index` passed. gitleaks found nothing in the commit.
 - [ ] The integration shards and the complete browser suite were not run locally. Hosted CI and CodeRabbit results are recorded in the pull request, not here.
-- [ ] The screenshots in `docs/img` are older than these marks and still show a plain house.
+- [x] The screenshots in `docs/img` were older than these marks and still showed a plain house. They were retaken on 2026-12-30.
 
 What changes for existing installations: no data or schema change. An open browser keeps the previous offline page and tab icon until its user applies the offered update or closes every Household window. An app icon on a home screen changes when the device refreshes it; whether that needs a reinstall was not checked. An older image shows the previous logo again.
 
@@ -4829,3 +4829,18 @@ Checks:
 - Passed: `node --check scripts/browser-werkbank-check.cjs` and `npm test` (756 tests).
 - Not run locally: the Werkbank check, because Docker Desktop's engine is still down. CI runs it on the pushed head.
 - Gemini did not run.
+
+## README for the Werkbank redesign (2026-12-30)
+
+The README now describes the redesigned interface of `feat/werkbank-dev` at 8d224ac. The packages that are only planned are not mentioned.
+
+- The twelve screenshots in `docs/img` were retaken from that commit: Today, shopping, cooking and a refuelling review slip on a phone, Today and meal planning on a desktop, each in light and dark. They show invented demo data from a disposable instance with its own database, which was removed afterwards. The cookbook and tasks pictures were replaced and deleted.
+- New section "Day to day", an updated Today row, the place of the appearance choice, the four marks, the limit of 120 listed restore points and the advice to update `app` and `backup` together.
+- New section "Update a local installation from a checkout".
+
+Checks:
+
+- Passed: `npm test` (756 tests), `go vet` for `internal/web` and `cmd/household`, `go test ./internal/web`, the localization, workflow, task-list and design-preview checks, and a check of all 71 relative README links, anchors and pictures. The pictures carry no EXIF or XMP data.
+- The first half of the README was viewed in a local approximation of GitHub's light and dark themes, not on GitHub.
+- The local installation on port 8100 was updated to an image built from 8d224ac. A backup was taken and restored on trial before and after the switch. App, backup service and database are healthy, the volumes are the same, no warnings or errors were logged, and the served stylesheet matches the commit. The update used a script that performs the documented steps with extra checks; of the README's own commands, only the final health check was run literally.
+- Not run: the browser suites, because no application code changed. CodeRabbit and Gemini did not review this change.
