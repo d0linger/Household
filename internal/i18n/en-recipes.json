@@ -837,5 +837,6 @@
   "“ wird aus dieser Sitzung entfernt. Ein laufender Timer endet dadurch.": "” will be removed from this session. This ends a running timer.",
   "„Ohne Zubereitung“ und „Gekocht seit“ getrennt verwenden.": "Use “Without preparation” and “Cooked since” separately.",
   "Diese Rezeptkopie ist abgelaufen oder wurde gelöscht.": "This recipe copy has expired or was deleted.",
-  "Rezept-Tag": "Recipe tag"
+  "Rezept-Tag": "Recipe tag",
+  " Die erste Übermittlung kann gespeichert sein. Prüfe die aktuellen Chargenstände, bevor du weitermachst.": " The first submission may be saved. Check the current batch balances before you continue."
 }
