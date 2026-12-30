@@ -4806,3 +4806,26 @@ Checks:
 - Passed: `npm test` (756 tests). No test reads that sentence, and the change is wording only.
 - Not run: the local CodeRabbit review, because Docker Desktop's engine is still down.
 - Gemini did not run.
+
+## Werkbank redesign: round 58, a race in the Today conflict step (2026-12-30)
+
+CodeRabbit's review of part A (#68, at eb9f47f, covering rounds 55 and 56) generated no actionable comments. Its Change Stack says that nothing needs attention, and it rates the merge risk moderate for a named reason: its policy raises any change to executable expense-handling code. `expense-editor.js` and `finance-workspace.js` changed earlier in this redesign; rounds 55 and 56 did not touch them. I read the expense editor lines it points to and found no defect: the save path and the single amount line that follows the total. Its other open items are split artifacts: part A alone lacks part B's templates, so the design suite and the checks that need those templates fail without them.
+
+CI on a3e5c59 (round 57) failed in the Browser baseline job, at one Werkbank step: "A conflict is refused visibly and the chore stays open on Today". BrowserAccessibility only reports that result. The same step passed on bae0e00, and rounds 56 and 57 changed neither Today nor this check. The cause is a race in the check:
+
+1. Hiding Today sends the held completion, and `pause()` clears the sections with `aria-busy="false"`.
+2. `waitForResponse` resolves when the 409's headers arrive. Today settles the write only after it reads the body.
+3. If the check returns to the page before that, the reload is quiet, because a write is still held.
+4. A quiet load never sets `aria-busy="true"`, so `ready()` returns before the reload has rendered the row or the refusal.
+
+Today ends in the right state in both orders. When the refusal settles after the return, `settle()` announces it and starts another quiet load, which renders the open row.
+
+The step now waits for the visible refusal before it returns to the page, as the steps for an unsent completion and for an unclear one already do. Its failure message now includes the notice and the number of complete buttons. The assertion is unchanged.
+
+Part B's review of round 57 (48ac202) has not run yet. Part B's content is unchanged by this round; its head follows the new part A.
+
+Checks:
+
+- Passed: `node --check scripts/browser-werkbank-check.cjs` and `npm test` (756 tests).
+- Not run locally: the Werkbank check, because Docker Desktop's engine is still down. CI runs it on the pushed head.
+- Gemini did not run.
