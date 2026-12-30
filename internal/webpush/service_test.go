@@ -81,6 +81,30 @@ func TestPushConfigurationAndGeneratedKeyConsistency(t *testing.T) {
 	}
 }
 
+// The revision moves with every registration (created_at) and every disable (disabled_at), and names one connection.
+func TestConnectionRevisionNamesRegistrationAndDisable(t *testing.T) {
+	id, other := "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	created := time.Date(2026, 12, 30, 17, 0, 0, 123456000, time.UTC)
+	disabled := created.Add(time.Minute)
+	active := connectionRevision(id, created, nil)
+	if !hexDigest(active) || connectionRevision(id, created.In(time.FixedZone("x", 3600)), nil) != active {
+		t.Fatal("revision is not a stable digest of the stored instant")
+	}
+	for name, revision := range map[string]string{
+		"another connection":   connectionRevision(other, created, nil),
+		"a later registration": connectionRevision(id, created.Add(time.Microsecond), nil),
+		"a disable":            connectionRevision(id, created, &disabled),
+	} {
+		if revision == active {
+			t.Fatalf("%s keeps the revision", name)
+		}
+	}
+	later := disabled.Add(time.Microsecond)
+	if connectionRevision(id, created, &disabled) == connectionRevision(id, created, &later) {
+		t.Fatal("two disables of one registration share a revision")
+	}
+}
+
 func TestPushScopesAreNonBearerAndSessionAuthorityBound(t *testing.T) {
 	id := auth.Identity{UserID: value.UUID(), HouseholdID: value.UUID(), SessionID: value.UUID(), AuthVersion: 1, Role: "reader"}
 	first := personal(id)

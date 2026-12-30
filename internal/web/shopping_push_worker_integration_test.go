@@ -74,8 +74,10 @@ func TestShoppingPushHTTPReaderRegistrationAndClosedBoundaries(t *testing.T) {
 	}
 	csrf := f.app.Auth.CSRF(token, "session")
 	input := shoppingPushInput(t, service)
+	listedNone := ""
+	input.Replaces = &listedNone
 	body, err := json.Marshal(input)
-	if err != nil {
+	if err != nil || !strings.Contains(string(body), `"replaces":"",`) {
 		t.Fatal("encode the controlled registration fixture")
 	}
 	call := func(t *testing.T, method, path, cookie, csrfToken, data string, want int) []byte {
@@ -101,7 +103,10 @@ func TestShoppingPushHTTPReaderRegistrationAndClosedBoundaries(t *testing.T) {
 		{"unknown_key", strings.Replace(string(body), `"p256dh":`, `"extra":true,"p256dh":`, 1)},
 		{"duplicate_device", strings.TrimSuffix(string(body), "}") + `,"device_id":"` + input.DeviceID + `"}`},
 		{"wrong_case", strings.Replace(string(body), `"device_id":`, `"Device_id":`, 1)},
-		{"null_receiver", `{"device_id":"` + input.DeviceID + `","vapid_key_id":"` + input.VAPIDKeyID + `","subscription":null}`},
+		{"null_receiver", `{"device_id":"` + input.DeviceID + `","vapid_key_id":"` + input.VAPIDKeyID + `","replaces":"","subscription":null}`},
+		{"missing_replaces", strings.Replace(string(body), `"replaces":"",`, "", 1)},
+		{"null_replaces", strings.Replace(string(body), `"replaces":""`, `"replaces":null`, 1)},
+		{"malformed_replaces", strings.Replace(string(body), `"replaces":""`, `"replaces":"`+strings.Repeat("A", 64)+`"`, 1)},
 		{"trailing_document", string(body) + `{}`},
 		{"over_8kib", strings.TrimSuffix(string(body), "}") + `,"padding":"` + strings.Repeat("x", 8192) + `"}`},
 	} {
@@ -122,19 +127,35 @@ func TestShoppingPushHTTPReaderRegistrationAndClosedBoundaries(t *testing.T) {
 		t.Fatal("actual reader registration did not return its committed connection")
 	}
 	var own, foreign webpush.Subscriptions
-	if err = json.Unmarshal(call(t, http.MethodGet, endpoint, token, "", "", http.StatusOK), &own); err != nil || len(own.Subscriptions) != 1 || own.Subscriptions[0].ID != accepted.ID {
+	if err = json.Unmarshal(call(t, http.MethodGet, endpoint, token, "", "", http.StatusOK), &own); err != nil || len(own.Subscriptions) != 1 || own.Subscriptions[0].ID != accepted.ID || own.Subscriptions[0].Revision != accepted.Revision || len(accepted.Revision) != 64 {
 		t.Fatal("actual own-device HTTP list does not match registration")
 	}
+	// The page listed no connection for this device, but one exists now: the registration is refused.
+	call(t, http.MethodPost, endpoint, token, csrf, string(body), http.StatusConflict)
 	if err = json.Unmarshal(call(t, http.MethodGet, endpoint, f.token, "", "", http.StatusOK), &foreign); err != nil || len(foreign.Subscriptions) != 0 {
 		t.Fatal("another current household member can see the reader connection")
 	}
 	path := endpoint + "/" + accepted.ID
-	call(t, http.MethodDelete, path, f.token, f.app.Auth.CSRF(f.token, "session"), "", http.StatusNotFound)
-	call(t, http.MethodDelete, path, token, "", "", http.StatusForbidden)
+	revised := path + "?revision=" + accepted.Revision
+	call(t, http.MethodDelete, revised, f.token, f.app.Auth.CSRF(f.token, "session"), "", http.StatusNotFound)
+	call(t, http.MethodDelete, revised, token, "", "", http.StatusForbidden)
+	for _, query := range []string{"", "?revision=", "?revision=" + strings.ToUpper(accepted.Revision), "?revision=" + accepted.Revision + "&revision=" + accepted.Revision, "?revision=" + accepted.Revision + "&extra=1"} {
+		call(t, http.MethodDelete, path+query, token, csrf, "", http.StatusUnprocessableEntity)
+	}
+	// A withdrawal names the revision it was asked about; any other one refuses it.
+	call(t, http.MethodDelete, path+"?revision="+strings.Repeat("0", 64), token, csrf, "", http.StatusConflict)
 	var disabled webpush.Disabled
-	if err = json.Unmarshal(call(t, http.MethodDelete, path, token, csrf, "", http.StatusOK), &disabled); err != nil || disabled.State != "disabled" {
+	if err = json.Unmarshal(call(t, http.MethodDelete, revised, token, csrf, "", http.StatusOK), &disabled); err != nil || disabled.State != "disabled" {
 		t.Fatal("actual reader withdrawal was not committed")
 	}
+	// A registration that was under way from the revision before the withdrawal does not re-enable it.
+	renewal := input
+	renewal.Replaces = &accepted.Revision
+	stale, err := json.Marshal(renewal)
+	if err != nil {
+		t.Fatal("encode the stale renewal fixture")
+	}
+	call(t, http.MethodPost, endpoint, token, csrf, string(stale), http.StatusConflict)
 	var retired bool
 	if err = f.owner.QueryRow(f.ctx, "SELECT disabled_at IS NOT NULL FROM core.push_subscriptions WHERE id=$1 AND household_id=$2 AND user_id=$3", accepted.ID, reader.HouseholdID, reader.UserID).Scan(&retired); err != nil || !retired {
 		t.Fatal("HTTP withdrawal did not persist the owned disabled state")
@@ -169,8 +190,8 @@ func TestShoppingPushOwnReaderDeviceEncryptionAndPrivacy(t *testing.T) {
 		t.Fatal("public context leaked a server-only identity or receiver")
 	}
 	list, err := service.Subscriptions(f.ctx, reader)
-	if err != nil || len(list.Subscriptions) != 1 {
-		t.Fatal("own connection not available")
+	if err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].Revision != view.Revision {
+		t.Fatal("own connection not available at the revision its registration returned")
 	}
 	st := f.app.Store.States()["shopping"]
 	if err = f.app.Store.SetModule(f.ctx, f.identity, "shopping", false, st.Version, value.UUID()); err != nil {
@@ -179,7 +200,7 @@ func TestShoppingPushOwnReaderDeviceEncryptionAndPrivacy(t *testing.T) {
 	if _, err = service.Context(f.ctx, reader); err != nil {
 		t.Fatal("Core personal push context incorrectly depends on Shopping availability")
 	}
-	if _, err = service.Disable(f.ctx, reader, view.ID); err != nil {
+	if _, err = service.Disable(f.ctx, reader, view.ID, view.Revision); err != nil {
 		t.Fatal("own withdrawal incorrectly depends on Shopping availability")
 	}
 	list, err = service.Subscriptions(f.ctx, reader)
@@ -213,7 +234,7 @@ func TestShoppingPushReaderQuotaEndpointOwnershipAndSessionRevocation(t *testing
 	if _, err := service.Register(f.ctx, foreign, stolen); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("authority alias stole a foreign endpoint")
 	}
-	if _, err := service.Disable(f.ctx, foreign, views[0].ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := service.Disable(f.ctx, foreign, views[0].ID, views[0].Revision); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("foreign connection withdrawal accepted")
 	}
 	var first, second []byte
@@ -247,6 +268,111 @@ func TestShoppingPushReaderQuotaEndpointOwnershipAndSessionRevocation(t *testing
 	var active int
 	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.push_subscriptions WHERE user_id=$1 AND disabled_at IS NULL", reader.UserID).Scan(&active); err != nil || active != 0 {
 		t.Fatal("revoked device sessions remain active")
+	}
+}
+
+// A withdrawal and a registration each name the revision of the device's connection that their page listed, so
+// whichever commits second refuses instead of undoing the first: a withdrawal disables no renewal it was not asked
+// about, and a registration under way re-enables no connection withdrawn meanwhile.
+func TestShoppingPushRevisionsOrderWithdrawalsAndRegistrations(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	reader := shoppingTestMember(t, f, "push-revision-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+	listed := func(id string) webpush.SubscriptionView {
+		t.Helper()
+		list, err := service.Subscriptions(f.ctx, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range list.Subscriptions {
+			if row.ID == id {
+				return row
+			}
+		}
+		t.Fatal("own connection not listed")
+		return webpush.SubscriptionView{}
+	}
+	invalid := func(err error) bool { var refusal store.Invalid; return errors.As(err, &refusal) }
+	in := shoppingPushInput(t, service)
+	none, malformed := "", strings.Repeat("A", 64)
+	in.Replaces = &malformed
+	if _, err := service.Register(f.ctx, reader, in); !invalid(err) {
+		t.Fatal("a malformed revision was accepted for a registration")
+	}
+	in.Replaces = &none
+	first, err := service.Register(f.ctx, reader, in)
+	if err != nil || len(first.Revision) != 64 || listed(first.ID).Revision != first.Revision {
+		t.Fatal("a first registration did not name the revision its list shows")
+	}
+	if _, err = service.Register(f.ctx, reader, in); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("a registration that listed no connection replaced an existing one")
+	}
+	if _, err = service.Disable(f.ctx, reader, first.ID, malformed); !invalid(err) {
+		t.Fatal("a malformed revision was accepted for a withdrawal")
+	}
+
+	// The registration commits first: the withdrawal asked about the earlier revision refuses.
+	in.Replaces = &first.Revision
+	renewed, err := service.Register(f.ctx, reader, in)
+	if err != nil || renewed.ID != first.ID || renewed.Revision == first.Revision || listed(first.ID).Revision != renewed.Revision {
+		t.Fatal("a renewal did not move the connection to a new revision")
+	}
+	if _, err = service.Disable(f.ctx, reader, first.ID, first.Revision); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("a withdrawal disabled a renewal it was not asked about")
+	}
+	if row := listed(first.ID); row.State != "registered" || row.Revision != renewed.Revision {
+		t.Fatal("a refused withdrawal changed the connection")
+	}
+
+	// The withdrawal commits first: the registration under way from the earlier revision refuses. The id's case does not
+	// change the revision it names.
+	if _, err = service.Disable(f.ctx, reader, strings.ToUpper(first.ID), renewed.Revision); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := listed(first.ID)
+	if withdrawn.State != "disabled" || withdrawn.Revision == renewed.Revision {
+		t.Fatal("a withdrawal did not move the connection to a new revision")
+	}
+	in.Replaces = &renewed.Revision
+	if _, err = service.Register(f.ctx, reader, in); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("a registration re-enabled a connection withdrawn while it was under way")
+	}
+	if _, err = service.Disable(f.ctx, reader, first.ID, withdrawn.Revision); err != nil || listed(first.ID).Revision != withdrawn.Revision {
+		t.Fatal("a repeated withdrawal of the listed revision did not stay disabled")
+	}
+	// A registration decided on the withdrawn state, as listed, reconnects the device.
+	in.Replaces = &withdrawn.Revision
+	if again, err := service.Register(f.ctx, reader, in); err != nil || again.ID != first.ID || listed(first.ID).State != "registered" {
+		t.Fatal("an explicit reconnect of a withdrawn connection was refused")
+	}
+
+	// Run concurrently from the same listed revision, exactly one of the two commits and the other refuses.
+	racer := shoppingTestMember(t, f, "push-race-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+	for round := range 3 {
+		device := shoppingPushInput(t, service)
+		device.Replaces = &none
+		start, err := service.Register(f.ctx, racer, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		device.Replaces = &start.Revision
+		results := make(chan error, 2)
+		go func() { _, e := service.Disable(f.ctx, racer, start.ID, start.Revision); results <- e }()
+		go func() { _, e := service.Register(f.ctx, racer, device); results <- e }()
+		committed, refused := 0, 0
+		for range 2 {
+			switch e := <-results; {
+			case e == nil:
+				committed++
+			case errors.Is(e, store.ErrConflict):
+				refused++
+			default:
+				t.Fatalf("round %d: unexpected outcome %v", round, e)
+			}
+		}
+		if committed != 1 || refused != 1 {
+			t.Fatalf("round %d: %d committed and %d refused, want one of each", round, committed, refused)
+		}
 	}
 }
 

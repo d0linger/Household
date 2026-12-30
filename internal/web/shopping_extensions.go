@@ -157,14 +157,28 @@ func (s *Server) pushDisableAPI(w http.ResponseWriter, r *http.Request) {
 		s.pushAPIError(w, r, webpush.ErrUnavailable)
 		return
 	}
+	revision, err := pushConnectionRevision(r.URL.RawQuery)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	view, err := s.Push.Disable(ctx, identity(r), r.PathValue("id"))
+	view, err := s.Push.Disable(ctx, identity(r), r.PathValue("id"), revision)
 	if err != nil {
 		s.pushAPIError(w, r, err)
 		return
 	}
 	writeJSON(w, 200, view)
+}
+
+// pushConnectionRevision reads the one revision a withdrawal names: the connection's state as the page listed it.
+func pushConnectionRevision(rawQuery string) (string, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil || len(query) != 1 || len(query["revision"]) != 1 {
+		return "", store.Invalid{Message: "Einkaufs- oder Gerätedaten sind ungültig oder überschreiten die erlaubte Größe"}
+	}
+	return query.Get("revision"), nil
 }
 
 func (s *Server) pushAPIError(w http.ResponseWriter, r *http.Request, err error) {
