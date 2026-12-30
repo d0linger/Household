@@ -297,6 +297,8 @@ async function checkShoppingLayout(page) {
   await page.locator('#shopping-mode').check();
   entry = await box('#shopping-entry');
   must(await page.locator('#shopping-entry').getAttribute('open') === null && entry.height <= 64, 'Shopping mode folds the dock to its summary');
+  const target = await check(names[13]).evaluate(el => { const rect = el.getBoundingClientRect(); return {width: rect.width, height: rect.height}; });
+  must(target.width >= 52 && target.height >= 52, 'Shopping mode enlarges the check targets to 52px: ' + JSON.stringify(target));
   await page.locator('#shopping-mode').uncheck();
   await setLocale(page, 'en');
   await open();
