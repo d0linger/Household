@@ -4757,3 +4757,25 @@ Checks:
 - Revert proofs: with each of the seven code changes reverted alone, the new static guard in `werkbank-design.test.cjs` failed. With the audit toggle reverted, `TestAuditTemplateKeepsUserContent` failed at the sprite chevron.
 - New browser steps, run by CI: "A required password change applies the appearance on the device without a server call" (`browser-werkbank-check`) and "Shopping mode enlarges the check targets to 52px" (`browser-werkbank-flows-check`). They did not run locally, because Docker Desktop's engine is still down and the review database cannot start. The local CodeRabbit review did not run for the same reason.
 - Gemini did not run.
+
+## Werkbank redesign: own review of round 55, round 56 (2026-12-30)
+
+Before requesting CodeRabbit's review of round 55, I read its scripted DESIGN.md rewordings back as a word diff and checked the links next to the ones it fixed. Three things were wrong:
+
+- **Zone sentence:** the new sentence about the shopper line ("… kauft ein bis 14:30 MEZ") landed inside the `HouseholdZone.suffix(…)` code span and split it. It now follows the zone rule.
+- **Pending writes:** the rewrite read as if the shopping outcome labels and the resend covered every workspace. The paragraph now says which flow does what:
+  - The labels and the resend with the same idempotency key apply to shopping rows.
+  - Chores shows the same labels on its status line and retry button.
+  - The expense editor shows them on its status line.
+  - Fuel and finance only show the waiting state through the helper. A failed fuel save is handled by its review panel, as Review slip describes.
+  - Each flow's timeout is named.
+- **Pantry scan links:** two more standalone links had no 44px target, "Diesen Serverentwurf öffnen und separat buchen" and "Vorhandenen privaten Serverentwurf zur Prüfung öffnen". All three action links of the scans panel now go through one `actionLink` helper that sets `.text-action`. The guard checks each label.
+
+CI evidence for round 55 (bae0e00): Browser baseline ran round 55's two new browser steps. The Werkbank check passed with 476 checks (475 before) and 56 axe scans. The flows check passed with 374 checks (373 before) and 32 axe scans. So both steps ran and passed (job 163052442480, 05:24 to 05:38Z).
+
+Checks:
+
+- Passed: `npm test` (756 tests), `go vet ./internal/web/`, `go test ./internal/web/`, `node scripts/check-localization.cjs` and `node scripts/build-localization.cjs --check`.
+- Revert proof: with round 55's `pantry-scans.js`, the guard failed.
+- Not run locally: the browser checks and the local CodeRabbit review. Docker Desktop's engine is still down.
+- Gemini did not run.
