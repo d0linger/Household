@@ -46,7 +46,8 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
   const request=store.get('device');request.onsuccess=()=>{try{fn(request.result,store,value=>{result=value;});}catch(error){failure=error;tx.abort();}};
  });}
  function empty(){return {schema:1,key:'device',epoch:crypto.randomUUID(),revision:0,device_id:crypto.randomUUID(),owner:null,subscription_id:'',vapid_key_id:'',registered_at:'',state:'disabled'};}
- const available=()=>root.isSecureContext&&"Notification"in root&&'serviceWorker'in navigator&&"PushManager"in root;
+ // Device notifications are offered only where Web Locks coordinate Household's changes to the browser connection.
+ const available=()=>root.isSecureContext&&"Notification"in root&&'serviceWorker'in navigator&&"PushManager"in root&&typeof navigator.locks?.request==='function';
  async function nativeSubscription(){if(!('serviceWorker'in navigator))return null;const registration=await bounded(navigator.serviceWorker.getRegistration('/'),_householdText_push_device_js("Geräteverbindung ist nicht erreichbar."));return registration?.pushManager?bounded(registration.pushManager.getSubscription(),_householdText_push_device_js("Geräteverbindung konnte nicht geprüft werden.")):null;}
  async function inspect(){return transaction('readonly',(value,_store,set)=>{set(value?metadata(value):null);});}
  // What a device question is asked about: the stored record's epoch, revision and state (every write changes one) and
@@ -65,6 +66,17 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
  });}
  function withhold(){invalidate();announce();navigator.serviceWorker?.controller?.postMessage({type:'PUSH_DEVICE_RESET'});}
  async function unsubscribe(subscription){if(!subscription)return;const removed=await bounded(subscription.unsubscribe(),_householdText_push_device_js("Browserverbindung konnte nicht entfernt werden."));if(!removed)throw U.error('DEVICE',_householdText_push_device_js("Browserverbindung wurde nicht bestätigt entfernt."));}
+ // Household's own changes to the browser connection run one at a time across its tabs. The browser unsubscribes the
+ // registration's current subscription, whatever its endpoint, so a removal reads it again and unsubscribes it only
+ // while it is still the compared one, and a subscribe takes the same Web Lock. Each holds the lock until the browser's
+ // own answer settles, never across a question or a request, and takes it only when it is free: a taken lock refuses.
+ // A subscription that the browser itself replaces cannot be coordinated. Without Web Locks no connection is offered
+ // (available()), so a removal there cannot meet a subscribe from another Household tab. reset(), the revocation
+ // path, never waits for the lock.
+ function exclusive(fn){return typeof navigator.locks?.request==='function'?navigator.locks.request('household-push-connection',{ifAvailable:true},lock=>lock?fn():Promise.reject(U.error('DEVICE',_householdText_push_device_js("Geräteverbindung konnte nicht lokal geprüft werden. Andere Ansichten schließen.")))):fn();}
+ // Unsubscribes expected only while it is still the registration's current subscription. It resolves false, and
+ // unsubscribes nothing, when that one is gone or another one replaced it.
+ function release(expected){return bounded(exclusive(async()=>{const current=await nativeSubscription();if(!current||current.endpoint!==expected.endpoint)return false;if(!await current.unsubscribe())throw U.error('DEVICE',_householdText_push_device_js("Browserverbindung wurde nicht bestätigt entfernt."));return true;}),_householdText_push_device_js("Browserverbindung konnte nicht entfernt werden."),15000);}
  const incomplete=()=>U.error('DEVICE',_householdText_push_device_js("Gerätehinweise sind gesperrt; die vollständige lokale Bereinigung konnte nicht bestätigt werden. Erneut entfernen."));
  async function reset(){
   withhold();
@@ -72,18 +84,19 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
   if(tasks.some(result=>result.status==='rejected'))throw incomplete();return true;
  }
  // A removal approved in a question acts only on the device state it was asked about (asked, taken before the question).
- // It reads the browser connection once; its clearing transaction reads the stored record again and clears only while
- // the pair still matches, and then only that connection is unsubscribed. A record or connection another tab replaced
- // at any point since, or a read failing now, refuses it without locking or removing anything, and a connection made
- // after the clear is kept. On a match it locks before the clear, in reset()'s order. UNREADABLE cannot be compared and
- // is refused: only a question that says that whatever is stored is removed runs reset() for it.
+ // It reads the browser connection, and its clearing transaction reads the stored record again and clears only while
+ // the pair still matches. A record or connection another tab replaced at any point since, or a read failing now,
+ // refuses it without locking or removing anything. On a match it locks before the clear, in reset()'s order, and then
+ // releases the compared connection only while it is still the current one (release). When it is gone or was replaced
+ // since, nothing is unsubscribed, a replacement stays, and the cleanup is reported incomplete. UNREADABLE cannot be
+ // compared and is refused: only a question that says that whatever is stored is removed runs reset() for it.
  async function discard(asked){
   const refused=U.error('STALE',_householdText_push_device_js("Gerätestand wurde geändert."));if(asked===UNREADABLE)throw refused;
   let subscription;try{subscription=await nativeSubscription();}catch{throw refused;}
   let matched=false,cleared=true;
   try{await transaction('readwrite',(value,store,set)=>{if(stamp(value,subscription)!==asked)throw refused;matched=true;withhold();store.clear();store.put(empty());set(true);});}
   catch{if(!matched)throw refused;cleared=false;}
-  const [removed]=await Promise.allSettled([unsubscribe(subscription)]);
+  const [removed]=await Promise.allSettled([subscription&&release(subscription).then(done=>{if(!done)throw incomplete();})]);
   if(!cleared||removed.status==='rejected')throw incomplete();return true;
  }
  async function observe(user,household){if(!user||!household)return;const current=await inspect();if(current?.owner&&(current.owner.user_id!==user||current.owner.household_id!==household))await reset();}
@@ -115,8 +128,10 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
     // meanwhile (another tab) is kept.
     await discard(asked);await load();if(!same(scope(current.context),own)||current.vapid_key_id!==keyID)throw U.error('AUTH',_householdText_push_device_js("Anmeldung oder Geräteschlüssel wurde geändert. Erneut ausdrücklich verbinden."));subscription=null;}
    ticket=await stage(own,current.vapid_key_id);const registration=await bounded(navigator.serviceWorker.ready,_householdText_push_device_js("Service Worker ist noch nicht bereit."));
-   if(!subscription){const encoded=current.application_server_key.replace(/-/g,'+').replace(/_/g,'/'),key=Uint8Array.from(atob(encoded+'='.repeat((4-encoded.length%4)%4)),ch=>ch.charCodeAt(0));if(key.length!==65||key[0]!==4)throw U.error('FORMAT',_householdText_push_device_js("Öffentlicher Geräteschlüssel ist ungültig."));const pendingTicket=ticket;subscription=await bounded(registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key}).then(async value=>{if(pendingTicket.serial!==serial){await bounded(value.unsubscribe(),_householdText_push_device_js("Verspätete Browserverbindung konnte nicht entfernt werden."));throw U.error('STALE',_householdText_push_device_js("Verspätete Browserverbindung wurde verworfen."));}return value;}),_householdText_push_device_js("Browserverbindung nicht bestätigt."),15000);}
-   if(ticket.serial!==serial){await bounded(subscription.unsubscribe(),_householdText_push_device_js("Browserverbindung konnte nicht entfernt werden."));throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));}
+   if(!subscription){const encoded=current.application_server_key.replace(/-/g,'+').replace(/_/g,'/'),key=Uint8Array.from(atob(encoded+'='.repeat((4-encoded.length%4)%4)),ch=>ch.charCodeAt(0));if(key.length!==65||key[0]!==4)throw U.error('FORMAT',_householdText_push_device_js("Öffentlicher Geräteschlüssel ist ungültig."));const pendingTicket=ticket;subscription=await bounded(exclusive(()=>registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key}).then(async value=>{if(pendingTicket.serial!==serial){await value.unsubscribe().catch(()=>{throw U.error('DEVICE',_householdText_push_device_js("Verspätete Browserverbindung konnte nicht entfernt werden."));});throw U.error('STALE',_householdText_push_device_js("Verspätete Browserverbindung wurde verworfen."));}return value;})),_householdText_push_device_js("Browserverbindung nicht bestätigt."),15000);}
+   // The subscribe above holds the connection lock until the browser answers (exclusive), and removes a late subscription
+   // under it. One found stale afterwards is released only while it is still the current one.
+   if(ticket.serial!==serial){await release(subscription);throw U.error('STALE',_householdText_push_device_js("Gerätefreigabe wurde inzwischen aufgehoben."));}
    try{
     const body=subscriptionBody(ticket.device_id,ticket.vapid_key_id,subscription.toJSON());
     const result=await read('/api/v1/core/push/subscriptions',{method:'POST',body,timeout:15000}),latest=core(await read('/api/v1/core/push/context'));
@@ -131,8 +146,8 @@ const _householdText_push_device_js = (source, ...args) => { const i18n = global
   // way. A change landing after that check still races the server's removal: its DELETE has no precondition. The local
   // cleanup after it removes only the asked state (discard); one replaced since is kept, and the status says so. A state
   // that cannot be read cannot be compared: its question says that the connection is disabled all the same, as a
-  // personal privacy control, and that nothing is removed locally.
-  async function withdraw(item){const asked=await fingerprint();if(!await globalThis.HouseholdConfirm({title:_householdText_push_device_js("Geräteverbindung deaktivieren?"),body:asked===UNREADABLE?_householdText_push_device_js("Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen. Deaktiviert wird die gewählte Serververbindung, auch wenn ein anderes Fenster sie inzwischen erneuert hat; lokal wird nichts entfernt. Listenhinweise in der App bleiben unabhängig davon."):_householdText_push_device_js("Listenhinweise in der App bleiben unabhängig davon."),confirm:_householdText_push_device_js("Deaktivieren")}))return;if(await fingerprint()!==asked)throw U.error('STALE',_householdText_push_device_js("Gerätestand wurde geändert."));await csrf();await read('/api/v1/core/push/subscriptions/'+item.id,{method:'DELETE'});const local=await inspect();if(local?.device_id===item.device_id){try{await discard(asked);}catch(failure){if(failure?.code!=='STALE')throw failure;const kept=_householdText_push_device_js("Eigene Serververbindung deaktiviert. Der lokale Gerätestand hat sich seit der Frage geändert oder war nicht lesbar und bleibt erhalten. Ihn bei Bedarf gesondert entfernen.");try{await load();}catch(reload){throw U.error('STALE',kept+' '+safeFailure(reload));}throw U.error('STALE',kept);}}await load();status(_householdText_push_device_js("Eigene Serververbindung deaktiviert."));}
+  // personal privacy control, and that nothing is removed locally, so nothing local is read or removed afterwards.
+  async function withdraw(item){const asked=await fingerprint();if(!await globalThis.HouseholdConfirm({title:_householdText_push_device_js("Geräteverbindung deaktivieren?"),body:asked===UNREADABLE?_householdText_push_device_js("Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen. Deaktiviert wird die gewählte Serververbindung, auch wenn ein anderes Fenster sie inzwischen erneuert hat; lokal wird nichts entfernt. Listenhinweise in der App bleiben unabhängig davon."):_householdText_push_device_js("Listenhinweise in der App bleiben unabhängig davon."),confirm:_householdText_push_device_js("Deaktivieren")}))return;if(await fingerprint()!==asked)throw U.error('STALE',_householdText_push_device_js("Gerätestand wurde geändert."));await csrf();await read('/api/v1/core/push/subscriptions/'+item.id,{method:'DELETE'});const kept=async()=>{const text=_householdText_push_device_js("Eigene Serververbindung deaktiviert. Der lokale Gerätestand hat sich seit der Frage geändert oder war nicht lesbar und bleibt erhalten. Ihn bei Bedarf gesondert entfernen.");try{await load();}catch(reload){throw U.error('STALE',text+' '+safeFailure(reload));}throw U.error('STALE',text);};if(asked===UNREADABLE)return kept();const local=await inspect();if(local?.device_id===item.device_id){try{await discard(asked);}catch(failure){if(failure?.code!=='STALE')throw failure;return kept();}}await load();status(_householdText_push_device_js("Eigene Serververbindung deaktiviert."));}
   $('[data-push-enable]').addEventListener('click',()=>{if(busy||!current||current.state!=='ready'||!available())return;const permission=root.Notification.permission==='default'?root.Notification.requestPermission():Promise.resolve(root.Notification.permission);void work(()=>connect(permission));});
   $('[data-push-refresh]').addEventListener('click',()=>void work(recover));
   // The clear action removes only the device state its question was asked about (discard). A state that cannot be read
