@@ -18,7 +18,8 @@ const HouseholdPantryQuick=(()=>{
  function offers(lot,today){
   if(!exact||lot.product_archived||lot.location_archived||past(lot,today))return null;
   const amount=(mode,raw)=>{try{return exact.amount(mode,raw,lot.stock,null,lot.unit,lot.integer_quantities).quantity;}catch{return '';}};
-  try{if(!exact.micro(lot.stock,24))return null;}catch{return null;}
+  // Where only whole pieces count, less than one leaves nothing to book.
+  try{const stock=exact.micro(lot.stock,24);if(!stock||lot.integer_quantities&&stock<1000000n)return null;}catch{return null;}
   return {all:amount('amount',lot.stock),half:amount('half','')};
  }
  // An own amount, checked against the shown stock, so that the field says what is wrong before anything is sent. The row
@@ -71,7 +72,7 @@ if(typeof document!=='undefined')(()=>{
   return data;
  }
  async function load(filters,target,history,focus=false){if(busy||heldBack())return;busy=true;entries.forEach(entry=>paint(entry));prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=true;$('#priority-error').hidden=true;rows.setAttribute('aria-busy','true');$('#priority-status').textContent=_householdText_pantry_priority_js("Reihenfolge wird geladen …");
-  try{const data=await api('/api/v1/pantry/priority?'+new URLSearchParams({...filters,cursor:target}));active={...filters};cursor=target;following=data.next_cursor;trail=history;entries.clear();rows.replaceChildren();let unknown=false;
+  try{const [data,core]=await Promise.all([api('/api/v1/pantry/priority?'+new URLSearchParams({...filters,cursor:target})),outdated?api('/api/v1/core/bootstrap'):null]);if(core){generation=core.states.pantry.generation;outdated=false;}active={...filters};cursor=target;following=data.next_cursor;trail=history;entries.clear();rows.replaceChildren();let unknown=false;
    for(const l of data.records){if(!l.priority_date&&!unknown){rows.append(node('h2',_householdText_pantry_priority_js("Ohne Datumsangabe")));unknown=true;}rows.append(row(l,data));}
    if(!data.records.length)rows.append(node('h2',_householdText_pantry_priority_js("Keine passende Charge")),node('p',_householdText_pantry_priority_js("Keine aktiven Produkte und Lagerorte mit positivem Bestand für diese Auswahl. Filter ändern oder einen Zugang im Bestand buchen.")));prev.hidden=!trail.length;next.hidden=!following;$('#priority-status').textContent=data.records.length+_householdText_pantry_priority_js(" Chargen auf dieser Seite · Stand ")+date(data.today)+(globalThis.HouseholdZone?.suffix(data.timezone,' (',')')??' ('+data.timezone+')')+'.'+(following?_householdText_pantry_priority_js(" Weitere Chargen sind verfügbar."):_householdText_pantry_priority_js(" Ende der Auswahl."));const p=new URLSearchParams(filters);for(const[k,v]of p)if(!v)p.delete(k);window.history.replaceState(null,'',location.pathname+(p.size?'?'+p:''));if(focus)rows.focus();
   }catch(e){const n=$('#priority-error');n.textContent=e.message+_householdText_pantry_priority_js(" Die bisherige Anzeige und Filtereingaben bleiben erhalten. Erneut laden startet die Auswahl neu.");n.hidden=false;n.focus();$('#priority-status').textContent=_householdText_pantry_priority_js("Aktualisierung fehlgeschlagen; die bisherige Anzeige ist möglicherweise veraltet.");prev.hidden=next.hidden=true;}
@@ -88,7 +89,8 @@ if(typeof document!=='undefined')(()=>{
  // most one write. The controls of a row stay in the page, so focus and a typed amount stay too.
  const tr=_householdText_pantry_priority_js,quick=HouseholdPantryQuick;
  const writable=root.dataset.writable==='true',live=$('#priority-booking-status'),entries=new Map();
- let generation=Number(root.dataset.generation);
+ // A conflict that names no lot may come from an older module generation; the next load of the list then reads it too.
+ let generation=Number(root.dataset.generation),outdated=false;
  const today=entry=>quick.day(entry.listed,entry.zone);
  // Saving, unclear, or unclear and then refused on the repeat: the outcome is open, so neither the row nor the list may
  // move on. A lot that is not found any more cannot be settled here and would hold the list for good.
@@ -198,7 +200,9 @@ if(typeof document!=='undefined')(()=>{
   next.dataset.quick=kind;next.replaceChildren(...(globalThis.HouseholdIcon?[globalThis.HouseholdIcon(kind==='undo'?'undo':'refresh')]:[]),text);
   if(kind==='undo')next.setAttribute('aria-label',tr('%s: Verbrauch rückgängig machen',who(entry)));else label(next,text,entry);
  }
- function announce(entry,text=entry.note.textContent){live.textContent=text+' '+who(entry);}
+ // A live region speaks only when its text changes. The same message again ends with a no-break space, so a repeated press
+ // is answered as well.
+ function announce(entry,text=entry.note.textContent){const said=text+' '+who(entry);live.textContent=said===live.textContent?said+'\u00a0':said;}
  // The rows may have moved just now, so none of them books for a moment, except the one a person is typing in.
  function nudge(typing){const now=performance.now();entries.forEach(entry=>{if(entry!==typing)entry.moved=now;});}
  // The row itself opens, closes or shows something new.
@@ -268,7 +272,8 @@ if(typeof document!=='undefined')(()=>{
  }
  function answer(entry,write,status,data){
   const verdict=quick.verdict(write,status,data),undo=write.action==='undo';
-  if(verdict==='unclear'||verdict==='failed'){write.unsure=verdict==='unclear';write.state=verdict;say(entry,'');return;}
+  // An undo that did not go through keeps the name of its booking, because offline it is dropped but can be asked for again.
+  if(verdict==='unclear'||verdict==='failed'){write.unsure=verdict==='unclear';write.state=verdict;say(entry,undo?entry.text:'');return;}
   entry.write=null;
   if(verdict==='saved'){
    const after=measure(data.stock_after,data.unit);
@@ -286,7 +291,7 @@ if(typeof document!=='undefined')(()=>{
   else if(verdict==='changed')say(entry,tr('Inzwischen geändert. Bestand jetzt: %s. Es wurde nichts gebucht.',now),true);
   else{
    // Without the current stock the row cannot go on: it is read on request, then the choices open again.
-   if(verdict==='locked')entry.locked=write.action;else if(verdict==='conflict')entry.locked='conflict';
+   if(verdict==='locked')entry.locked=write.action;else if(verdict==='conflict'){entry.locked='conflict';outdated=true;}
    say(entry,HouseholdPending.label(verdict==='locked'?'unclear':'failed')+' '+reason,true);
   }
  }
@@ -307,15 +312,17 @@ if(typeof document!=='undefined')(()=>{
   };
   let current=null;
   try{
-   // A conflict that names no lot may also come from an older module generation, so both are read again.
-   const [view,bootstrap]=await Promise.all([read('/api/v1/pantry/lots/'+entry.lot.id+'/consume'),read('/api/v1/core/bootstrap')]);
-   current={lot:view.lot,generation:bootstrap.states.pantry.generation};entry.gone=false;
-  }catch(error){entry.gone=error.message==='404';}
+   // A conflict that names no lot may also come from an older module generation, so both are read again. The lot is gone
+   // only if the server answers otherwise: while it restarts, a proxy may say 404 to everything.
+   const missing=error=>{if(error.message==='404')return null;throw error;};
+   const [view,bootstrap]=await Promise.all([read('/api/v1/pantry/lots/'+entry.lot.id+'/consume').catch(missing),read('/api/v1/core/bootstrap')]);
+   entry.gone=!view;if(view)current={lot:view.lot,generation:bootstrap.states.pantry.generation};
+  }catch{entry.gone=false;}
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
   if(entries.get(entry.lot.id)!==entry)return;
   if(!current){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
-  const action=entry.locked;entry.locked='';generation=current.generation;compare(entry,action,current.lot);
+  const action=entry.locked;entry.locked='';generation=current.generation;outdated=false;compare(entry,action,current.lot);
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){

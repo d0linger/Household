@@ -56,9 +56,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    const csrf=document.querySelector('meta[name="csrf-token"]').content,ahead=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,10);
    const create=async(entity,data)=>{const r=await fetch('/api/v1/m/pantry/'+entity,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({generation,data})});if(!r.ok)throw Error(await r.text());return r.json();};
    const product=await create('products',{name:'Direktverbrauch '+suffix,unit_code:'g'}),location=await create('locations',{name:'Kühlschrank '+suffix}),lots={},dates={},labels={gone:'Ohne Bezeichnung',changed:'Einkauf: Milch',failed:'Einkauf: Milch',offline:'Fall offline'+' mit langer Bezeichnung'.repeat(10)};
-   for(const [name,days] of Object.entries({night:10,late:10,undone:10,kept:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27,gone:28})){
-    const lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(days),notes:labels[name]||'Fall '+name});
-    await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;dates[name]=ahead(days).split('-').reverse().join('.');
+   for(const [name,days] of Object.entries({night:10,late:10,undone:10,kept:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27,gone:28,dated:29})){
+    const day=ahead(days),lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:day,notes:labels[name]||'Fall '+name});
+    await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;dates[name]=day.split('-').reverse().join('.');
    }
    return {product:product.id,name:'Direktverbrauch '+suffix,place:'Kühlschrank '+suffix,lots,dates};
   },fixture);
@@ -110,6 +110,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const complaint=inRow('own','.pantry-quick-own .row-status'),amount=row('own').locator('input');await press('own','toggle');await press('all','toggle');
   await tapWith(complaint,'all','all');await amount.fill('501');await press('own','own');await tapped();await says('own','Es sind nur 500 g da.');
   must(await amount.getAttribute('aria-invalid')==='true'&&await amount.evaluate(node=>node===document.activeElement)&&!sent('own').length,'An amount above the stock is refused in its field before anything is sent');
+  const told=await page.locator('#priority-booking-status').textContent();await afterGuard();await press('own','own');const again=await page.locator('#priority-booking-status').textContent();
+  must(told.startsWith('Es sind nur 500 g da. ')&&again!==told&&again.trim()===told,'The same refusal once more changes the live region, so it is spoken again');
   await afterGuard();await tapWith(complaint,'all','all',true);await amount.fill('1.500');await tapped();await amount.press('Enter');must(await says('own','„1.500“ kann 1500 g oder 1,5 g heißen. Bitte ohne Punkt eintragen.').then(()=>true)&&!sent('own').length,'An amount that may hold a thousands separator is asked about');
   await afterGuard();must(!sent('all').length&&await control('all','all').isEnabled(),'What a row says about an amount keeps a tap on its way from booking in another row, both when it comes and when it goes');
   await amount.fill('125,5');await amount.press('Enter');await says('own','125,5 g verbraucht. Bestand danach: 374,5 g.');
@@ -149,6 +151,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await reloadList();must(await stock('refused')==='250 g'&&await row('refused').locator('.pantry-quick-outcome').isHidden(),'Once every booking is settled the list loads again');
 
   await loseAnswer('gone');await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await answerOnce('gone',refuse(403));await press('gone','retry');await says('gone',unclear+' Keine Berechtigung.');
+  // While the server restarts, a proxy may say 404 to everything. That says nothing about the lot.
+  await afterGuard();await answerOnce('gone',refuse(404));await page.route('**/api/v1/core/bootstrap',refuse(404),{times:1});await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
+  await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('gone','reload'),'A server that answers nothing does not let an open booking go');
   await afterGuard();await answerOnce('gone',refuse(404));await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
   await reloadList();must(await stock('gone')==='250 g','A lot that is not found any more does not hold the list for good');
 
@@ -164,6 +169,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await elsewhere('changed',{action:'undo'});await afterGuard();await press('changed','undo');await says('changed','Inzwischen geändert. Bestand jetzt: 300 g. Es wurde nichts gebucht.');
   await afterGuard();await press('changed','undo');await says('changed','Dieser Verbrauch ist schon rückgängig gemacht. Bestand jetzt: 300 g.');
   must(await control('changed','undo').isHidden()&&await stock('changed')==='300 g'&&await serverStock('changed')==='300.000000','A booking taken back elsewhere is not taken back twice');
+  // Another member corrects a date while the row is open. The answer brings every date of the lot, so it leaves the direct way at once.
+  await press('dated','toggle');const dated=await page.evaluate(async id=>(await fetch('/api/v1/m/pantry/lots/'+id)).json(),direct.lots.dated);await generic('lots',direct.lots.dated,'PATCH',{version:dated.version,best_before_on:'2026-12-01'});
+  await press('dated','half');await says('dated','Inzwischen geändert. Bestand jetzt: 500 g. Es wurde nichts gebucht.');
+  must(await control('dated','toggle').isHidden()&&await control('dated','half').isHidden()&&(await row('dated').locator('.pantry-priority-date').innerText()).endsWith('01.12.2026 · Datum liegt vor heute')&&await row('dated').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await serverStock('dated')==='500.000000','A date corrected elsewhere comes with the refusal and leaves a lot past it to the review');
 
   await answerOnce('failed',route=>route.fulfill({status:500,contentType:'application/json',body:'{"error":"Interner Fehler"}'}));await press('failed','toggle');await press('failed','all');await says('failed','Nicht gespeichert.');
   must(await control('failed','retry').innerText()==='Erneut versuchen'&&await control('failed','half').isEnabled(),'A server error that saved nothing offers a retry and leaves the choices open');
@@ -176,6 +185,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   // A press that sends nothing leaves the booking before it alone.
   const offline=' Offline nicht möglich. Buchen braucht eine Verbindung.';await context.setOffline(true);await afterGuard();await press('offline','toggle');await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.'+offline);
   await afterGuard();await press('offline','undo');await says('offline','250 g verbraucht. Bestand danach: 250 g.'+offline);must(sent('offline').length===1&&await control('offline','undo').isEnabled(),'Offline the row still names its last booking and offers to take it back');
+  await context.setOffline(false);await afterGuard();await answerOnce('offline',refuse(500));await press('offline','undo');await says('offline','Nicht gespeichert.');
+  await context.setOffline(true);await afterGuard();await press('offline','retry');await says('offline','250 g verbraucht. Bestand danach: 250 g.'+offline);must(await control('offline','undo').isEnabled(),'An undo that failed and cannot be sent again offline still names its booking');
   await context.setOffline(false);await afterGuard();await press('offline','undo');await says('offline','Rückgängig gemacht. Bestand danach: 500 g.');must(await serverStock('offline')==='500.000000','That booking is taken back once the connection returns');
   await afterGuard();await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
   // This request never reached the server, and another member books before it is sent again.
@@ -187,8 +198,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await press('undone','toggle');await press('undone','half');await says('undone','250 g verbraucht. Bestand danach: 250 g.');await afterGuard();await answerOnce('undone',refuse(500));await press('undone','undo');await says('undone','Nicht gespeichert.');
   await press('kept','toggle');await press('kept','half');await says('kept','250 g verbraucht. Bestand danach: 250 g.');
   await answerOnce('late',route=>route.abort());await press('late','toggle');await press('late','half');await says('late',unclear);await afterGuard();await press('late','toggle');
-  // The device clock moves on eleven days, as in a list left open; the lots of these four rows are past their dates by then.
-  await page.evaluate(()=>{const Real=Date,shift=11*864e5;globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});
+  // The device clock moves on twelve days, as in a list left open; the lots of these four rows are past their dates by then in any time zone.
+  await page.evaluate(()=>{const Real=Date,shift=12*864e5;globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});
   await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
   must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day and leads a lot past its date to the review');
   await press('late','toggle');must(await says('late',unclear).then(()=>true)&&await control('late','toggle').isHidden()&&await focused('late','retry'),'A date that passes meanwhile does not drop a booking whose outcome is open');
@@ -203,15 +214,17 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await undated.locator('[data-quick=toggle]').click();must(await undated.locator('[data-quick=all]').innerText()==='Alles, 0,000001 kg'&&await undated.locator('[data-quick=half]').isHidden(),'Half is left out where it is no exact amount');
 
   const editPage=(from,to)=>page.route(list,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
-  await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();
+  const outdated=async()=>{await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();};
+  await outdated();
   must((await row('all').locator('.pantry-quick-outcome .row-status').innerText()).startsWith('Nicht gespeichert. ')&&await control('all','half').isDisabled(),'A conflict that names no lot asks for the current stock first');
-  // The first reading hangs and carries an older generation. Meanwhile the list is loaded again, and the lot's new row reads the current one.
+  await press('all','reload');await says('all','Bestand jetzt: 500 g.');await afterGuard();
+  await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation');
+  // The server's own words ask to load again, so loading the list has to help as well. A reading that began before hangs and carries an older generation.
   let release;const held=new Promise(resolve=>{release=resolve;}),bootstrap='**/api/v1/core/bootstrap';
-  await page.route(bootstrap,async route=>{const response=await route.fetch(),json=await response.json();json.states.pantry.generation=999999;await held;await route.fulfill({response,json});},{times:1});
-  await afterGuard();await press('all','reload');await reloadList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();
-  await afterGuard();await press('all','reload');await says('all','Bestand jetzt: 500 g.');
+  await outdated();await page.route(bootstrap,async route=>{const response=await route.fetch(),json=await response.json();json.states.pantry.generation=999999;await held;await route.fulfill({response,json});},{times:1});
+  await press('all','reload');await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','Loading the list again after such a conflict brings the current module generation too');
   const arrived=page.waitForResponse(bootstrap);release();await arrived;await afterGuard();
-  await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation, and a late answer for a row that is gone does not turn it back');
+  await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','A late answer for a row that is gone does not turn the module generation back');
 
   await editPage(/data-writable="true"/,'data-writable="false"');await openList();must(await page.locator('[data-quick]').count()===0&&await row('twice').getByRole('link').count()===3,'A reader keeps the links and gets no booking control');
 
@@ -224,7 +237,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const before=sent('twice').length;await page.mouse.dblclick(met.x,met.y);
   must(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.closest('button')?.dataset.quick,met)==='all'&&await control('twice','all').isVisible(),'The second tap of a double tap on "Verbrauchen" meets a choice at the lower edge');
   await afterGuard();must(sent('twice').length===before&&await serverStock('twice')==='250.000000','That second tap books nothing');await press('twice','toggle');
-  await control('twice','toggle').focus();await page.keyboard.press('Enter');await page.keyboard.press('Tab');must(await focused('twice','all'),'The choices follow their button in the keyboard order');
+  await control('twice','toggle').focus();await page.keyboard.press('Enter');await afterGuard();await page.keyboard.press('Tab');must(await focused('twice','all'),'The choices follow their button in the keyboard order');
   await capture('direct-open-dark-mobile','[data-lot="'+direct.lots.twice+'"]');
   const small=await row('twice').locator('button:visible,input:visible').evaluateAll(nodes=>nodes.filter(node=>{const box=node.getBoundingClientRect();return box.width<44||box.height<44;}).length);
   must(!small&&await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'At 320px every control of the open row is a full target and nothing overflows');

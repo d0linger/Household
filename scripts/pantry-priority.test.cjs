@@ -12,7 +12,7 @@ test('a row offers all of the stock and an exact half',()=>{
  assert.deepEqual(quick.offers(lot({stock:'4.000000',unit:'piece',integer_quantities:true}),'2026-12-31'),{all:'4.000000',half:'2.000000'});
 });
 test('a row without bookable stock offers nothing',()=>{
- for(const facts of [{stock:'0.000000'},{stock:'-1.000000'},{product_archived:true},{location_archived:true}])assert.equal(quick.offers(lot(facts),'2026-12-31'),null,JSON.stringify(facts));
+ for(const facts of [{stock:'0.000000'},{stock:'-1.000000'},{stock:'0.500000',unit:'piece',integer_quantities:true},{product_archived:true},{location_archived:true}])assert.equal(quick.offers(lot(facts),'2026-12-31'),null,JSON.stringify(facts));
 });
 test('a lot past any of its dates keeps the reviewed way',()=>{
  for(const kind of ['use_by_on','opening_hint_on','best_before_on']){
