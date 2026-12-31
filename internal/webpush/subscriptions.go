@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"household/internal/auth"
+	"household/internal/notification"
 	"household/internal/secretbox"
 	"household/internal/securityevent"
 	"household/internal/store"
@@ -73,6 +74,16 @@ func connectionRevision(rid string, created time.Time, disabled *time.Time) stri
 	}
 	sum := sha256.Sum256([]byte("webpush-connection-revision-v1\x00" + rid + "\x00" + strconv.FormatInt(created.UnixMicro(), 10) + "\x00" + state))
 	return hex.EncodeToString(sum[:])
+}
+
+// deviceCategories names every notification category a device connection can be given in Notifications.
+func deviceCategories() []string {
+	policies := notification.Categories()
+	categories := make([]string, 0, len(policies))
+	for _, p := range policies {
+		categories = append(categories, p.Category)
+	}
+	return categories
 }
 
 // endpointDigest names the canonical endpoint a connection addresses, as a page computes it from its current browser
@@ -330,10 +341,20 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	// Their categories turn off, so that neither a reconnect nor a new sign-in extends consent silently: only a new
 	// decision in Notifications starts a new consent interval, and queued deliveries for the connection fail their
 	// consent check when they are sent. A renewal in the same sign-in of a connection that is still current keeps them.
+	// A connection that keeps its ID gets every category at a new version, off: also one that was off already and one
+	// that was never chosen, whose row is created with the device's name. A category decision that Notifications
+	// prepared before this registration therefore no longer matches its version and is refused (409), whichever category
+	// it names, instead of applying to the new authorization. A new connection has a new ID, which no decision names yet.
 	if chosen == nil || chosen.disabled != nil || chosenData.SessionID != id.SessionID || chosenData.AuthVersion != id.AuthVersion {
-		if _, err = tx.Exec(ctx, `UPDATE core.notification_device_preferences SET enabled=false,enabled_since=NULL,version=version+1,updated_at=clock_timestamp()
- WHERE subscription_id=$1 AND household_id=$2 AND user_id=$3 AND enabled`, rid, id.HouseholdID, id.UserID); err != nil {
-			return SubscriptionView{}, err
+		if chosen != nil {
+			if _, err = tx.Exec(ctx, `INSERT INTO core.notification_device_preferences(subscription_id,household_id,user_id,category,name)
+ SELECT $1::uuid,$2::uuid,$3::uuid,c.category,coalesce((SELECT p.name FROM core.notification_device_preferences p
+ WHERE p.subscription_id=$1 AND p.household_id=$2 AND p.user_id=$3 AND p.name<>'' ORDER BY p.category LIMIT 1),'')
+ FROM unnest($4::text[]) AS c(category)
+ ON CONFLICT(subscription_id,category) DO UPDATE SET enabled=false,enabled_since=NULL,
+ version=core.notification_device_preferences.version+1,updated_at=clock_timestamp()`, rid, id.HouseholdID, id.UserID, deviceCategories()); err != nil {
+				return SubscriptionView{}, err
+			}
 		}
 		if err = securityevent.Record(ctx, tx, id.HouseholdID, id.UserID, "device_authorized"); err != nil {
 			return SubscriptionView{}, err

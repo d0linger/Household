@@ -511,6 +511,10 @@ func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *te
 	if err != nil || !saved.Enabled || saved.EnabledSince == nil {
 		t.Fatal("enable the device's category", err)
 	}
+	off, err := service.SaveDevicePreference(f.ctx, reader, connection.ID, webpush.DevicePreference{Category: "pantry"})
+	if err != nil || off.Enabled {
+		t.Fatal("keep another category off", err)
+	}
 
 	renewal := shoppingPushInput(t, service)
 	renewal.DeviceID = in.DeviceID
@@ -521,6 +525,15 @@ func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *te
 	}
 	if enabled, since, version := category(connection.ID); !enabled || since == nil || !since.Equal(*saved.EnabledSince) || version != saved.Version {
 		t.Fatal("a renewal of an active connection changed its categories")
+	}
+	// Nor does it touch a category that is off or was never chosen, so decisions on the listed state still apply.
+	var stored int
+	var pantry int64
+	if err = f.owner.QueryRow(f.ctx, "SELECT count(*),coalesce(max(version) FILTER(WHERE category='pantry'),0) FROM core.notification_device_preferences WHERE subscription_id=$1", connection.ID).Scan(&stored, &pantry); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 2 || pantry != off.Version {
+		t.Fatal("a renewal of an active connection changed its other categories", stored, pantry)
 	}
 
 	if _, err = service.Disable(f.ctx, reader, renewed.ID, renewed.Revision); err != nil {
@@ -551,9 +564,12 @@ func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *te
 }
 
 // A registration that authorizes the device anew starts its category consent afresh, as a new connection does, whether
-// or not housekeeping retired the connection first: a renewal under another sign-in of the account while the first is
-// still current, a reconnect under a new sign-in after the first ended, and a renewal in the same sign-in after a role
-// change ended the connection. The device's renewal in the same sign-in keeps its categories (see the test above).
+// or not housekeeping retired the connection first: a reconnect after the owner withdrew the connection, a renewal
+// under another sign-in of the account while the first is still current, a reconnect under a new sign-in after the
+// first ended, and a renewal in the same sign-in after a role change ended the connection. Every category turns off at
+// a new version, so a decision that Notifications prepared before (to enable a category that was on, off or never
+// chosen) is refused, and only a decision on the listed state applies. The device's renewal in the same sign-in keeps
+// its categories (see the test above).
 func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) {
 	f := newIntegrationFixture(t)
 	service, _ := shoppingPushService(t, f, true)
@@ -565,20 +581,50 @@ func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) 
 		}
 		return again
 	}
+	// listed returns the connection's categories as Notifications lists them, by category.
+	listed := func(t *testing.T, member auth.Identity, connection string) (string, map[string]webpush.DevicePreference) {
+		t.Helper()
+		devices, err := service.DevicePreferences(f.ctx, member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, device := range devices {
+			if device.ID == connection {
+				categories := map[string]webpush.DevicePreference{}
+				for _, p := range device.Categories {
+					categories[p.Category] = p
+				}
+				return device.Name, categories
+			}
+		}
+		t.Fatal("list the device's categories")
+		return "", nil
+	}
 	cases := []struct {
 		name string
-		// next changes the account or its sign-in and returns the identity of the registration that follows.
-		next func(t *testing.T, member auth.Identity) auth.Identity
+		// next changes the connection, the account or its sign-in and returns the identity of the registration that
+		// follows.
+		next func(t *testing.T, member auth.Identity, connection webpush.SubscriptionView) auth.Identity
 	}{
-		{name: "another sign-in while the first is current", next: signIn},
-		{name: "a new sign-in after the first ended, before housekeeping", next: func(t *testing.T, member auth.Identity) auth.Identity {
+		{name: "a reconnect after a withdrawal", next: func(t *testing.T, member auth.Identity, connection webpush.SubscriptionView) auth.Identity {
+			t.Helper()
+			if _, err := service.Disable(f.ctx, member, connection.ID, connection.Revision); err != nil {
+				t.Fatal(err)
+			}
+			return member
+		}},
+		{name: "another sign-in while the first is current", next: func(t *testing.T, member auth.Identity, _ webpush.SubscriptionView) auth.Identity {
+			t.Helper()
+			return signIn(t, member)
+		}},
+		{name: "a new sign-in after the first ended, before housekeeping", next: func(t *testing.T, member auth.Identity, _ webpush.SubscriptionView) auth.Identity {
 			t.Helper()
 			if err := f.app.Auth.Logout(f.ctx, member); err != nil {
 				t.Fatal(err)
 			}
 			return signIn(t, member)
 		}},
-		{name: "the same sign-in after a role change", next: func(t *testing.T, member auth.Identity) auth.Identity {
+		{name: "the same sign-in after a role change", next: func(t *testing.T, member auth.Identity, _ webpush.SubscriptionView) auth.Identity {
 			t.Helper()
 			if _, err := f.owner.Exec(f.ctx, "UPDATE core.memberships SET role='editor' WHERE household_id=$1 AND user_id=$2", member.HouseholdID, member.UserID); err != nil {
 				t.Fatal(err)
@@ -598,11 +644,16 @@ func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			saved, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true})
+			saved, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Name: "Küche"})
 			if err != nil || !saved.Enabled || saved.EnabledSince == nil {
 				t.Fatal("enable the device's category", err)
 			}
-			next := tc.next(t, member)
+			off, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "pantry", Name: "Küche"})
+			if err != nil || off.Enabled {
+				t.Fatal("keep another category off", err)
+			}
+			// Notifications has listed these categories: shopping on, pantry off, fuel never chosen (version 0).
+			next := tc.next(t, member, connection)
 			list, err := service.Subscriptions(f.ctx, next)
 			if err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].ID != connection.ID {
 				t.Fatal("list the device's connection", err)
@@ -622,6 +673,33 @@ func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) 
 			}
 			if enabled || since != nil || version != saved.Version+1 {
 				t.Fatal("a new authorization of the device kept its category consent")
+			}
+			for _, earlier := range []webpush.DevicePreference{
+				{Category: "shopping", Enabled: true, Name: "Küche", Version: saved.Version},
+				{Category: "pantry", Enabled: true, Name: "Küche", Version: off.Version},
+				{Category: "fuel", Enabled: true, Name: "Küche"},
+			} {
+				if _, err = service.SaveDevicePreference(f.ctx, next, connection.ID, earlier); !errors.Is(err, store.ErrConflict) {
+					t.Fatal("a decision prepared before the new authorization applied to it", earlier.Category, err)
+				}
+			}
+			name, categories := listed(t, next, connection.ID)
+			if name != "Küche" || len(categories) == 0 {
+				t.Fatal("the new authorization lost the device's name", name)
+			}
+			for category, p := range categories {
+				if p.Enabled || p.EnabledSince != nil || p.Version < 1 || p.Name != "Küche" {
+					t.Fatal("a category of the new authorization is not off at a new version under the device's name", category, p)
+				}
+			}
+			if categories["pantry"].Version != off.Version+1 || categories["fuel"].Version != 1 {
+				t.Fatal("an earlier decision still matches a category's version", categories["pantry"].Version, categories["fuel"].Version)
+			}
+			chosen := categories["fuel"]
+			chosen.Enabled = true
+			fresh, err := service.SaveDevicePreference(f.ctx, next, connection.ID, chosen)
+			if err != nil || !fresh.Enabled || fresh.EnabledSince == nil || fresh.Version != 2 {
+				t.Fatal("a decision on the listed state did not apply", err)
 			}
 		})
 	}
