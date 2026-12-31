@@ -138,16 +138,28 @@ func TestShoppingPushHTTPReaderRegistrationAndClosedBoundaries(t *testing.T) {
 		t.Fatal("another current household member can see the reader connection")
 	}
 	path := endpoint + "/" + accepted.ID
-	revised := path + "?revision=" + accepted.Revision
-	call(t, http.MethodDelete, revised, f.token, f.app.Auth.CSRF(f.token, "session"), "", http.StatusNotFound)
-	call(t, http.MethodDelete, revised, token, "", "", http.StatusForbidden)
-	for _, query := range []string{"", "?revision=", "?revision=" + strings.ToUpper(accepted.Revision), "?revision=" + accepted.Revision + "&revision=" + accepted.Revision, "?revision=" + accepted.Revision + "&extra=1"} {
-		call(t, http.MethodDelete, path+query, token, csrf, "", http.StatusUnprocessableEntity)
+	withdrawal := path + "/withdrawal"
+	listed := `{"revision":"` + accepted.Revision + `"}`
+	call(t, http.MethodPost, withdrawal, f.token, f.app.Auth.CSRF(f.token, "session"), listed, http.StatusNotFound)
+	call(t, http.MethodPost, withdrawal, token, "", listed, http.StatusForbidden)
+	for _, bad := range []string{`{}`, `{"revision":""}`, `{"revision":"` + strings.ToUpper(accepted.Revision) + `"}`, `{"revision":null}`, `{"revision":"` + accepted.Revision + `","revision":"` + accepted.Revision + `"}`, `{"revision":"` + accepted.Revision + `","extra":1}`, listed + `{}`} {
+		call(t, http.MethodPost, withdrawal, token, csrf, bad, http.StatusUnprocessableEntity)
+	}
+	// There is no DELETE route. The previous release's page sends its withdrawal as a DELETE without a CSRF token and
+	// gets the mux's 404, not the 403 that it would take for a lost sign-in; with a token and a revision it is not
+	// routed either, so it changes nothing.
+	for _, query := range []string{"", "?revision=" + accepted.Revision} {
+		call(t, http.MethodDelete, path+query, token, "", "", http.StatusNotFound)
+		call(t, http.MethodDelete, path+query, token, csrf, "", http.StatusNotFound)
+	}
+	var kept webpush.Subscriptions
+	if err = json.Unmarshal(call(t, http.MethodGet, endpoint, token, "", "", http.StatusOK), &kept); err != nil || len(kept.Subscriptions) != 1 || kept.Subscriptions[0].State != "registered" || kept.Subscriptions[0].Revision != accepted.Revision {
+		t.Fatal("a refused or unrouted withdrawal changed the connection")
 	}
 	// A withdrawal names the revision it was asked about; any other one refuses it.
-	call(t, http.MethodDelete, path+"?revision="+strings.Repeat("0", 64), token, csrf, "", http.StatusConflict)
+	call(t, http.MethodPost, withdrawal, token, csrf, `{"revision":"`+strings.Repeat("0", 64)+`"}`, http.StatusConflict)
 	var disabled webpush.Disabled
-	if err = json.Unmarshal(call(t, http.MethodDelete, revised, token, csrf, "", http.StatusOK), &disabled); err != nil || disabled.State != "disabled" {
+	if err = json.Unmarshal(call(t, http.MethodPost, withdrawal, token, csrf, listed, http.StatusOK), &disabled); err != nil || disabled.State != "disabled" {
 		t.Fatal("actual reader withdrawal was not committed")
 	}
 	// A registration that was under way from the revision before the withdrawal does not re-enable it.
