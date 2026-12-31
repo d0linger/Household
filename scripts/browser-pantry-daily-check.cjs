@@ -56,7 +56,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    const csrf=document.querySelector('meta[name="csrf-token"]').content,ahead=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,10);
    const create=async(entity,data)=>{const r=await fetch('/api/v1/m/pantry/'+entity,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({generation,data})});if(!r.ok)throw Error(await r.text());return r.json();};
    const product=await create('products',{name:'Direktverbrauch '+suffix,unit_code:'g'}),location=await create('locations',{name:'Kühlschrank '+suffix}),lots={};
-   for(const [name,days] of Object.entries({night:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27})){
+   for(const [name,days] of Object.entries({night:10,late:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27})){
     const lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(days),notes:'Fall '+name});
     await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;
    }
@@ -65,7 +65,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const list=base+'/m/pantry/priority?product='+direct.product,bookings=[];
   const url=name=>base+'/api/v1/pantry/lots/'+direct.lots[name]+'/consume',sent=name=>bookings.filter(booking=>booking.url===url(name));
   page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/consume'))bookings.push({url:request.url(),key:request.headers()['idempotency-key'],body:request.postData()});});
-  const row=name=>page.locator('[data-lot="'+direct.lots[name]+'"]'),control=(name,kind)=>row(name).locator('[data-quick='+kind+']'),press=(name,kind)=>control(name,kind).click();
+  const row=name=>page.locator('[data-lot="'+direct.lots[name]+'"]'),control=(name,kind)=>row(name).locator('[data-quick='+kind+']');
+  // A row that has just opened or closed ignores the next tap for a moment, like one that has just shown an outcome.
+  const press=async(name,kind)=>{await control(name,kind).click();if(kind==='toggle')await afterGuard();};
   const says=(name,text)=>row(name).getByText(text,{exact:true}).waitFor(),stock=name=>row(name).locator('.pantry-stock-line').innerText();
   const focused=(name,kind)=>control(name,kind).evaluate(node=>node===document.activeElement),serverStock=name=>page.evaluate(async lid=>(await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json())).lot.stock,direct.lots[name]);
   const openList=async()=>{await page.goto(list);await row('offline').waitFor();},afterGuard=()=>page.waitForTimeout(450);
@@ -131,16 +133,19 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await afterGuard();await press('failed','retry');await says('failed','500 g verbraucht. Bestand danach: 0 g.');must(sent('failed')[0].key===sent('failed')[1].key&&sent('failed')[0].body===sent('failed')[1].body,'The retry repeats the identical request');
 
   await context.setOffline(true);await press('offline','toggle');await press('offline','half');await says('offline','Offline nicht möglich. Buchen braucht eine Verbindung.');must(!sent('offline').length&&await control('offline','half').isEnabled(),'Offline nothing is sent and the choices stay');
-  await context.setOffline(false);await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
+  await context.setOffline(false);await afterGuard();await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
   // This request never reached the server, and another member books before it is sent again.
   await afterGuard();await answerOnce('offline',route=>route.abort());await press('offline','toggle');await press('offline','half');await says('offline',unclear);await elsewhere('offline',{quantity:'100'});
   await afterGuard();await press('offline','retry');await says('offline','Bestand vorher: 250 g, jetzt: 150 g. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.');
   must(await control('offline','half').innerText()==='Hälfte, 75 g'&&await control('offline','half').isEnabled()&&await serverStock('offline')==='150.000000','A refused repeat that brings the lot names the stock before and now and books nothing');
 
-  // The device clock moves on eleven days, as in a list left open; the lot of this row is past its date by then.
+  await answerOnce('late',route=>route.abort());await press('late','toggle');await press('late','half');await says('late',unclear);await afterGuard();await press('late','toggle');
+  // The device clock moves on eleven days, as in a list left open; the lots of these two rows are past their dates by then.
   await page.evaluate(()=>{const Real=Date,shift=11*864e5;globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});
   await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.');
   must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day and leads a lot past its date to the review');
+  await press('late','toggle');must(await says('late',unclear).then(()=>true)&&await control('late','toggle').isHidden()&&await focused('late','retry'),'A date that passes meanwhile does not drop a booking whose outcome is open');
+  await press('late','retry');await says('late','250 g verbraucht. Bestand danach: 250 g.');must(new Set(sent('late').map(booking=>booking.key+booking.body)).size===1&&await serverStock('late')==='250.000000','That booking is still settled by the identical request');
 
   await page.goto(priority);await page.locator('[data-lot="'+fixture.unknown+'"]').waitFor();const pastRow=page.locator('[data-lot="'+fixture.first+'"]'),undated=page.locator('[data-lot="'+fixture.unknown+'"]');
   must(await pastRow.locator('[data-quick=toggle]').isHidden()&&await pastRow.getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await pastRow.getByRole('link',{name:'Charge auswählen und Verbrauch prüfen'}).isVisible(),'A lot past its date offers the reviewed way and the loss, no direct consumption');
@@ -155,7 +160,13 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
 
   await page.setViewportSize({width:320,height:844});await page.emulateMedia({colorScheme:'dark'});await openList();await page.evaluate(()=>window.HouseholdTheme.apply('dark',{persist:false}));
   await control('twice','toggle').evaluate(node=>scrollTo(0,node.getBoundingClientRect().bottom+scrollY-innerHeight+96));await press('twice','toggle');
-  must(await row('twice').locator('.pantry-quick').evaluate(node=>node.getBoundingClientRect().bottom<=document.querySelector('.mobile-nav').getBoundingClientRect().top),'Choices opened at the lower edge of a phone scroll into view above the navigation');await press('twice','toggle');
+  must(await row('twice').locator('.pantry-quick').evaluate(node=>node.getBoundingClientRect().bottom<=document.querySelector('.mobile-nav').getBoundingClientRect().top),'Choices opened at the lower edge of a phone scroll into view above the navigation');
+  // The list moves up while the row opens there. From this height the second tap of a double tap meets "Alles".
+  const met=await row('twice').evaluate(node=>{const button=node.querySelector('[data-quick=toggle]').getBoundingClientRect(),all=node.querySelector('[data-quick=all]').getBoundingClientRect();return {x:button.left+button.width/2,y:all.top+all.height/2};});
+  await press('twice','toggle');await control('twice','toggle').evaluate((node,{y})=>{const box=node.getBoundingClientRect();scrollBy(0,box.top+box.height/2-y);},met);
+  const before=sent('twice').length;await page.mouse.dblclick(met.x,met.y);
+  must(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.closest('button')?.dataset.quick,met)==='all'&&await control('twice','all').isVisible(),'The second tap of a double tap on "Verbrauchen" meets a choice at the lower edge');
+  await afterGuard();must(sent('twice').length===before&&await serverStock('twice')==='250.000000','That second tap books nothing');await press('twice','toggle');
   await control('twice','toggle').focus();await page.keyboard.press('Enter');await page.keyboard.press('Tab');must(await focused('twice','all'),'The choices follow their button in the keyboard order');
   await capture('direct-open-dark-mobile','[data-lot="'+direct.lots.twice+'"]');
   const small=await row('twice').locator('button:visible,input:visible').evaluateAll(nodes=>nodes.filter(node=>{const box=node.getBoundingClientRect();return box.width<44||box.height<44;}).length);
