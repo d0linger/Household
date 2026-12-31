@@ -52,7 +52,7 @@ function protocol(descriptors) {
   return descriptors.map(({title, short, entities, ...module}) => ({...module, entities: entities.map(({title, fields, ...entity}) => ({...entity, fields: fields.map(({label, ...field}) => field)}))}));
 }
 const routes = [
-  {id: 'shopping', route: '/m/shopping/lists', ready: '.record-list', heading: 'Einkaufsliste', controls: [['.search button', 'Suchen'], ['[data-open="create-dialog"]', '＋ Hinzufügen']], generic: 'lists'},
+  {id: 'shopping', route: '/m/shopping/lists', ready: '.record-list', heading: 'Einkaufsliste', controls: [['.search button', 'Suchen'], ['[data-open="create-dialog"]', 'Hinzufügen']], generic: 'lists'},
   {id: 'fuel', route: '/m/fuel/workspace/overview', ready: '#fm-status', heading: 'Fahrzeuge & Tanken', controls: [['#fm-refresh', 'Neu laden'], ['#fm-summary-title', 'Ausgewählter Datenstand']]},
   {id: 'recipes', route: '/m/recipes/recipes', ready: '.record-list', heading: 'Kochbuch', controls: [['.search button', 'Suchen'], ['.page-heading a.primary', 'Neues Rezept']]},
   {id: 'pantry', route: '/m/pantry/stock', ready: '#pantry-products:not([aria-busy])', heading: 'Vorratsbestand', controls: [['#pantry-refresh', 'Aktualisieren'], ['#pantry-filter input[name=q]', 'Name des Produkts', 'placeholder'], ['#pantry-products', 'Produktbestände', 'aria-label']]},
@@ -60,7 +60,7 @@ const routes = [
   {id: 'chores', route: '/m/chores/workspace/today', ready: '#chores-workspace[aria-busy=false]', heading: 'Heute für mich', controls: [['.page-heading a.primary', 'Neue Serie']]},
   {id: 'meters', route: '/m/meters/workspace/overview', ready: '#meters-workspace[aria-busy=false]', heading: 'Zähler & Energie', controls: [['#energy-capture-link', 'Ablesen'], ['label[for=energy-register]', 'Zählerregister']]},
   {id: 'documents', route: '/m/documents/workspace/inbox', ready: '#documents-workspace[aria-busy=false]', heading: 'Dokumente & Fristen', controls: [['#doc-new', 'Neues Dokument'], ['[data-doc-pane=library]', 'Bibliothek'], ['[data-doc-pane=deadlines]', 'Fristen']]},
-  {id: 'mealplan', route: '/m/mealplan/plans', ready: '.record-list', heading: 'Mahlzeitenplanung', controls: [['.search button', 'Suchen'], ['[data-open="create-dialog"]', '＋ Hinzufügen']], generic: 'plans'}
+  {id: 'mealplan', route: '/m/mealplan/plans', ready: '.record-list', heading: 'Mahlzeitenplanung', controls: [['.search button', 'Suchen'], ['[data-open="create-dialog"]', 'Hinzufügen']], generic: 'plans'}
 ];
 async function modulePages(locale, baseline) {
   const current = await json('/api/v1/core/bootstrap');

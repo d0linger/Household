@@ -37,9 +37,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   });
   const checkoutURL=base+'/m/shopping/lists/'+fixture.list.id+'/checkout';
   await page.goto(base+'/m/shopping/lists/'+fixture.list.id);
-  await page.getByRole('link',{name:'Einkauf prüfen und Abschluss öffnen',exact:true}).click();await page.locator('#checkout-editor:not([hidden])').waitFor();
+  await page.locator('.shopping-menu>summary').click();await page.locator('.shopping-menu-panel').getByRole('link',{name:'Einkauf abschließen',exact:true}).click();await page.locator('#checkout-editor:not([hidden])').waitFor();
   must(page.url()===checkoutURL,'The list links to its authenticated checkout');
-  async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
+  async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
   let failureTested=false,captured=false;
   async function reviewAll(){
    for(let n=0;n<3;n++){
@@ -59,6 +59,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    }
   }
   await reviewAll();
+  const planLines=(await page.locator('#checkout-lines').innerText()).split('\n').filter(line=>line.startsWith('Plan: '));
+  must(planLines.length>0&&planLines.every(line=>!/[.,]0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
   must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500,007 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('ausdrücklich ausgelassen')),'Review distinguishes exact stock, non-stock goods and skipped goods');
   await page.locator('[name=receipt_id]').selectOption(fixture.receipt.id);await page.locator('[name=receipt_total]').fill('8.50');
   must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('0,50 €')&&text.includes('1 Positionen ohne Schätzung')),'Receipt difference stays explicit and unknown estimates remain unknown');
@@ -72,7 +74,46 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await capture('checkout-conflict-mobile-dark');
   await reviewAll();
   must(await page.locator('[name=receipt_id]').inputValue()===fixture.receipt.id,'Refreshing the comparison preserves the selected authorized receipt');
-  await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();await page.locator('#checkout-completed:not([hidden])').waitFor();
+  must(await page.locator('#checkout-review').evaluate(el=>el.classList.contains('review-slip'))&&await page.locator('#checkout-lines').evaluate(el=>el.classList.contains('slip-rows')),'The final check is a review slip');
+  // Found by review (CodeRabbit's architecture review of #68, round 51): a refused repeat says nothing about the first
+  // submission, whose write permission and module generation are checked before the saved answer is looked up. The
+  // review stays locked until the current checkout is read, and a read that finds it still open releases the review.
+  let neverKey='';const neverOnce=route=>{if(route.request().method()==='POST'&&!neverKey){neverKey=route.request().headers()['idempotency-key'];return route.abort('failed');}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',neverOnce);
+  await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();const neverSlip=page.locator('#checkout-review .slip-unclear');await neverSlip.waitFor();await page.unroute('**/api/v1/shopping/lists/*/checkout',neverOnce);
+  let refusedKey='';const refuseOnce=route=>{if(route.request().method()==='POST'&&!refusedKey){refusedKey=route.request().headers()['idempotency-key'];return route.fulfill({status:403,contentType:'application/json',body:'{"error":"Keine Berechtigung."}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',refuseOnce);
+  const refused=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===403);await neverSlip.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await refused;
+  await page.waitForFunction(()=>!document.querySelector('#checkout-review .slip-unclear'));await page.unroute('**/api/v1/shopping/lists/*/checkout',refuseOnce);
+  must(refusedKey===neverKey&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isEnabled()&&!await page.locator('#checkout-completed').isVisible()&&(await page.locator('#checkout-message').innerText()).includes('Lade den aktuellen Vergleich'),'A refused repeat keeps the review locked and asks for the current checkout to be loaded');
+  // Found by review (local CodeRabbit, round 52): a reload that cannot finish, here because its receipt list fails, keeps
+  // the review locked and the reload available.
+  let failReceipts=true;const receiptsOnce=route=>{if(route.request().method()==='GET'&&failReceipts){failReceipts=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Belege vorübergehend nicht verfügbar."}'});}return route.continue();};await page.route('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
+  const receiptsFailed=page.waitForResponse(response=>response.url().endsWith('/attachments')&&response.status()===503);await page.locator('#checkout-refresh').click();await receiptsFailed;await page.waitForFunction(()=>!document.querySelector('#checkout-refresh').disabled);
+  await page.unroute('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
+  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&(await page.locator('#checkout-message').innerText()).includes('Belege vorübergehend nicht verfügbar'),'A reload that cannot finish keeps the review locked and the reload available');
+  await page.locator('#checkout-refresh').click();await page.locator('#checkout-editor:not([hidden])').waitFor();
+  must(!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isEnabled()&&await page.locator('#checkout-edit').isEnabled(),'Reading the current checkout, still open, releases the review');
+  await reviewAll();
+  let lostKey='',lostBody='';await page.route('**/api/v1/shopping/lists/*/checkout',async route=>{if(route.request().method()!=='POST')return route.continue();lostKey=route.request().headers()['idempotency-key'];lostBody=route.request().postData();const actual=await route.fetch();if(!actual.ok())throw Error('Checkout request itself failed: '+actual.status());await route.fulfill({status:504,contentType:'application/json',body:'{"error":"Gateway Timeout"}'});},{times:1});
+  await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();const unclear=page.locator('#checkout-review .slip-unclear');await unclear.waitFor();
+  must((await unclear.innerText()).includes('Ergebnis unklar')&&await unclear.evaluate(el=>el===document.activeElement),'An unclear answer shows "Ergebnis unklar" in the slip and takes focus');
+  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isDisabled(),'The reviewed form stays locked until the outcome is known');
+  must(await page.evaluate(()=>innerWidth>760||[...document.querySelectorAll('#checkout-confirm-form>.actions>button')].every(button=>button.getBoundingClientRect().height<=64)),'Stacked slip actions keep their natural height on phones');
+  await capture('checkout-unclear-mobile-dark');
+  // Found by review: the purchase may already be saved, so a repeat that fails with 503 keeps the slip and the lock.
+  let failRepeat=true;const failOnce=route=>{if(route.request().method()==='POST'&&failRepeat){failRepeat=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Dienst vorübergehend nicht verfügbar."}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',failOnce);
+  const failedRepeat=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===503);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await failedRepeat;
+  await page.waitForFunction(()=>document.querySelector('#checkout-review .slip-unclear button')?.getAttribute('aria-busy')!=='true');
+  must(await unclear.count()===1&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A failed repeat keeps the unclear slip and the locked form');
+  await page.unroute('**/api/v1/shopping/lists/*/checkout',failOnce);
+  // Found by review (CodeRabbit on #68, round 43): a success answer that cannot be shown settles nothing either. The
+  // review keeps its unclear slip and the locked form, and the next repeat sends the stored request again.
+  let emptyKey='',answerEmpty=true;const emptyOnce=route=>{if(route.request().method()==='POST'&&answerEmpty){answerEmpty=false;emptyKey=route.request().headers()['idempotency-key'];return route.fulfill({status:200,contentType:'application/json',body:'{}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',emptyOnce);
+  const emptied=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===200);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await emptied;
+  await page.waitForFunction(()=>document.querySelector('#checkout-review .slip-unclear button')?.getAttribute('aria-busy')!=='true');
+  must(emptyKey===lostKey&&await unclear.count()===1&&await page.locator('#checkout-review').isVisible()&&!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A success answer that cannot be shown keeps the unclear slip, the visible review and the locked form');
+  await page.unroute('**/api/v1/shopping/lists/*/checkout',emptyOnce);
+  const repeated=page.waitForRequest(request=>request.url().endsWith('/checkout')&&request.method()==='POST');await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();const again=await repeated;
+  must(lostKey&&again.headers()['idempotency-key']===lostKey&&again.postData()===lostBody,'The repeat sends the same idempotency key and byte-identical body');await page.locator('#checkout-completed:not([hidden])').waitFor();
   must(await page.locator('#checkout-completed').evaluate(el=>el===document.activeElement),'Completed checkout receives keyboard focus');
   must(await page.getByRole('link',{name:'Beleg öffnen: Kassenbeleg.png',exact:true}).count()===1,'Completed checkout links the uploaded receipt');
   const snapshot=await page.evaluate(async fixture=>{const c=await fetch('/api/v1/shopping/lists/'+fixture.list.id+'/checkout').then(r=>r.json());const lots=await fetch('/api/v1/pantry/products/'+fixture.product.id+'/lots').then(r=>r.json());return{c:c.completed,lots};},fixture);

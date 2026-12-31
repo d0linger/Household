@@ -112,7 +112,7 @@ HOUSEHOLD_BACKUP_OFFSITE_PASSWORD=…</pre>
 <p class="fine">{{t "Unterstützt werden S3-kompatible Speicher (AWS, Backblaze B2, Wasabi, Hetzner, MinIO), ein restic-REST-Server oder ein eingebundener Pfad wie ein NAS."}}</p>{{end}}</section>
 </div>
 
-<dialog id="backup-restore" aria-labelledby="backup-restore-title"><div class="dialog-heading"><h2 id="backup-restore-title">{{t "Aus Sicherung wiederherstellen"}}</h2><button type="button" data-restore-close aria-label="{{t "Schließen"}}">×</button></div>
+<dialog id="backup-restore" aria-labelledby="backup-restore-title"><div class="dialog-heading"><h2 id="backup-restore-title">{{t "Aus Sicherung wiederherstellen"}}</h2><button type="button" data-restore-close aria-label="{{t "Schließen"}}"><svg aria-hidden="true"><use href="{{icon .Asset "x"}}"/></svg></button></div>
 <p>{{t "Wiederherzustellender Stand:"}} <strong data-restore-when></strong></p>
 <p>{{t "Alle Daten und Dateien werden auf diesen Stand zurückgesetzt. Zuvor wird der aktuelle Stand gesichert und aufbewahrt."}}</p>
 <ul class="fine"><li>{{t "Household pausiert während der Umschaltung."}}</li><li>{{t "Alle Benutzer werden abgemeldet."}}</li><li>{{t "Änderungen nach dem gewählten Zeitpunkt sind danach nur im aufbewahrten früheren Stand enthalten."}}</li></ul>
@@ -120,7 +120,7 @@ HOUSEHOLD_BACKUP_OFFSITE_PASSWORD=…</pre>
 <label>{{t "Zur Bestätigung eingeben:"}} <strong class="backup-id" data-restore-phrase></strong><input name="confirmation" autocomplete="off" spellcheck="false" maxlength="64" required></label>
 <div class="actions"><button type="button" data-restore-close>{{t "Abbrechen"}}</button><button class="danger">{{t "Wiederherstellen"}}</button></div></form></dialog>
 <dialog id="backup-upload" aria-labelledby="backup-upload-title">
-<div class="dialog-heading"><h2 id="backup-upload-title">{{t "Backup-Datei hochladen"}}</h2><button type="button" data-backup-upload-close aria-label="{{t "Schließen"}}">×</button></div>
+<div class="dialog-heading"><h2 id="backup-upload-title">{{t "Backup-Datei hochladen"}}</h2><button type="button" data-backup-upload-close aria-label="{{t "Schließen"}}"><svg aria-hidden="true"><use href="{{icon .Asset "x"}}"/></svg></button></div>
 <p>{{t "Household prüft die Datei zuerst in einer separaten Datenbank. Danach kannst du den geprüften Stand wiederherstellen."}}</p>
 <form data-backup-upload>
 <label>{{t "Verschlüsselte Backup-Datei (.tar.age)"}}<input type="file" name="archive" accept=".age" aria-describedby="backup-upload-limit" required></label>

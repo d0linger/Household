@@ -3,6 +3,7 @@
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright'),AxeBuilder=require('@axe-core/playwright').default;
+const {acceptConfirmations}=require('./browser-confirm.cjs');
 const base=process.env.HOUSEHOLD_BROWSER_URL||'http://127.0.0.1:8101',origin=new URL(base);
 if(!['localhost','127.0.0.1'].includes(origin.hostname)||origin.port!=='8101'||origin.pathname!=='/'||origin.username||origin.password)throw Error('Pantry browser requires isolated Household8101');
 const output=path.resolve('outputs/pantry-extensions-review');
@@ -40,7 +41,7 @@ function parseCSV(text){
  try{
   const context=await browser.newContext({viewport:{width:1440,height:1000},serviceWorkers:'allow',...(process.env.HOUSEHOLD_BROWSER_HANDOFF?{storageState:process.env.HOUSEHOLD_BROWSER_HANDOFF}:{})});
   await context.route('**/*',route=>{if(new URL(route.request().url()).origin!==origin.origin){report.externalRequests.push(route.request().url());return route.abort();}return route.continue();});
-  const page=await context.newPage();page.setDefaultTimeout(20000);page.on('pageerror',error=>report.errors.push(safe(error)));page.on('dialog',dialog=>dialog.accept());
+  const page=await context.newPage();page.setDefaultTimeout(20000);page.on('pageerror',error=>report.errors.push(safe(error)));page.on('dialog',dialog=>dialog.accept());await acceptConfirmations(context);
   if(process.env.HOUSEHOLD_BROWSER_HANDOFF){await page.goto(base+'/');if(['/login','/change-password'].includes(new URL(page.url()).pathname))throw Error('Shared Pantry browser session unavailable');}
   else{
    if(!initial||!process.env.HOUSEHOLD_BROWSER_USER)throw Error('Explicit disposable credentials or shared session required');
@@ -62,7 +63,7 @@ function parseCSV(text){
   const code='LOCAL-'+Date.now();await create('pantry','barcodes',{product_id:product.id,pack_id:pack.id,code});
   const settled=async id=>page.waitForFunction(id=>document.querySelector('#'+id)?.getAttribute('aria-busy')==='false',id);
   async function choose(parent,id,label){const box=typeof parent==='string'?page.locator(parent):parent;await box.locator('input[type=search]').fill(label);await box.getByRole('button',{name:'Suchen',exact:true}).click();await box.locator('option[value="'+id+'"]').waitFor({state:'attached'});await box.locator('select').selectOption(id);}
-  async function capture(name){const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const axe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();report.accessibility.push({name,violations:axe.violations});must(!axe.violations.length,'Axe '+name);must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'No horizontal overflow '+name);}
+  async function capture(name){const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const axe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:axe.violations});must(!axe.violations.length,'Axe '+name);must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'No horizontal overflow '+name);}
 
   await page.goto(base+'/m/pantry/leftovers');await settled('pantry-leftovers');
   const containers=page.locator('#pl-containers>.pe-row');must(await containers.first().getByLabel('Tatsächlich übrige Portionen').inputValue()==='','Cooked portions never prefill leftover quantity');

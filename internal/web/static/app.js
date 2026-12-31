@@ -1,5 +1,169 @@
 const _householdText_app_js = (source, ...args) => { const i18n = globalThis.HouseholdI18n; if (i18n) return i18n.t(source, ...args); let index = 0; return args.length ? source.replace(/%%|%[sdv]/g, token => token === '%%' ? '%' : String(args[index++] ?? '')) : source; };
 /* Household uses only bundled assets. Private pages are never service-worker cached. */
+// Script-built rows use the same bundled outline icons as the templates. The
+// sprite address is content-hashed, so the page names it once in a meta tag.
+window.HouseholdIcon = name => {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use');
+  const sprite = document.querySelector('meta[name="household-icons"]')?.content;
+  svg.setAttribute('aria-hidden', 'true');
+  if (sprite && /^[a-z0-9-]+$/.test(name)) use.setAttribute('href', sprite + '#' + name);
+  svg.append(use);
+  return svg;
+};
+// One confirmation dialog for every binding or destructive decision (DESIGN.md).
+// It reuses the page's #confirm-dialog (or builds it on pages without one), names
+// the decision in its title, explains the consequence in its body and labels the
+// confirming button with the verb. Escape and the cancel button answer no; the
+// backdrop never decides. Calls queue, so two decisions never share the dialog.
+window.HouseholdConfirm = (() => {
+  let queue = Promise.resolve();
+  function dialogElement() {
+    let dialog = document.getElementById('confirm-dialog');
+    if (dialog) return dialog;
+    dialog = document.createElement('dialog');
+    dialog.id = 'confirm-dialog';
+    dialog.setAttribute('aria-labelledby', 'confirm-dialog-title');
+    const title = document.createElement('h2'), body = document.createElement('p'), actions = document.createElement('div'), cancel = document.createElement('button'), accept = document.createElement('button');
+    title.id = 'confirm-dialog-title';
+    body.id = 'confirm-dialog-description';
+    actions.className = 'actions';
+    cancel.type = 'button';
+    cancel.dataset.confirmCancel = '';
+    accept.type = 'button';
+    accept.id = 'confirm-delete';
+    actions.append(cancel, accept);
+    dialog.append(title, body, actions);
+    document.body.append(dialog);
+    return dialog;
+  }
+  function ask({title, body = '', confirm, cancel, danger = true}) {
+    return new Promise(resolve => {
+      const dialog = dialogElement(), heading = dialog.querySelector('#confirm-dialog-title'), description = dialog.querySelector('#confirm-dialog-description');
+      const accept = dialog.querySelector('#confirm-delete'), dismiss = dialog.querySelector('[data-close],[data-confirm-cancel]'), opener = document.activeElement;
+      heading.textContent = title || _householdText_app_js('Bestätigen?');
+      description.textContent = body;
+      description.hidden = !body;
+      if (body) dialog.setAttribute('aria-describedby', description.id); else dialog.removeAttribute('aria-describedby');
+      accept.textContent = confirm || _householdText_app_js('Bestätigen');
+      accept.className = danger ? 'danger' : 'primary';
+      accept.disabled = false;
+      dismiss.textContent = cancel || _householdText_app_js('Abbrechen');
+      let answer = false, settled = false;
+      const restore = () => { if (opener instanceof HTMLElement && opener.isConnected && !opener.matches(':disabled')) opener.focus({preventScroll: true}); };
+      // The browser removes `open` at once but fires `close` in a later task, so the question settles as soon as the
+      // dialog is closed: a press right after it, or the next queued question, does not wait for the event.
+      const settle = () => {
+        if (settled || dialog.open) return;
+        settled = true;
+        accept.removeEventListener('click', yes);
+        dismiss.removeEventListener('click', no);
+        dialog.removeEventListener('cancel', cancelled);
+        dialog.removeEventListener('close', closed);
+        restore();
+        resolve(answer);
+        // A guard may keep its opener disabled until the answer settles; return
+        // focus once it is enabled again, unless the page has moved focus since.
+        if (document.activeElement !== opener) setTimeout(() => {
+          const active = document.activeElement;
+          if (!active || active === document.body || active === dialog || dialog.contains(active)) restore();
+        });
+      };
+      const yes = () => { answer = true; dialog.close(); settle(); };
+      const no = () => { dialog.close(); settle(); };
+      const cancelled = event => { event.preventDefault(); dialog.close(); settle(); };
+      // Any other close (Escape without a cancel event, a page-wide close button) settles here. A late `close` from
+      // an earlier question finds the dialog open again for this one and is ignored by settle().
+      const closed = () => settle();
+      accept.addEventListener('click', yes);
+      dismiss.addEventListener('click', no);
+      dialog.addEventListener('cancel', cancelled);
+      dialog.addEventListener('close', closed);
+      dialog.showModal();
+      // The safe answer has the initial focus, so Enter never confirms by accident.
+      dismiss.focus();
+    });
+  }
+  return options => {
+    const turn = queue.then(() => ask(options || {}));
+    queue = turn.catch(() => false);
+    return turn;
+  };
+})();
+// Time zones in copy (DESIGN.md, F-N12): a zone is named only when it differs
+// from the device's own zone; otherwise it is implied. `suffix` returns the
+// zone between `before` and `after`, or nothing.
+window.HouseholdZone = {
+  note(zone) { const name = String(zone || ''); let device = ''; try { device = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { device = ''; } return name && name !== device ? name : ''; },
+  suffix(zone, before = ' · ', after = '') { const name = window.HouseholdZone.note(zone); return name ? before + name + after : ''; },
+};
+
+// Pending-state pattern (DESIGN.md): a write shows its state where it started.
+// "Wird gespeichert …" appears at once; a failed write says whether it is
+// certainly not saved (5xx: the server rolled back) or unconfirmed (no answer)
+// and is sent again unchanged, with its idempotency key, never as a new change.
+window.HouseholdPending = {
+  label: state => state === 'saving' ? _householdText_app_js('Wird gespeichert …') : state === 'unclear' ? _householdText_app_js('Nicht bestätigt. Vielleicht schon gespeichert.') : _householdText_app_js('Nicht gespeichert.'),
+  retryLabel: state => state === 'unclear' ? _householdText_app_js('Erneut senden') : _householdText_app_js('Erneut versuchen'),
+  // A request without an HTTP status (network failure, timeout) or a gateway
+  // error is unclear; another server error rolled back and is retryable;
+  // refusals and conflicts keep their own handling.
+  outcome: error => { const status = Number(error?.status) || 0; return status === 0 || status === 502 || status === 504 ? 'unclear' : status >= 500 ? 'failed' : null; },
+  // Review slip (DESIGN.md): an unclear answer to a binding change is resolved
+  // only by sending the same submission again (same URL, key and body), never a
+  // submission rebuilt from the form. `repeat` receives the button and resolves
+  // to true when the outcome is settled; the notice then disappears.
+  unclearTitle: () => _householdText_app_js('Ergebnis unklar'),
+  unclearText: () => _householdText_app_js('Die Verbindung brach ab, bevor eine Antwort kam. Vielleicht wurde schon gespeichert. Wiederholen sendet dieselbe Übermittlung noch einmal und legt nichts doppelt an. Ändern geht erst wieder, wenn das Ergebnis feststeht.'),
+  repeatLabel: () => _householdText_app_js('Gleiche Übermittlung wiederholen'),
+  slipUnclear(host, repeat) {
+    host.querySelector(':scope > .slip-unclear')?.remove();
+    const box = document.createElement('div'), title = document.createElement('h3'), text = document.createElement('p'), button = document.createElement('button');
+    box.classList.add('notice', 'slip-unclear'); box.setAttribute('role', 'alert'); box.tabIndex = -1;
+    title.textContent = window.HouseholdPending.unclearTitle();
+    text.textContent = window.HouseholdPending.unclearText();
+    button.type = 'button'; button.className = 'primary'; button.textContent = window.HouseholdPending.repeatLabel();
+    button.addEventListener('click', async () => {
+      if (button.getAttribute('aria-busy') === 'true') return;
+      window.HouseholdPending.busy(button, true);
+      try { if (await repeat(button)) box.remove(); } finally { window.HouseholdPending.busy(button, false); }
+    });
+    box.append(title, text, button); host.append(box); box.focus();
+    return box;
+  },
+  // Marks the control that started a write without disabling it, so keyboard
+  // focus stays on it; callers ignore repeated presses in code.
+  busy(control, on) {
+    if (!(control instanceof HTMLElement)) return;
+    if (on) { control.setAttribute('aria-busy', 'true'); control.setAttribute('aria-disabled', 'true'); }
+    else { control.removeAttribute('aria-busy'); control.removeAttribute('aria-disabled'); }
+  },
+};
+// A focused destination in the scrolling phone bar stays fully in view when the
+// viewport changes (rotation), so its whole 44px target remains reachable (F-N19).
+addEventListener('resize', () => {
+  const link = document.activeElement;
+  if (link instanceof HTMLElement && link.parentElement?.classList.contains('mobile-nav')) link.scrollIntoView({block: 'nearest', inline: 'nearest'});
+});
+// Backdrop policy (DESIGN.md): only dialogs marked data-light-dismiss (the
+// navigation tray and the appearance picker) close when a press starts and ends
+// on the backdrop. Their one input is the appearance choice, so they stay open
+// while anything in them is unsaved ([data-unsaved]) or saving (aria-busy).
+(() => {
+  let started = null;
+  const outside = (dialog, event) => {
+    const box = dialog.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  };
+  const light = target => target instanceof HTMLDialogElement && target.open && target.hasAttribute('data-light-dismiss');
+  const held = dialog => dialog.getAttribute('aria-busy') === 'true' || dialog.querySelector('[aria-busy="true"],[data-unsaved]') !== null;
+  document.addEventListener('pointerdown', event => { started = light(event.target) && outside(event.target, event) ? event.target : null; });
+  document.addEventListener('pointercancel', () => { started = null; });
+  document.addEventListener('click', event => {
+    const dialog = event.target;
+    if (started && dialog === started && light(dialog) && outside(dialog, event) && !held(dialog)) dialog.close();
+    started = null;
+  });
+})();
 // Report script errors of signed-in pages without personal data: the error
 // class (never its message, which can quote user input), script file and
 // position only, at most five per page load.
@@ -36,7 +200,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     const focus=JSON.parse(sessionStorage.getItem('household-focus')||'null');sessionStorage.removeItem('household-focus');
     if(focus&&focus.user===user&&focus.household===household&&focus.path===location.pathname+location.search&&focus.until>Date.now())all('[data-check]').find(button=>button.dataset.actionUrl===focus.url)?.focus();
   } catch {}
-  let deferredInstall, worker, pendingDelete;
+  let deferredInstall, worker;
   let toastTimer;
   function toast(message) {const box = $('#toast'); box.textContent = message; box.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => box.hidden = true, 6000);}
   async function clearPrivateDeviceData(includePush=false){
@@ -102,7 +266,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     });
     addEventListener('pageshow', event => {if (event.persisted) watchTabs();});
   }
-  all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
+  // A dialog that names its initial focus (the account tray's close control) keeps it; others start at their first field.
+  all('[data-open]').forEach(button => button.addEventListener('click', () => {const dialog = document.getElementById(button.dataset.open); dialog.showModal(); if (!dialog.querySelector('[autofocus]')) $('input:not([type=hidden]),select,textarea', dialog)?.focus();}));
   all('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
   all('[data-back]').forEach(button => button.addEventListener('click', () => history.length > 1 ? history.back() : location.assign('/')));
   // Date-time fields carry the server instant (data-time) and the household zone (data-timezone). The control
@@ -397,19 +562,35 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     try {const result=await request(button.dataset.actionUrl,'POST',body,key);try{sessionStorage.setItem('household-undo',JSON.stringify({user,url:button.dataset.actionUrl,until:Date.now()+10000,body:{data:{checked:!body.data.checked},version:result.version,generation:body.generation}}));}catch{}rememberShoppingFocus(button.dataset.actionUrl);location.reload();}
     catch(error){if(!error.status && !navigator.onLine){try{await queueMutation(button.dataset.actionUrl,'POST',body,key);}catch(e){toast(e.message);}}else toast(error.message);button.disabled=false;}
   }));
-  all('[data-delete]').forEach(button => button.addEventListener('click',() => {pendingDelete=button;$('#confirm-dialog').showModal();}));
-  $('#confirm-delete')?.addEventListener('click',async event => {
-    if(!pendingDelete)return;const button=pendingDelete;event.currentTarget.disabled=true;
+  // Record deletion names the record and keeps the decision in the shared dialog.
+  // Dates read as dates and long primary texts (notes, steps) are shortened.
+  const recordName=value=>{
+    const raw=String(value||'').replace(/\s+/g,' ').trim();
+    if(/^\d{4}-\d{2}-\d{2}$/.test(raw)){const date=new Date(raw+'T00:00:00Z');if(!Number.isNaN(date.getTime()))return new Intl.DateTimeFormat(document.documentElement.lang||undefined,{dateStyle:'medium',timeZone:'UTC'}).format(date);}
+    if(raw.length<=60)return raw;
+    const cut=raw.lastIndexOf(' ',57);
+    return raw.slice(0,cut>20?cut:57)+'…';
+  };
+  // A running deletion marks its button busy without disabling it (HouseholdPending.busy), so focus
+  // stays on the button during the request and after a failure; repeated presses are ignored here.
+  all('[data-delete]').forEach(button => button.addEventListener('click',async () => {
+    // The question is asynchronous: a second press while it is open asks nothing more.
+    const running=()=>button.disabled||button.getAttribute('aria-busy')==='true'||button.dataset.asking==='true';
+    if(running())return;
+    const name=recordName(button.dataset.name);
+    button.dataset.asking='true';
+    const confirmed=await window.HouseholdConfirm({title:name?_householdText_app_js('„%s“ löschen?',name):_householdText_app_js('Eintrag löschen?'),body:_householdText_app_js('Verknüpfte Daten können betroffen sein. Dieser Vorgang kann nicht rückgängig gemacht werden.'),confirm:_householdText_app_js('Löschen')}).finally(()=>{delete button.dataset.asking;});
+    if(!confirmed||running())return;
+    window.HouseholdPending.busy(button,true);
     try{await request(button.dataset.delete,'DELETE',{data:{},version:Number(button.dataset.version),generation:Number(button.dataset.generation)},crypto.randomUUID());location.assign(button.dataset.return);}
-    catch(error){toast(error.message);$('#confirm-dialog').close();}finally{event.currentTarget.disabled=false;}
-  });
+    catch(error){toast(error.message);window.HouseholdPending.busy(button,false);}
+  }));
   // One-shot confirmation for an edit that reloads the record page; it stores no record content.
   try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');sessionStorage.removeItem(savedKey);if(saved&&saved.user===user&&saved.path===location.pathname&&saved.until>Date.now())toast((_householdText_app_js('Änderungen gespeichert.')));}catch{}
   try{const saved=JSON.parse(sessionStorage.getItem('household-undo')||'null');sessionStorage.removeItem('household-undo');if(saved&&saved.user===user&&saved.until>Date.now()&&/^\/api\/v1\/m\/shopping\/items\/[0-9a-f-]{36}\/actions\/check$/.test(saved.url)){toast((_householdText_app_js('Artikel aktualisiert.')));const undo=document.createElement('button');undo.textContent=(_householdText_app_js('Rückgängig'));undo.addEventListener('click',async()=>{undo.disabled=true;try{await request(saved.url,'POST',saved.body,crypto.randomUUID());rememberShoppingFocus(saved.url);location.reload();}catch(error){toast(error.message);}});$('#toast').append(undo);setTimeout(()=>undo.remove(),saved.until-Date.now());}}catch{}
+  // Device settings: offline consent. Appearance has its one control in the account tray (F-N26).
   const preferences = $('#preferences');
-  const appearance = window.HouseholdTheme;
   if (preferences) {
-    preferences.elements.theme.value = appearance?.get() || 'system';
     try {preferences.elements.offline.checked = localStorage.getItem('household-offline-owner') === user;} catch {}
     const status = document.createElement('p'); status.id = 'preferences-status'; status.setAttribute('role', 'status'); status.hidden = true;
     const errorBox = document.createElement('p'); errorBox.id = 'preferences-error'; errorBox.className = 'form-error'; errorBox.setAttribute('role', 'alert'); errorBox.hidden = true;
@@ -419,22 +600,20 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
       event.preventDefault();
       if (saving) return;
       saving = true;
-      const theme = preferences.elements.theme.value, offline = preferences.elements.offline.checked;
+      const offline = preferences.elements.offline.checked;
       const buttons = all('button[type=submit],button:not([type]),input[type=submit]', preferences).map(button => ({button, disabled:button.disabled}));
       buttons.forEach(({button}) => button.disabled = true); preferences.setAttribute('aria-busy', 'true');
       errorBox.hidden = true; errorBox.textContent = ''; status.hidden = false; status.textContent = (_householdText_app_js('Geräteeinstellungen werden gespeichert …'));
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
-        if (!appearance) throw new Error((_householdText_app_js('Darstellung konnte nicht geladen werden. Bitte neu laden.')));
-        const response = await fetch('/api/v1/core/preferences', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf()}, body:JSON.stringify({theme,offline}), signal:controller.signal})
+        const response = await fetch('/api/v1/core/preferences', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf()}, body:JSON.stringify({offline}), signal:controller.signal})
           .catch(() => {throw new Error((_householdText_app_js('Einstellungen konnten nicht gespeichert werden. Prüfe deine Verbindung und versuche es erneut.')));});
         if (!response.ok) throw new Error((_householdText_app_js('Einstellungen konnten nicht gespeichert werden. Bitte erneut versuchen.')));
-        const applied = appearance.apply(theme, {persist:true});
         if (offline) localStorage.setItem('household-offline-owner', user);
         else {localStorage.removeItem('household-offline-owner'); await clearPrivateDeviceData();}
-        let message = applied.persisted ? (_householdText_app_js('Geräteeinstellungen gespeichert.')) : (_householdText_app_js('Darstellung angewendet. Dieses Gerät konnte die Darstellung nicht dauerhaft speichern.'));
-        if (preferences.elements.theme.value !== theme || preferences.elements.offline.checked !== offline) message += (_householdText_app_js(' Deine weiteren Änderungen sind noch nicht gespeichert.'));
+        let message = (_householdText_app_js('Geräteeinstellungen gespeichert.'));
+        if (preferences.elements.offline.checked !== offline) message += (_householdText_app_js(' Deine weiteren Änderungen sind noch nicht gespeichert.'));
         status.textContent = message;
       } catch (error) {
         status.hidden = true; status.textContent = ''; errorBox.textContent = error.message; errorBox.hidden = false;
@@ -445,7 +624,8 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     });
   }
   const choiceText=value=>({piece:(_householdText_app_js('Stück')),portion:(_householdText_app_js('Portionen')),tsp:(_householdText_app_js('TL')),tbsp:(_householdText_app_js('EL')),available:(_householdText_app_js('Verfügbar')),unavailable:(_householdText_app_js('Nicht verfügbar')),substituted:(_householdText_app_js('Ersatz gewählt')),diesel:(_householdText_app_js('Diesel')),petrol:(_householdText_app_js('Benzin')),lpg:'LPG',cng:'CNG',receive:(_householdText_app_js('Zugang')),consume:(_householdText_app_js('Verbrauch')),waste:(_householdText_app_js('Entsorgung')),adjust:(_householdText_app_js('Korrektur')),expense:(_householdText_app_js('Ausgabe')),refund:(_householdText_app_js('Erstattung')),dinner:(_householdText_app_js('Abendessen')),lunch:(_householdText_app_js('Mittagessen')),breakfast:(_householdText_app_js('Frühstück')),snack:(_householdText_app_js('Zwischenmahlzeit')),actual:(_householdText_app_js('Abgelesen')),estimated:(_householdText_app_js('Geschätzt'))})[value]||String(value);
-  function localDate(value,time=false){const date=new Date(value);return isNaN(date)?String(value):new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale?.() || 'de-AT'),{dateStyle:'medium',...(time?{timeStyle:'short'}:{}),timeZone:'Europe/Vienna'}).format(date);}
+  /* A civil date stays its own day; an instant is shown in the household zone the page names (G116.17). */
+  function localDate(value,time=false){const civil=/^\d{4}-\d{2}-\d{2}$/.test(String(value??'')),date=new Date(civil?value+'T00:00:00Z':value);if(isNaN(date))return String(value);const locale=globalThis.HouseholdI18n?.locale?.() || 'de-AT',options={dateStyle:'medium',...(time&&!civil?{timeStyle:'short'}:{})};let zone=civil?'UTC':document.documentElement.dataset.timezone||'Europe/Vienna';try{new Intl.DateTimeFormat(locale,{timeZone:zone});}catch{zone='Europe/Vienna';}return new Intl.DateTimeFormat(locale,{...options,timeZone:zone}).format(date);}
   async function reviewFormConflict(form, body) {
     $('.conflict-review',form)?.remove();
     const article=document.createElement('section');article.className=("conflict-review queue-entry");article.tabIndex=-1;
@@ -580,7 +760,7 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
     async function loadReport(){
       if(loading)return;
       const restoreFocus=content.contains(document.activeElement);
-      loading=true;report.setAttribute('aria-busy','true');status.textContent=(_householdText_app_js('Auswertung wird geladen …'));
+      loading=true;report.setAttribute('aria-busy','true');status.textContent=(_householdText_app_js('Auswertung wird geladen …'));status.classList.remove('sr-only');
       observer?.disconnect();regions=[];content.replaceChildren();
       const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
       try{
@@ -600,11 +780,11 @@ const _householdText_app_js = (source, ...args) => { const i18n = globalThis.Hou
           for(const row of rows){const tr=document.createElement('tr');for(const key of section.columns){const td=document.createElement('td');let value=row[key];if(value!==null&&value!==undefined){if(key.endsWith('_minor'))value=window.HouseholdReportValues.euroMinor(value);else if(['from_date','to_date','date'].includes(key))value=localDate(value);else if(typeof value==='boolean')value=value?(_householdText_app_js('Ja')):(_householdText_app_js('Nein'));else if(['stock','minimum','distance','quantity','per_100km','odometer'].includes(key))value=String(value).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.',(globalThis.HouseholdI18n?.language()==='en'?'.':','));else value=choiceText(value);}td.textContent=value??'–';tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);content.append(title,hint,wrap);regions.push({wrap,hint});
         }
 
-        status.textContent=regions.length?(_householdText_app_js('Auswertung geladen.')):(_householdText_app_js('Noch keine auswertbaren Daten.'));
+        status.textContent=regions.length?(_householdText_app_js('Auswertung geladen.')):(_householdText_app_js('Noch keine auswertbaren Daten.'));status.classList.toggle('sr-only',regions.length>0);
         watchReports();
         if(restoreFocus){report.tabIndex=-1;report.focus({preventScroll:true});}
       }catch(error){
-        status.textContent=(_householdText_app_js('Auswertung nicht verfügbar.'));
+        status.textContent=(_householdText_app_js('Auswertung nicht verfügbar.'));status.classList.remove('sr-only');
         content.replaceChildren();regions=[];
         const message=document.createElement('p'),retry=document.createElement('button');
         message.className='error-text';message.setAttribute('role','alert');

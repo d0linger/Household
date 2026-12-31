@@ -1,5 +1,6 @@
 {{define "fuel-module-capture"}}
 <section class="panel fm-quick-entry" aria-label="{{t "Tankung schnell erfassen"}}">
+  <p class="fine">{{t "Der Kilometerzähler gehört zum oben gewählten Fahrzeug und wird bei einem Wechsel sofort neu geladen."}}</p>
   <button type="button" id="fm-apply-defaults">{{t "Meine aktuellen Vorgaben einsetzen"}}</button>
   <div data-fm-actions="fillup.save"></div>
   <details><summary>{{t "Weitere Angaben"}}</summary><p>{{t "Vorgaben sind eine Eingabehilfe. Prüfe Fahrzeug, Buchungsdatum und dafür passende Kilometerstandsreihe. Zwei Werte aus Menge, Einheitspreis und Betrag reichen für einen berechneten dritten Wert; die Rundung wird vor der Übernahme gezeigt."}}</p><p>{{t "Die Fahrzeugauswahl bleibt beim Bereichswechsel erhalten."}} <a id="fm-selected-overview" href="/m/fuel/workspace/overview" data-pane="overview">{{t "Zur Fahrzeugübersicht"}}</a></p></details>

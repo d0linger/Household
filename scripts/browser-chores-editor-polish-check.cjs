@@ -46,6 +46,7 @@ async function runChoresEditorPolishChecks(page,{persist=false,preview:checkPrev
  if(persist){
   const calendar=await page.evaluate(async()=>{const response=await fetch('/api/v1/chores/tasks?scope=household&limit=1',{cache:'no-store'});if(response.status!==200)throw Error('Fixture calendar unavailable: HTTP '+response.status);const body=await response.json();return {today:body.today,timezone:body.timezone};});
   await page.locator('[name=starts_on]').fill(calendar.today);await page.locator('[name=effective_on]').fill(calendar.today);
+  const advanced=page.locator('details.chores-advanced');if(await advanced.count()&&!await advanced.evaluate(details=>details.open))await advanced.locator('summary').click();
   await page.locator('[name=timezone]').fill(calendar.timezone);await page.locator('[name=local_time]').fill('00:00');
  }
  if(checkPreviews){

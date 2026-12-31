@@ -397,7 +397,10 @@ func (s *Server) Handler() http.Handler {
 	s.registerNotificationRoutes(mux)
 	mux.Handle("GET /api/v1/core/push/subscriptions", s.require(s.pushSubscriptionsAPI))
 	mux.Handle("POST /api/v1/core/push/subscriptions", s.require(s.pushSubscriptionsAPI))
-	mux.Handle("DELETE /api/v1/core/push/subscriptions/{id}", s.require(s.pushDisableAPI))
+	// A withdrawal is a POST with a JSON body, never a DELETE: the page's request helper sends its CSRF token only with
+	// a body, and a server without this route refuses it. A page of the previous release sends a DELETE without a token;
+	// with no route it gets the mux's 404, not the 403 that it would take for a lost sign-in.
+	mux.Handle("POST /api/v1/core/push/subscriptions/{id}/withdrawal", s.require(s.pushWithdrawalAPI))
 	mux.Handle("GET /m/{module}/{entity}", s.require(s.moduleContract(s.modulePage)))
 	mux.Handle("GET /m/{module}/reports", s.require(s.moduleContract(s.reportPage)))
 	mux.Handle("GET /m/{module}/{entity}/{id}", s.require(s.moduleContract(s.detailPage)))

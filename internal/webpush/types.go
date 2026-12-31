@@ -49,8 +49,12 @@ type Receiver struct {
 }
 
 type RegisterInput struct {
-	DeviceID     string   `json:"device_id"`
-	VAPIDKeyID   string   `json:"vapid_key_id"`
+	DeviceID   string `json:"device_id"`
+	VAPIDKeyID string `json:"vapid_key_id"`
+	// Replaces is the revision of this device's connection as the page listed it, or "" where it listed none; a
+	// registration refuses once that has changed. The HTTP API requires it. In-process callers that leave it nil, such as
+	// the delivery tests registering fresh fixtures, register without that check.
+	Replaces     *string  `json:"replaces"`
 	Subscription Receiver `json:"subscription"`
 }
 
@@ -60,6 +64,11 @@ type SubscriptionView struct {
 	State        string    `json:"state"`
 	VAPIDKeyID   string    `json:"vapid_key_id"`
 	RegisteredAt time.Time `json:"registered_at"`
+	// Revision names the stored connection's current registration and whether it is disabled (connectionRevision).
+	Revision string `json:"revision"`
+	// EndpointDigest names the browser subscription the connection addresses (endpointDigest), so a page can tell
+	// whether it is its current one. The endpoint itself is never returned.
+	EndpointDigest string `json:"endpoint_digest"`
 }
 
 type Subscriptions struct {

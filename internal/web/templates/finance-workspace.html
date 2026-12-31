@@ -1,7 +1,7 @@
 {{define "finance-workspace"}}
 <link rel="stylesheet" href="{{index .Asset "finance.css"}}">
 <section id="finance-workspace" class="finance-workspace" data-pane="{{index .Extra "pane"}}" aria-busy="true">
- <div class="page-heading"><div><p class="editorial-kicker">{{t "Finanzen"}}</p><h1 id="finance-heading">{{t "Finanzen"}}</h1><p id="finance-context" class="muted">{{t "Aktuellen berechtigten Stand laden …"}}</p></div><button id="finance-new-entry" class="primary" type="button">{{t "Buchung erfassen"}}</button></div>
+ <div class="page-heading"><div><h1 id="finance-heading">{{t "Finanzen"}}</h1><p id="finance-context" class="muted">{{t "Aktuellen berechtigten Stand laden …"}}</p></div><button id="finance-new-entry" class="primary" type="button">{{t "Buchung erfassen"}}</button></div>
  {{if ne (index .Extra "pane") "overview"}}{{template "workspace-nav" .}}{{end}}
  <label class="finance-mobile-pane" hidden aria-hidden="true">{{t "Finanzbereich"}}<select id="finance-pane" tabindex="-1"><option value="overview">{{t "Übersicht"}}</option><option value="entries">{{t "Buchungen"}}</option><option value="accounts">{{t "Konten"}}</option><option value="planning">{{t "Planung"}}</option><option value="people">{{t "Personen"}}</option><option value="import">{{t "Import"}}</option><option value="reports">{{t "Berichte"}}</option></select></label>
  <aside id="finance-account-context" class="finance-account-context" aria-labelledby="finance-account-context-label" hidden><div><span id="finance-account-context-label" class="fine">{{t "Angezeigtes Konto"}}</span><strong id="finance-account-context-name"></strong></div><div class="actions"><button type="button" id="finance-account-context-open">{{t "Konto öffnen"}}</button><button type="button" id="finance-account-context-clear">{{t "Kontofilter aufheben"}}</button></div></aside>
@@ -15,9 +15,9 @@
  <section id="finance-summary" class="panel finance-summary" aria-label="{{t "Vollständige autorisierte Auswertung"}}"></section>
  <section id="finance-chart" class="panel" aria-label="{{t "Auswertung als Diagramm"}}" aria-describedby="finance-chart-scroll-help" tabindex="0" hidden></section>
  {{if eq (index .Extra "pane") "overview"}}<nav class="finance-destinations" aria-label="{{t "Finanzbereiche"}}">
-  <a href="/m/expenses/workspace/accounts" data-finance-context-link><svg aria-hidden="true"><use href="{{icon .Asset "wallet"}}"/></svg>{{t "Konten"}} →</a>
-  <a href="/m/expenses/workspace/entries" data-finance-context-link><svg aria-hidden="true"><use href="{{icon .Asset "list"}}"/></svg>{{t "Buchungen"}} →</a>
-  <a href="/m/expenses/workspace/planning" data-finance-context-link><svg aria-hidden="true"><use href="{{icon .Asset "gauge"}}"/></svg>{{t "Budgets"}} →</a>
+  <a href="/m/expenses/workspace/accounts" data-finance-context-link><svg aria-hidden="true"><use href="{{icon .Asset "wallet"}}"/></svg>{{t "Konten"}}<svg aria-hidden="true"><use href="{{icon .Asset "chevron-right"}}"/></svg></a>
+  <a href="/m/expenses/workspace/entries" data-finance-context-link><svg aria-hidden="true"><use href="{{icon .Asset "list"}}"/></svg>{{t "Buchungen"}}<svg aria-hidden="true"><use href="{{icon .Asset "chevron-right"}}"/></svg></a>
+  <a href="/m/expenses/workspace/planning" data-finance-context-link><svg aria-hidden="true"><use href="{{icon .Asset "gauge"}}"/></svg>{{t "Budgets"}}<svg aria-hidden="true"><use href="{{icon .Asset "chevron-right"}}"/></svg></a>
  </nav>{{end}}
  <section id="finance-recent" class="finance-recent" hidden></section>
  {{if eq (index .Extra "pane") "overview"}}{{template "workspace-nav" .}}{{end}}

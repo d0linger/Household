@@ -63,6 +63,60 @@ func TestShoppingClosedJSONRejectsAmbiguityAndBounds(t *testing.T) {
 	}
 }
 
+// A withdrawal's body names exactly one revision; Disable refuses an empty or malformed one.
+func TestPushWithdrawalJSONIsClosed(t *testing.T) {
+	revision := strings.Repeat("0a", 32)
+	read := func(contentType, body string) (pushWithdrawalInput, error) {
+		r := httptest.NewRequest("POST", "/api/v1/core/push/subscriptions/s/withdrawal", strings.NewReader(body))
+		r.Header.Set("Content-Type", contentType)
+		var input pushWithdrawalInput
+		return input, readShoppingExtensionJSON(httptest.NewRecorder(), r, &input, 256)
+	}
+	if input, err := read("application/json", `{"revision":"`+revision+`"}`); err != nil || input.Revision != revision {
+		t.Fatalf("valid revision rejected or changed: %q %v", input.Revision, err)
+	}
+	for _, tc := range []struct{ name, contentType, body string }{
+		{"form", "application/x-www-form-urlencoded", "revision=" + revision},
+		{"null", "application/json", `{"revision":null}`},
+		{"number", "application/json", `{"revision":1}`},
+		{"duplicate", "application/json", `{"revision":"` + revision + `","revision":"` + revision + `"}`},
+		{"unknown", "application/json", `{"revision":"` + revision + `","id":"s"}`},
+		{"wrong_case", "application/json", `{"Revision":"` + revision + `"}`},
+		{"trailing", "application/json", `{"revision":"` + revision + `"}{}`},
+		{"array", "application/json", `[{"revision":"` + revision + `"}]`},
+		{"over_limit", "application/json", `{"revision":"` + strings.Repeat("0", 256) + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := read(tc.contentType, tc.body); err == nil {
+				t.Fatalf("ambiguous or unbounded withdrawal accepted: %s", tc.body)
+			}
+		})
+	}
+}
+
+// A registration names the revision its page listed, "" where it listed none; the closed reader requires the member and
+// refuses null, so no page registers without that check.
+func TestShoppingPushJSONRequiresReplaces(t *testing.T) {
+	read := func(replaces string) (webpush.RegisterInput, error) {
+		body := `{"device_id":"d","vapid_key_id":"k",` + replaces + `"subscription":{"endpoint":"e","keys":{"p256dh":"p","auth":"a"}}}`
+		r := httptest.NewRequest("POST", "/api/v1/core/push/subscriptions", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		var input webpush.RegisterInput
+		return input, readShoppingExtensionJSON(httptest.NewRecorder(), r, &input, 8192)
+	}
+	for _, replaces := range []string{``, `"replaces":null,`, `"replaces":1,`} {
+		if _, err := read(replaces); err == nil {
+			t.Fatalf("registration without a listed revision accepted: %s", replaces)
+		}
+	}
+	for _, want := range []string{"", strings.Repeat("0a", 32)} {
+		input, err := read(`"replaces":"` + want + `",`)
+		if err != nil || input.Replaces == nil || *input.Replaces != want {
+			t.Fatalf("listed revision %q not read: %v", want, err)
+		}
+	}
+}
+
 func TestShoppingPushJSONRejectsNestedUnknownAndDuplicateKeys(t *testing.T) {
 	for _, body := range []string{
 		`{"subscription":{"endpoint":"first","endpoint":"second"}}`,
