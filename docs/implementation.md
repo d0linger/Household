@@ -5198,3 +5198,29 @@ Checks run on 7259f89:
 - `go vet` with the integration and testtools tags and `gofmt` passed. golangci-lint v2.16.0 in Linux found no issue in `internal/webpush` and `internal/web`. The push unit tests passed.
 - A local CodeRabbit deep review of the change against 1a9f88e found nothing. Its one unverified question was whether the version bump keeps the Notifications page from turning the category on again. The page answers the 409 by reloading the device's categories and applying the current state, and the notification settings browser check covers that conflict path, so nothing changed.
 - Gemini did not run.
+
+## Werkbank redesign: round 68, the consent rule for a new device authorization (2026-12-31)
+
+Part A's hosted review of round 67 (4b53139) generated no actionable comments and opened no thread. Its Change Stack found no new defect. Its open concerns are the earlier split-draft ones: part A pairs the page with base's templates and server. Its security architecture panel did not load in three tries between 00:01Z and 00:16Z, so this record counts nothing from it.
+
+Part B's hosted review of round 67 waits for the next hourly review slot. Before it, my own review of round 67's consent fix found one more gap:
+
+- **The consent reset depended on housekeeping, and a second sign-in kept the categories (Medium, security; fixed).** Round 67 turned a device's categories off only for a connection that was disabled before the registration arrived. A registration also retires a connection that is no longer current, as housekeeping does at its next pass: its sign-in ended, its role or authorization changed, it expired, or its push key is an old one. A reconnect of such a connection before that pass kept its categories; one after it started with them off. A renewal under a second sign-in of the account, while the first was still current, kept them as well. The device plan requires that a new sign-in not extend consent silently (`docs/notifications-device-plan.md`, requirement group "Einwilligung"). `Register` already recorded `device_authorized` for exactly these registrations: a new connection, a reconnect of a connection that was disabled before it or that it retired, and a renewal under another sign-in or authorization. The consent reset now follows that rule, in the same block. A renewal in the same sign-in of a connection that is still current keeps the categories. `docs/shopping-extension-api.md` describes the rule.
+  - What changes for existing behavior: after a sign-out, housekeeping retires the connection at the worker's next pass, which runs every 30 seconds, so a reconnect after that already started with the categories off, in base because the row was deleted and in round 67 because it was kept and reset. What changes is a reconnect before that pass, and a renewal under a second sign-in that is still current. In base, both kept the device's categories. Registration stays a deliberate step on the page.
+  - `TestNotificationSecurityDeviceHooksAndNoHistoricalReplay` already treats a registration after a session transition as a new authorization. It does not look at the device's categories afterwards.
+
+Checks run on d5cd10e:
+
+- All 13 push integration tests ran on a task-owned PostgreSQL database, among them the new `TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff` with its three cases: another sign-in while the first is current, a new sign-in after the first ended before housekeeping, and the same sign-in after a role change. Twelve passed. `TestShoppingPushControlled429AndOldEndpointReplacement` passed its own steps and failed at its fixture's cleanup ("clean integration schemas: timeout"), while three task databases and three test runs shared the machine. Run again alone, it passed.
+- Five revert proofs each failed the expected tests or cases with only their change made, on a fresh task database each:
+  - the rule without the disabled state: the withdrawal test, and the case of a role change;
+  - the rule without the sign-in: the case of another sign-in;
+  - round 67's registration code: all three new cases;
+  - a reset on every renewal: the withdrawal test, at the renewal in the same sign-in;
+  - the reset without its version bump: the withdrawal test and all three new cases.
+
+  The first try of the reset-on-every-renewal proof replaced the rule's condition with `true`. That left `chosenData` unused, so the package did not compile, and the runner did not count it. Its rerun kept that variable in use and failed the withdrawal test at its renewal in the same sign-in.
+- `go vet` with the integration and testtools tags and `gofmt` passed. golangci-lint v2.16.0 in Linux found no issue in `internal/webpush` and `internal/web`, on a clean export of d5cd10e. All Go unit tests passed on that export (35 packages), the push unit tests among them.
+- A local CodeRabbit deep review of d5cd10e against a61a3bc found nothing in its 3 files and asked no question.
+- Round 67's run of all push and notification integration tests, on a61a3bc: 28 passed and none failed before the run reached its 40-minute limit, while `TestNotificationFuelPopulated11UpgradePreservesFacts` was running. The 27 tests it had not reached ran again with a 120-minute limit. Nine passed. `TestNotificationMetersControlledDeliveryAndFinalSourceGuards` passed all 12 of its cases and failed at its fixture's cleanup, under the same load. I stopped that run when round 68 changed the registration code, so its other 17 tests did not run locally; CI runs all of them on round 68's head. Run again alone on d5cd10e, the meters test passed.
+- Gemini did not run.
