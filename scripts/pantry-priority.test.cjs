@@ -1,0 +1,70 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const quick=require('../internal/web/static/pantry-priority.js');
+const lot=(facts={})=>({id:'11111111-1111-4111-8111-111111111111',version:3,product_version:4,location_version:5,movement_count:2,stock:'500.000000',unit:'g',integer_quantities:false,product_archived:false,location_archived:false,use_by_on:null,best_before_on:'2027-01-10',opening_hint_on:'',...facts});
+const measure=(quantity,unit)=>String(Number(quantity))+' '+unit,unit=code=>code==='piece'?'Stück':code;
+const saved={movement_id:'22222222-2222-4222-8222-222222222222',stock_after:'250.000000',movement_count:3},current={id:lot().id,stock:'350.000000',movement_count:3};
+
+test('a row offers all of the stock and an exact half',()=>{
+ assert.deepEqual(quick.offers(lot(),'2026-12-31'),{all:'500.000000',half:'250.000000'});
+ assert.deepEqual(quick.offers(lot({stock:'0.000003'}),'2026-12-31'),{all:'0.000003',half:''},'Half of an odd micro-unit is no exact amount');
+ assert.deepEqual(quick.offers(lot({stock:'3.000000',unit:'piece',integer_quantities:true}),'2026-12-31'),{all:'3.000000',half:''},'Half of an odd number of pieces is no whole piece');
+ assert.deepEqual(quick.offers(lot({stock:'4.000000',unit:'piece',integer_quantities:true}),'2026-12-31'),{all:'4.000000',half:'2.000000'});
+});
+test('a row without bookable stock offers nothing',()=>{
+ for(const facts of [{stock:'0.000000'},{stock:'-1.000000'},{product_archived:true},{location_archived:true}])assert.equal(quick.offers(lot(facts),'2026-12-31'),null,JSON.stringify(facts));
+});
+test('a lot past any of its dates keeps the reviewed way',()=>{
+ for(const kind of ['use_by_on','opening_hint_on','best_before_on']){
+  assert.equal(quick.offers(lot({best_before_on:null,[kind]:'2026-12-30'}),'2026-12-31'),null,kind+' before today');
+  assert.ok(quick.offers(lot({best_before_on:null,[kind]:'2026-12-31'}),'2026-12-31'),kind+' today');
+ }
+ assert.equal(quick.offers(lot({use_by_on:'2027-02-01',best_before_on:'2026-12-30'}),'2026-12-31'),null,'One past date is enough');
+ assert.ok(quick.offers(lot({best_before_on:null}),'2026-12-31'),'An unknown date is not a past date');
+ assert.equal(quick.past(lot({best_before_on:null}),'2026-12-31'),false);
+});
+test('a list left open overnight follows the household day, and an earlier device clock does not turn it back',()=>{
+ const zone='Europe/Vienna';
+ assert.equal(quick.day('2026-12-31',zone,new Date('2026-12-31T22:59:59Z')),'2026-12-31');
+ assert.equal(quick.day('2026-12-31',zone,new Date('2026-12-31T23:00:00Z')),'2027-01-01','Midnight in the household, not on the device');
+ assert.equal(quick.day('2026-12-31',zone,new Date('2026-12-01T12:00:00Z')),'2026-12-31');
+ assert.equal(quick.day('2026-12-31','No/Zone',new Date('2027-01-05T12:00:00Z')),'2026-12-31','Without a usable zone the day of the list stays');
+});
+test('an own amount is checked against the shown stock before anything is sent',()=>{
+ assert.equal(quick.own(' 1,25 ',lot({stock:'3.000000',unit:'l'}),measure,unit),'1.250000');
+ assert.equal(quick.own('500',lot(),measure,unit),'500.000000');
+ assert.throws(()=>quick.own('  ',lot(),measure,unit),{message:'Bitte eine Menge eintragen.'});
+ assert.throws(()=>quick.own('501',lot(),measure,unit),{message:'Es sind nur 500 g da.'});
+ assert.throws(()=>quick.own('1,5',lot({stock:'3.000000',unit:'piece',integer_quantities:true}),measure,unit),{message:'Nur ganze Stück.'});
+ for(const raw of ['0','-1','abc','0.0000001','1e2'])assert.throws(()=>quick.own(raw,lot(),measure,unit),undefined,raw);
+});
+test('a request names the facts the row shows, and booking and undo differ only in their detail',()=>{
+ const facts={generation:7,lot_version:3,product_version:4,location_version:5,movement_count:2,balance:'500.000000'};
+ assert.deepEqual(JSON.parse(quick.body(lot(),7,'consume',{mode:'half',quantity:'',pack_id:'',pack_version:0})),{...facts,action:'consume',mode:'half',quantity:'',pack_id:'',pack_version:0});
+ assert.deepEqual(JSON.parse(quick.body(lot(),7,'undo',{movement_id:saved.movement_id})),{...facts,action:'undo',movement_id:saved.movement_id});
+});
+test('only a readable receipt counts as saved',()=>{
+ const first={unsure:false};
+ assert.equal(quick.verdict(first,200,saved),'saved');
+ for(const data of [null,{},{...saved,movement_id:undefined},{...saved,stock_after:250},{...saved,movement_count:'3'}])assert.equal(quick.verdict(first,200,data),'unclear',JSON.stringify(data));
+});
+test('no answer and gateway errors are unclear, another server error saved nothing',()=>{
+ for(const status of [0,502,504])assert.equal(quick.verdict({unsure:false},status,null),'unclear',String(status));
+ for(const status of [500,503])assert.equal(quick.verdict({unsure:false},status,{error:'x'}),'failed',String(status));
+ for(const status of [0,500,503,504])assert.equal(quick.verdict({unsure:true},status,null),'unclear','Once unclear stays unclear after '+status);
+});
+test('a first refusal says what the row may do next',()=>{
+ const first={unsure:false};
+ assert.equal(quick.verdict(first,409,{error:'x',current}),'changed');
+ assert.equal(quick.verdict(first,409,{error:'x',current:null}),'conflict');
+ assert.equal(quick.verdict(first,409,null),'conflict');
+ for(const status of [400,401,403,404,422,429])assert.equal(quick.verdict(first,status,{error:'x',current}),'refused',String(status));
+ assert.equal(quick.verdict(first,409,{error:'x',current:{...current,existing_reversal_id:saved.movement_id}}),'reversed');
+});
+test('a refused repeat proves nothing about the first send',()=>{
+ const repeat={unsure:true};
+ assert.equal(quick.verdict(repeat,200,saved),'saved','A stored result settles it');
+ assert.equal(quick.verdict(repeat,409,{error:'x',current}),'unproven','The answer carries the current stock');
+ for(const [status,data] of [[401,null],[403,{error:'x'}],[404,{error:'x'}],[409,{error:'x'}],[422,{error:'x'}]])assert.equal(quick.verdict(repeat,status,data),'locked',String(status));
+ assert.equal(quick.verdict(repeat,409,{error:'x',current:{...current,existing_reversal_id:saved.movement_id}}),'reversed');
+});

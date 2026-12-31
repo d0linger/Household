@@ -3,8 +3,11 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -162,6 +165,94 @@ func TestPantryDailyPriorityPaginationAndDateKinds(t *testing.T) {
 	response, raw, err := f.request(http.MethodGet, base+"&q=changed&cursor="+url.QueryEscape(firstPage.Next), f.token, "", "", nil, nil)
 	if err != nil || response.StatusCode != 422 {
 		t.Fatal("priority cursor not filter-bound", response, string(raw), err)
+	}
+}
+
+// A row of "Zuerst verbrauchen" books from what the page, the list and the last answer told it, and never reads the lot
+// in between. This walks the same way: half, the rest, and the rest taken back.
+func TestPantryDailyPriorityDirectConsumption(t *testing.T) {
+	f := newIntegrationFixture(t)
+	product, lot := pantryFixture(t, f, "direct consumption")
+	lid := store.String(lot["id"])
+	auditCreate(t, f, "pantry", "stock_movements", store.Record{"lot_id": lid, "reason": "receive", "quantity_delta": "3"})
+	shoppingTestMember(t, f, "pantry-direct-reader", "reader")
+	readerToken, _, err := f.app.Auth.Login(f.ctx, "pantry-direct-reader", integrationPassword, "", "127.0.0.1", "direct-reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := f.app.Store.States()["pantry"].Generation
+	for _, tc := range []struct{ name, token, writable string }{
+		{"writer page", f.token, "true"},
+		{"reader page", readerToken, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, raw, err := f.request(http.MethodGet, "/m/pantry/priority", tc.token, "", "", nil, nil)
+			if err != nil || response.StatusCode != 200 {
+				t.Fatal(response, string(raw), err)
+			}
+			page := string(raw)
+			if want := fmt.Sprintf(`<section id="pantry-priority" data-generation="%d" data-writable="%s">`, generation, tc.writable); !strings.Contains(page, want) {
+				t.Fatal("list page lacks its generation or write right", want)
+			}
+			// Deferred scripts run in document order: the exact amounts must be ready before the rows use them.
+			amounts, rows := strings.Index(page, `/pantry-daily.js"`), strings.Index(page, `/pantry-priority.js"`)
+			if amounts < 0 || rows < amounts {
+				t.Fatal("exact amounts do not load before the rows", amounts, rows)
+			}
+		})
+	}
+	response, raw, err := f.request(http.MethodGet, "/api/v1/pantry/priority?product="+store.String(product["id"]), f.token, "", "", nil, nil)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatal(response, string(raw), err)
+	}
+	var list struct {
+		Records []store.Record `json:"records"`
+	}
+	if err = json.Unmarshal(raw, &list); err != nil || len(list.Records) != 1 {
+		t.Fatal("list record", string(raw), err)
+	}
+	row := list.Records[0]
+	book := func(key string, detail store.Record) store.Record {
+		t.Helper()
+		body := store.Record{"generation": generation, "lot_version": row["version"], "product_version": row["product_version"], "location_version": row["location_version"], "movement_count": row["movement_count"], "balance": row["stock"]}
+		maps.Copy(body, detail)
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, raw, err := f.request(http.MethodPost, "/api/v1/pantry/lots/"+lid+"/consume", f.token, f.app.Auth.CSRF(f.token, "session"), "application/json", bytes.NewReader(encoded), map[string]string{"Idempotency-Key": key})
+		if err != nil || response.StatusCode != 200 {
+			t.Fatal("booking from the row's own facts refused", response, string(raw), err)
+		}
+		result, err := store.DecodeRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	adopt := func(result store.Record, quantity, stock string) {
+		t.Helper()
+		if result["quantity"] != quantity || result["stock_after"] != stock {
+			t.Fatal("answer names another amount or stock", result)
+		}
+		row["stock"], row["movement_count"] = result["stock_after"], result["movement_count"]
+	}
+	choice := func(mode, quantity string) store.Record {
+		return store.Record{"action": "consume", "mode": mode, "quantity": quantity, "pack_id": "", "pack_version": 0}
+	}
+	key := value.UUID()
+	half := book(key, choice("half", ""))
+	// A resend after a lost answer carries the same key and the same, by then outdated facts.
+	if again := book(key, choice("half", "")); again["movement_id"] != half["movement_id"] {
+		t.Fatal("resend booked a second time", half, again)
+	}
+	adopt(half, "1.500000", "1.500000")
+	rest := book(value.UUID(), choice("amount", store.String(row["stock"])))
+	adopt(rest, "1.500000", "0.000000")
+	adopt(book(value.UUID(), store.Record{"action": "undo", "movement_id": rest["movement_id"]}), "1.500000", "1.500000")
+	current, err := f.app.Store.PantryLotState(f.ctx, f.identity, lid)
+	if err != nil || current["stock"] != "1.500000" || store.Int(current["movement_count"]) != 4 {
+		t.Fatal("row and lot disagree", current, err)
 	}
 }
 

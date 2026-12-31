@@ -50,6 +50,118 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await page.goto(priority);await page.locator('[data-lot="'+fixture.unknown+'"]').waitFor();await page.emulateMedia({colorScheme:'dark'});await page.evaluate(()=>window.HouseholdTheme.apply('dark',{persist:false}));await capture('priority-dark-mobile');await capture('priority-lots-dark-mobile','#priority-rows');must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Priority rows fit mobile dark theme');
   await page.goto(base+'/m/pantry/barcodes');await page.getByRole('button',{name:'Hinzufügen',exact:false}).first().click();await page.locator('#create-dialog[open]').waitFor();await page.locator('#create-dialog [name=pack_id][data-reference-state=ready]').waitFor();const search=page.locator('#create-dialog [name=pack_id]').locator('xpath=ancestor::div[contains(@class,"reference-field")]').locator('input[type=search]');await search.fill(fixture.suffix);await search.locator('..').getByRole('button',{name:'Suchen',exact:true}).click();await page.locator('#create-dialog [name=pack_id][data-reference-state=ready]').waitFor();must((await page.locator('#create-dialog [name=pack_id]').innerText()).includes('750 g')&&(await page.locator('#create-dialog [name=pack_id]').innerText()).includes('Vorratsalltag'),'Generic pack references include product and current exact pack content');await page.locator('#create-dialog [data-close]').first().click();
   await page.goto(consume);await ready();await page.setViewportSize({width:1440,height:1000});await page.emulateMedia({colorScheme:'light'});await page.evaluate(()=>window.HouseholdTheme.apply('light',{persist:false}));await capture('consume-history-desktop');must((await page.locator('#consume-operations').innerText()).includes('zurückgenommen'),'Stored history labels the reversed consumption');
+  // Direct consumption in the list (DESIGN.md): a product of its own with dates ahead, because the lots above are past theirs.
+  // Every case works on its own row, so the rows also prove that they do not disturb each other.
+  const direct=await page.evaluate(async({generation,suffix})=>{
+   const csrf=document.querySelector('meta[name="csrf-token"]').content,ahead=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,10);
+   const create=async(entity,data)=>{const r=await fetch('/api/v1/m/pantry/'+entity,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({generation,data})});if(!r.ok)throw Error(await r.text());return r.json();};
+   const product=await create('products',{name:'Direktverbrauch '+suffix,unit_code:'g'}),location=await create('locations',{name:'Kühlschrank '+suffix}),lots={};
+   for(const [name,days] of Object.entries({night:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27})){
+    const lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(days),notes:'Fall '+name});
+    await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;
+   }
+   return {product:product.id,name:'Direktverbrauch '+suffix,lots};
+  },fixture);
+  const list=base+'/m/pantry/priority?product='+direct.product,bookings=[];
+  const url=name=>base+'/api/v1/pantry/lots/'+direct.lots[name]+'/consume',sent=name=>bookings.filter(booking=>booking.url===url(name));
+  page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/consume'))bookings.push({url:request.url(),key:request.headers()['idempotency-key'],body:request.postData()});});
+  const row=name=>page.locator('[data-lot="'+direct.lots[name]+'"]'),control=(name,kind)=>row(name).locator('[data-quick='+kind+']'),press=(name,kind)=>control(name,kind).click();
+  const says=(name,text)=>row(name).getByText(text,{exact:true}).waitFor(),stock=name=>row(name).locator('.pantry-stock-line').innerText();
+  const focused=(name,kind)=>control(name,kind).evaluate(node=>node===document.activeElement),serverStock=name=>page.evaluate(async lid=>(await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json())).lot.stock,direct.lots[name]);
+  const openList=async()=>{await page.goto(list);await row('offline').waitFor();},afterGuard=()=>page.waitForTimeout(450);
+  const answerOnce=(name,handler)=>page.route(url(name),handler,{times:1}),loseAnswer=name=>answerOnce(name,async route=>{await route.fetch();await route.abort();});
+  // What another member does meanwhile, from the facts they see.
+  const elsewhere=(name,detail)=>page.evaluate(async({lid,generation,detail})=>{
+   const view=await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json()),{lot}=view,body={generation,action:'consume',mode:'amount',quantity:'',pack_id:'',pack_version:0,lot_version:lot.version,product_version:lot.product_version,location_version:lot.location_version,movement_count:lot.movement_count,balance:lot.stock,...detail};
+   if(detail.action==='undo')body.movement_id=view.operations.find(operation=>operation.kind==='consume').movement_id;
+   const r=await fetch('/api/v1/pantry/lots/'+lid+'/consume',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());
+  },{lid:direct.lots[name],generation:fixture.generation,detail});
+  const unclear='Nicht bestätigt. Vielleicht schon gespeichert.';
+
+  await openList();await control('twice','toggle').scrollIntoViewIfNeeded();const place=await control('twice','toggle').boundingBox();await press('twice','toggle');const placeOpen=await control('twice','toggle').boundingBox();
+  must(place.x===placeOpen.x&&place.y===placeOpen.y,'The row button keeps its place when the choices open');
+  must(await control('twice','all').innerText()==='Alles, 500 g'&&await control('twice','half').innerText()==='Hälfte, 250 g','The choices name their exact amounts');
+  await capture('direct-open-desktop');
+  await press('twice','half');await says('twice','250 g verbraucht. Bestand danach: 250 g.');
+  must(sent('twice').length===1&&await stock('twice')==='250 g'&&await control('twice','half').isHidden(),'Two touches book half of the stock without a review slip');
+  must(await focused('twice','undo')&&await page.locator('#priority-booking-status').textContent()===direct.name+', Fall twice: 250 g verbraucht. Bestand danach: 250 g.','After the booking the focus is on its undo and the live region names product, lot and outcome');
+  await afterGuard();await press('twice','undo');await says('twice','Rückgängig gemacht. Bestand danach: 500 g.');
+  must(sent('twice').length===2&&await stock('twice')==='500 g'&&await focused('twice','toggle')&&await serverStock('twice')==='500.000000','One more touch takes the booking back in the same row');
+  await afterGuard();await press('twice','toggle');
+  // Whatever an answer shows must not be pressed by a tap that was already on its way.
+  await row('twice').evaluate(node=>new MutationObserver((_,observer)=>{const undo=node.querySelector('[data-quick=undo]');if(undo&&!undo.closest('[hidden]')){observer.disconnect();undo.click();}}).observe(node,{subtree:true,childList:true,attributes:true}));
+  await control('twice','half').dblclick();await says('twice','250 g verbraucht. Bestand danach: 250 g.');await afterGuard();
+  must(sent('twice').length===3&&await serverStock('twice')==='250.000000','A double tap books once and does not undo');
+
+  await press('own','toggle');const amount=row('own').locator('input');await amount.fill('501');await press('own','own');await says('own','Es sind nur 500 g da.');
+  must(await amount.getAttribute('aria-invalid')==='true'&&await amount.evaluate(node=>node===document.activeElement)&&!sent('own').length,'An amount above the stock is refused in its field before anything is sent');
+  await amount.fill('125,5');await amount.press('Enter');await says('own','125,5 g verbraucht. Bestand danach: 374,5 g.');
+  must(JSON.parse(sent('own')[0].body).quantity==='125.500000'&&await amount.inputValue()==='','An own amount is booked exactly and leaves an empty field');
+  await elsewhere('own',{quantity:'50'});await afterGuard();await press('own','undo');await says('own','Inzwischen geändert. Bestand jetzt: 324,5 g. Es wurde nichts gebucht.');
+  await afterGuard();await press('own','undo');await says('own','Rückgängig gemacht. Bestand danach: 450 g.');must(await serverStock('own')==='450.000000','Undo on a lot changed meanwhile shows the new stock first and then takes back only its own booking');
+
+  await press('all','toggle');await press('all','all');await says('all','500 g verbraucht. Bestand danach: 0 g.');
+  must(await stock('all')==='0 g'&&await control('all','toggle').isHidden(),'An emptied lot stays in its place and offers no further booking');
+  await afterGuard();await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 500 g.');must(await control('all','toggle').isVisible(),'Taking back the last amount offers the lot again');
+
+  await loseAnswer('lost');await press('lost','toggle');await press('lost','half');await says('lost',unclear);
+  must(await control('lost','all').isDisabled()&&await control('lost','half').isDisabled()&&await row('lost').locator('input').evaluate(node=>node.readOnly)&&await control('all','toggle').isEnabled(),'An unclear booking pauses its own row only');
+  await page.locator('#priority-refresh').click();await says('lost',unclear+' Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('lost','retry'),'Loading the list again leads to the open booking instead');
+  await afterGuard();const leaving=page.waitForEvent('dialog'),left=row('lost').getByRole('link',{name:'Charge bearbeiten'}).click({noWaitAfter:true});const question=await leaving;must(question.type()==='beforeunload','Leaving with an open booking asks first');await question.dismiss();await left;
+  await press('lost','retry');await says('lost','250 g verbraucht. Bestand danach: 250 g.');const [first,second]=sent('lost');
+  must(sent('lost').length===2&&first.key===second.key&&first.body===second.body&&await serverStock('lost')==='250.000000','The resend carries the same key and body and is booked once');
+
+  await loseAnswer('refused');await press('refused','toggle');await press('refused','half');await says('refused',unclear);await afterGuard();
+  await answerOnce('refused',route=>route.fulfill({status:403,contentType:'application/json',body:'{"error":"Keine Berechtigung"}'}));await press('refused','retry');await says('refused',unclear+' Keine Berechtigung');
+  must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'A refused repeat proves nothing and keeps the choices locked');
+  await afterGuard();await press('refused','reload');await says('refused','Bestand vorher: 500 g, jetzt: 250 g. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.');
+  must(await control('refused','half').innerText()==='Hälfte, 125 g'&&await control('refused','half').isEnabled()&&sent('refused').length===2,'The current stock opens the choices again');
+
+  await press('changed','toggle');await row('changed').locator('input').fill('400');
+  await elsewhere('changed',{quantity:'200'});
+  await press('changed','own');await says('changed','Inzwischen geändert. Bestand jetzt: 300 g. Es wurde nichts gebucht.');
+  must(await stock('changed')==='300 g'&&await control('changed','half').innerText()==='Hälfte, 150 g'&&await row('changed').locator('input').inputValue()==='400'&&await serverStock('changed')==='300.000000','A lot changed elsewhere shows its new stock, keeps the typed amount and waits for a new press');
+  await afterGuard();await press('changed','half');await says('changed','150 g verbraucht. Bestand danach: 150 g.');
+  await elsewhere('changed',{action:'undo'});await afterGuard();await press('changed','undo');await says('changed','Inzwischen geändert. Bestand jetzt: 300 g. Es wurde nichts gebucht.');
+  await afterGuard();await press('changed','undo');await says('changed','Dieser Verbrauch ist schon rückgängig gemacht. Bestand jetzt: 300 g.');
+  must(await control('changed','undo').isHidden()&&await stock('changed')==='300 g'&&await serverStock('changed')==='300.000000','A booking taken back elsewhere is not taken back twice');
+
+  await answerOnce('failed',route=>route.fulfill({status:500,contentType:'application/json',body:'{"error":"Interner Fehler"}'}));await press('failed','toggle');await press('failed','all');await says('failed','Nicht gespeichert.');
+  must(await control('failed','retry').innerText()==='Erneut versuchen'&&await control('failed','half').isEnabled(),'A server error that saved nothing offers a retry and leaves the choices open');
+  await afterGuard();await press('failed','retry');await says('failed','500 g verbraucht. Bestand danach: 0 g.');must(sent('failed')[0].key===sent('failed')[1].key&&sent('failed')[0].body===sent('failed')[1].body,'The retry repeats the identical request');
+
+  await context.setOffline(true);await press('offline','toggle');await press('offline','half');await says('offline','Offline nicht möglich. Buchen braucht eine Verbindung.');must(!sent('offline').length&&await control('offline','half').isEnabled(),'Offline nothing is sent and the choices stay');
+  await context.setOffline(false);await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
+  // This request never reached the server, and another member books before it is sent again.
+  await afterGuard();await answerOnce('offline',route=>route.abort());await press('offline','toggle');await press('offline','half');await says('offline',unclear);await elsewhere('offline',{quantity:'100'});
+  await afterGuard();await press('offline','retry');await says('offline','Bestand vorher: 250 g, jetzt: 150 g. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.');
+  must(await control('offline','half').innerText()==='Hälfte, 75 g'&&await control('offline','half').isEnabled()&&await serverStock('offline')==='150.000000','A refused repeat that brings the lot names the stock before and now and books nothing');
+
+  // The device clock moves on eleven days, as in a list left open; the lot of this row is past its date by then.
+  await page.evaluate(()=>{const Real=Date,shift=11*864e5;globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});
+  await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.');
+  must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day and leads a lot past its date to the review');
+
+  await page.goto(priority);await page.locator('[data-lot="'+fixture.unknown+'"]').waitFor();const pastRow=page.locator('[data-lot="'+fixture.first+'"]'),undated=page.locator('[data-lot="'+fixture.unknown+'"]');
+  must(await pastRow.locator('[data-quick=toggle]').isHidden()&&await pastRow.getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await pastRow.getByRole('link',{name:'Charge auswählen und Verbrauch prüfen'}).isVisible(),'A lot past its date offers the reviewed way and the loss, no direct consumption');
+  await undated.locator('[data-quick=toggle]').click();must(await undated.locator('[data-quick=all]').innerText()==='Alles, 0,000001 kg'&&await undated.locator('[data-quick=half]').isHidden(),'Half is left out where it is no exact amount');
+
+  const editPage=(from,to)=>page.route(list,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
+  await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();
+  must((await row('all').locator('.pantry-quick-outcome .row-status').innerText()).startsWith('Nicht gespeichert. ')&&await control('all','half').isDisabled(),'A conflict that names no lot asks for the current stock first');
+  await afterGuard();await press('all','reload');await says('all','Bestand jetzt: 500 g.');await afterGuard();await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation');
+
+  await editPage(/data-writable="true"/,'data-writable="false"');await openList();must(await page.locator('[data-quick]').count()===0&&await row('twice').getByRole('link').count()===3,'A reader keeps the links and gets no booking control');
+
+  await page.setViewportSize({width:320,height:844});await page.emulateMedia({colorScheme:'dark'});await openList();await page.evaluate(()=>window.HouseholdTheme.apply('dark',{persist:false}));
+  await control('twice','toggle').evaluate(node=>scrollTo(0,node.getBoundingClientRect().bottom+scrollY-innerHeight+96));await press('twice','toggle');
+  must(await row('twice').locator('.pantry-quick').evaluate(node=>node.getBoundingClientRect().bottom<=document.querySelector('.mobile-nav').getBoundingClientRect().top),'Choices opened at the lower edge of a phone scroll into view above the navigation');await press('twice','toggle');
+  await control('twice','toggle').focus();await page.keyboard.press('Enter');await page.keyboard.press('Tab');must(await focused('twice','all'),'The choices follow their button in the keyboard order');
+  await capture('direct-open-dark-mobile','[data-lot="'+direct.lots.twice+'"]');
+  const small=await row('twice').locator('button:visible,input:visible').evaluateAll(nodes=>nodes.filter(node=>{const box=node.getBoundingClientRect();return box.width<44||box.height<44;}).length);
+  must(!small&&await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'At 320px every control of the open row is a full target and nothing overflows');
+  await control('twice','all').focus();await page.keyboard.press('Tab');await page.keyboard.press('Enter');await says('twice','125 g verbraucht. Bestand danach: 125 g.');must(await focused('twice','undo'),'The keyboard books and reaches the undo');
+  await capture('direct-booked-dark-mobile','[data-lot="'+direct.lots.twice+'"]');
   must(!report.errors.length,'No pantry daily JavaScript errors');must(!report.externalRequests.length,'No external pantry daily requests');report.passed=true;
  }catch(e){report.passed=false;report.failure=String(e);throw e;}finally{await fs.writeFile(path.join(output,'browser-report.json'),JSON.stringify(report,null,2));await browser.close();}
  console.log(JSON.stringify({checks:report.checks.length,accessibility:report.accessibility.length,screenshots:report.screenshots.length}));

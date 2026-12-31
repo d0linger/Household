@@ -8,9 +8,11 @@ Keep exact stock and the immutable movement journal as the authority. Product ro
 
 The consumption review shows product, named location/lot, amount/unit, current stock and resulting stock. It offers an exact own amount, half of the reviewed stock, or a configured number of packs. A pack is an explicit exact quantity in a compatible unit; it never means the entire current lot. Half/pack results that violate integer quantities or the supported decimal precision require correction rather than rounding. Review survives validation failures. An unknown network outcome retains the exact body and request key and freezes further writes until explicitly recovered.
 
+The priority list also books directly in the row, decided by the owner on 2026-12-31: all of the stock, half of it or an own amount, with one press and without the review, and with an undo in the same row that asks nothing. This is limited to lots that are not past any of their dates; for the others, and for packs, the reviewed form stays the way. DESIGN.md "Direct consumption" is the binding description.
+
 ## Stock concurrency and undo
 
-Use the household/session/module barrier, operation-key serialization and lot-first locking. A journal insertion does not currently advance `lots.version`: compare the reviewed metadata version, projection movement count and exact remaining stock after the lot lock. Treat a missing projection as zero stock/count, never as an implicit positive balance. A concurrent booking returns the named current balance and preserves the intended quantity; continuing requires a new explicit review. Do not blindly rebase a half-stock or pack operation.
+Use the household/session/module barrier, operation-key serialization and lot-first locking. A journal insertion does not currently advance `lots.version`: compare the reviewed metadata version, projection movement count and exact remaining stock after the lot lock. Treat a missing projection as zero stock/count, never as an implicit positive balance. A concurrent booking returns the named current balance and preserves the intended quantity; continuing requires a new explicit review, or in the priority row a new press on the amounts of the current balance. Do not blindly rebase a half-stock or pack operation.
 
 Consumption and its durable operation identity, audit/projections and outbox effects must commit together. A matching operation key must recover the original movement after a lost response and receipt expiry; a changed payload under that key conflicts. Bounded snapshots/metadata cannot contain raw credentials or unbounded human content.
 
@@ -36,11 +38,11 @@ Use unit tests for exact pack/half arithmetic, unsupported dimensions, integer/p
 
 ## Direction contract
 
-THESIS: Put a named lot and its exact stock immediately beside a reviewable consumption decision. Date priority explains the proposed order; it never substitutes a hidden stock mutation for the user's choice.
+THESIS: Put a named lot and its exact stock immediately beside a reviewable consumption decision. Date priority explains the proposed order; it never substitutes a hidden stock mutation for the user's choice. In the priority row that choice is the press on an exact amount: it books at once and stays reversible there.
 
 OWN-WORLD: Extend Household's established Operate surface, system sans, green accent, quiet separators, labelled native inputs and 44px controls. Preserve DESIGN.md and existing light/dark tokens. This is an ordinary extension, with no new visual world or generated imagery.
 
-STORY: Find an earlier-dated lot or look up a local barcode, inspect source/date/stock, select an exact amount, review before/after, then book. A conflict retains the selection. A lost response freezes further writes while the same operation is recovered.
+STORY: Find an earlier-dated lot or look up a local barcode, inspect source/date/stock, select an exact amount, review before/after, then book. A conflict retains the selection. A lost response freezes further writes while the same operation is recovered. For a lot that is not past a date the list is enough: open the row, press the amount, take it back there if it was wrong.
 
 FIRST VIEWPORT: Area navigation, page title and status precede the selected product/lot, exact balance and opening source. The amount form and its explicit review follow in the same bounded column. Priority uses readable separated rows; smaller screens stack actions and inputs.
 
@@ -53,5 +55,6 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 - Pack definitions: at most 50 per product; compatible exact base quantity with six decimal places. Barcode aliases: at most 100 per product; 1–64 printable ASCII characters, surrounding whitespace trimmed, case and leading zeroes preserved. These are local identifiers; no GTIN check digit certification is claimed.
 - The priority list returns at most 50 lots per page with a signed cursor tied to household, member, generation, filters, timezone and current calendar day. Positive active stock only; unknown dates follow known dates. Product-specific filtering is the manual FEFO suggestion.
 - Consumption reviews load one bounded consistent statement: lot, packs, barcodes and the latest 20 operation summaries. Full journal history remains separately reachable. The server locks parents first, then reads the current projection in a new READ COMMITTED statement before comparing metadata versions, stock and movement count.
+- Direct consumption in the priority row uses the same endpoint, body and receipts as the reviewed form (`mode` `amount` or `half`, never `pack`), so the journal notes it as "Geprüfter Schnellverbrauch" as well. The next booking or undo in the row continues from the answer's `stock_after` and `movement_count`; a booking changes no version. The server compares both under the lot lock, so two presses on the same shown stock can never both be booked. The server does not check dates for a consumption: leaving the direct way out for lots past a date is a rule of the page.
 - Uncertain-response recovery retains the exact request/key in the current page and warns before navigation. It is not a persistent offline booking queue. Stored operation receipts are durable; their immediate-after stock is explicitly historical.
 - Opening durations may be zero, remain null when unknown, and must name their source. They do not replace use-by dates. Existing generic administration handles pack/barcode edits; local lookup does not request a camera or external catalogue.
