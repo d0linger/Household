@@ -210,6 +210,8 @@ if(typeof document!=='undefined')(()=>{
  function say(entry,text,failed=false){entry.text=text;entry.failed=failed;entry.hint='';shift(entry);paint(entry);announce(entry);}
  // Leaves what the row says about its booking and adds to it.
  function add(entry,text){entry.hint=text;shift(entry);paint(entry);announce(entry);}
+ // Nothing was sent. An earlier booking of the row stays named and can still be taken back.
+ function refuse(entry,text){if(entry.undo){entry.failed=true;add(entry,text);}else say(entry,text,true);}
  // While an answer is on its way the row says no more than that.
  function wait(entry){entry.hint='';live.textContent='';shift(entry);paint(entry);}
  // Newer facts replace what the row says about its lot, its dates included.
@@ -222,11 +224,10 @@ if(typeof document!=='undefined')(()=>{
  function offered(entry){
   const offer=quick.offers(entry.lot,today(entry));
   if(offer)return offer;
-  const text=tr('Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.');
   entry.expanded=false;adopt(entry,entry.lot);
-  // Taking a booking back depends on no date, so an undo that failed can still be repeated.
-  if(entry.write?.action==='undo')add(entry,text);
-  else{entry.write=null;entry.undo='';say(entry,text,true);}
+  // A failed booking ends with its date. Taking one back depends on no date, so an undo that failed can be repeated.
+  if(entry.write?.action!=='undo')entry.write=null;
+  refuse(entry,tr('Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.'));
   return null;
  }
  function consume(entry,pressed){
@@ -237,7 +238,6 @@ if(typeof document!=='undefined')(()=>{
   if(pressed===entry.submit){
    try{quantity=quick.own(entry.input.value,entry.lot,measure,unit);}catch(error){problem(entry,error.message);entry.input.focus();announce(entry,error.message);return;}
   }
-  entry.undo='';
   start(entry,pressed,'consume',{mode:pressed===entry.half?'half':'amount',quantity,pack_id:'',pack_version:0});
  }
  function follow(entry){
@@ -258,7 +258,9 @@ if(typeof document!=='undefined')(()=>{
  function send(entry){
   const {write}=entry,csrf=document.querySelector('meta[name="csrf-token"]').content;
   // Without a connection nothing is sent and nothing is booked, as on shopping rows; only an unclear write stays open.
-  if(!navigator.onLine&&!write.unsure){entry.write=null;say(entry,tr('Offline nicht möglich. Buchen braucht eine Verbindung.'),true);return;}
+  if(!navigator.onLine&&!write.unsure){entry.write=null;refuse(entry,tr('Offline nicht möglich. Buchen braucht eine Verbindung.'));return;}
+  // From here on the row's undo would belong to this booking, not to the one before.
+  if(write.action==='consume')entry.undo='';
   write.state='saving';wait(entry);
   fetch('/api/v1/pantry/lots/'+entry.lot.id+'/consume',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
    .then(async response=>{let data=null;try{data=await response.json();}catch{}return [response.redirected?401:response.status,data];},()=>[0,null])

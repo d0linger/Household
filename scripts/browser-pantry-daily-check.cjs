@@ -56,7 +56,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    const csrf=document.querySelector('meta[name="csrf-token"]').content,ahead=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,10);
    const create=async(entity,data)=>{const r=await fetch('/api/v1/m/pantry/'+entity,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({generation,data})});if(!r.ok)throw Error(await r.text());return r.json();};
    const product=await create('products',{name:'Direktverbrauch '+suffix,unit_code:'g'}),location=await create('locations',{name:'Kühlschrank '+suffix}),lots={},dates={},labels={gone:'Ohne Bezeichnung',changed:'Einkauf: Milch',failed:'Einkauf: Milch',offline:'Fall offline'+' mit langer Bezeichnung'.repeat(10)};
-   for(const [name,days] of Object.entries({night:10,late:10,undone:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27,gone:28})){
+   for(const [name,days] of Object.entries({night:10,late:10,undone:10,kept:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27,gone:28})){
     const lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(days),notes:labels[name]||'Fall '+name});
     await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;dates[name]=ahead(days).split('-').reverse().join('.');
    }
@@ -173,21 +173,30 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   // Back online the notice of the page frame goes, and the whole list moves up.
   await afterGuard();await tapWith('#connection','offline','half',true);await context.setOffline(false);await tapped();await afterGuard();must(!sent('offline').length,'A notice of the page frame keeps a tap on its way from booking');
   await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
+  // A press that sends nothing leaves the booking before it alone.
+  const offline=' Offline nicht möglich. Buchen braucht eine Verbindung.';await context.setOffline(true);await afterGuard();await press('offline','toggle');await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.'+offline);
+  await afterGuard();await press('offline','undo');await says('offline','250 g verbraucht. Bestand danach: 250 g.'+offline);must(sent('offline').length===1&&await control('offline','undo').isEnabled(),'Offline the row still names its last booking and offers to take it back');
+  await context.setOffline(false);await afterGuard();await press('offline','undo');await says('offline','Rückgängig gemacht. Bestand danach: 500 g.');must(await serverStock('offline')==='500.000000','That booking is taken back once the connection returns');
+  await afterGuard();await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
   // This request never reached the server, and another member books before it is sent again.
   await afterGuard();await answerOnce('offline',route=>route.abort());await press('offline','toggle');await press('offline','half');await says('offline',unclear);await elsewhere('offline',{quantity:'100'});
   await afterGuard();await press('offline','retry');await says('offline','Bestand vorher: 250 g, jetzt: 150 g. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.');
   must(await control('offline','half').innerText()==='Hälfte, 75 g'&&await control('offline','half').isEnabled()&&await serverStock('offline')==='150.000000','A refused repeat that brings the lot names the stock before and now and books nothing');
+  must(await control('offline','undo').isHidden(),'Once another booking was sent, the row no longer offers to take back the one before');
 
   await press('undone','toggle');await press('undone','half');await says('undone','250 g verbraucht. Bestand danach: 250 g.');await afterGuard();await answerOnce('undone',refuse(500));await press('undone','undo');await says('undone','Nicht gespeichert.');
+  await press('kept','toggle');await press('kept','half');await says('kept','250 g verbraucht. Bestand danach: 250 g.');
   await answerOnce('late',route=>route.abort());await press('late','toggle');await press('late','half');await says('late',unclear);await afterGuard();await press('late','toggle');
-  // The device clock moves on eleven days, as in a list left open; the lots of these three rows are past their dates by then.
+  // The device clock moves on eleven days, as in a list left open; the lots of these four rows are past their dates by then.
   await page.evaluate(()=>{const Real=Date,shift=11*864e5;globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});
-  await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.');
+  await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
   must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day and leads a lot past its date to the review');
   await press('late','toggle');must(await says('late',unclear).then(()=>true)&&await control('late','toggle').isHidden()&&await focused('late','retry'),'A date that passes meanwhile does not drop a booking whose outcome is open');
   await press('late','retry');await says('late','250 g verbraucht. Bestand danach: 250 g.');must(new Set(sent('late').map(booking=>booking.key+booking.body)).size===1&&await serverStock('late')==='250.000000','That booking is still settled by the identical request');
-  await press('undone','toggle');await says('undone','Nicht gespeichert. Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.');must(await control('undone','toggle').isHidden(),'A date that passes meanwhile does not drop an undo that failed');
+  await press('undone','toggle');await says('undone','Nicht gespeichert. Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');must(await control('undone','toggle').isHidden(),'A date that passes meanwhile does not drop an undo that failed');
   await press('undone','retry');await says('undone','Rückgängig gemacht. Bestand danach: 500 g.');must(await serverStock('undone')==='500.000000','That undo is still possible in the row');
+  await press('kept','toggle');await says('kept','250 g verbraucht. Bestand danach: 250 g. Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
+  await press('kept','undo');await says('kept','Rückgängig gemacht. Bestand danach: 500 g.');must(await control('kept','toggle').isHidden()&&await serverStock('kept')==='500.000000','A booking can be taken back in its row after the date has passed');
 
   await page.goto(priority);await page.locator('[data-lot="'+fixture.unknown+'"]').waitFor();const pastRow=page.locator('[data-lot="'+fixture.first+'"]'),undated=page.locator('[data-lot="'+fixture.unknown+'"]');
   must(await pastRow.locator('[data-quick=toggle]').isHidden()&&await pastRow.getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await pastRow.getByRole('link',{name:'Charge auswählen und Verbrauch prüfen'}).isVisible(),'A lot past its date offers the reviewed way and the loss, no direct consumption');

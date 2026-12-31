@@ -2221,7 +2221,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Das angemeldete Konto hat gewechselt. Seite nach Prüfung deiner offenen Eingaben neu öffnen.": "The signed-in account changed. Reopen the page after reviewing your unsaved inputs.",
   "Das ausgewählte Bankprofil passt nicht zur Kopfzeile": "The selected bank profile does not match the header",
   "Das Bild wird lokal verarbeitet. Öffne diese Erfassung in wenigen Sekunden erneut.": "The picture is being processed locally. Open this capture again in a few seconds.",
-  "Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.": "The date is now before today. Review this consumption on the batch's own page.",
+  "Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.": "The date is now before today. Review a new consumption on the batch's own page.",
   "Das Ergebnis einer früheren Übernahme bleibt unbekannt. Vor einer neuen Erfassung vorhandene Buchungen mit aktueller Berechtigung prüfen. Alte Eingaben werden nicht wiederhergestellt oder automatisch erneut gesendet.": "The result of an earlier application remains unknown. Check existing postings with current permissions before creating a new entry. Old inputs are not restored or automatically resent.",
   "Das externe Ziel ist dasselbe Verzeichnis wie die lokale Sicherung. Wähle einen anderen Pfad.": "The offsite destination is the same directory as the local backup. Choose a different path.",
   "Das externe Ziel ist eingerichtet, aber der Zeitplan ist ausgeschaltet.": "The offsite target is set up, but its schedule is switched off.",
