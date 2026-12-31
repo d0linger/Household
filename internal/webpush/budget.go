@@ -114,6 +114,9 @@ func (s *Service) Housekeeping(ctx context.Context, limit int) error {
 			if _, err = tx.Exec(ctx, "UPDATE core.push_subscriptions SET disabled_at=clock_timestamp() WHERE id=$1", row.id); err != nil {
 				return err
 			}
+			if err = endDeviceConsent(ctx, tx, row.id, row.household, row.user); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit(ctx)
