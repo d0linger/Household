@@ -37,13 +37,13 @@ const HouseholdPantryQuick=(()=>{
  }
  // One press freezes its request, so a repeat sends the identical bytes. The server compares these facts with the lot.
  function body(lot,generation,action,detail){return JSON.stringify({generation,action,lot_version:lot.version,product_version:lot.product_version,location_version:lot.location_version,movement_count:lot.movement_count,balance:lot.stock,...detail});}
- // What an answer proves. `write.unsure` says that an earlier send of the same request got no usable answer: a later
- // refusal or server error then proves nothing about that first send.
+ // What an answer proves. No server error proves that nothing was saved: when the database connection ends with the
+ // commit, the server reports one for a booking that is stored, and a second booking would count again. `write.unsure`
+ // says that an earlier send of the same request got no usable answer: a later refusal then proves nothing about it.
  function verdict(write,status,data){
   const answered=status>=200&&status<300;
   if(answered&&typeof data?.movement_id==='string'&&typeof data.stock_after==='string'&&Number.isSafeInteger(data.movement_count))return 'saved';
-  const outcome=answered?'unclear':globalThis.HouseholdPending?.outcome({status})??(status===0||status===502||status===504?'unclear':status>=500?'failed':null);
-  if(outcome)return write.unsure?'unclear':outcome;
+  if(answered||status===0||status>=500)return 'unclear';
   const lot=status===409&&data?.current?.id?data.current:null;
   if(lot?.existing_reversal_id)return 'reversed';
   if(write.unsure)return lot?'unproven':'locked';
@@ -94,9 +94,9 @@ if(typeof document!=='undefined')(()=>{
  const today=entry=>quick.day(entry.listed,entry.zone);
  // Saving, unclear, or unclear and then refused on the repeat: the outcome is open, so neither the row nor the list may
  // move on. A lot that is not found any more cannot be settled here and would hold the list for good.
- const unsettled=entry=>entry.write?entry.write.state!=='failed':['consume','undo'].includes(entry.locked)&&!entry.gone;
+ const unsettled=entry=>Boolean(entry.write)||['consume','undo'].includes(entry.locked)&&!entry.gone;
  // The row may check its dates and book again only when no earlier booking is left to settle.
- const free=entry=>!entry.locked&&!unsettled(entry);
+ const free=entry=>!entry.write&&!entry.locked;
  function measure(quantity,code){
   const shown=qty(quantity);
   return shown+' '+(code==='portion'&&shown==='1'?tr('Portion'):unit(code));
@@ -229,8 +229,6 @@ if(typeof document!=='undefined')(()=>{
   const offer=quick.offers(entry.lot,today(entry));
   if(offer)return offer;
   entry.expanded=false;adopt(entry,entry.lot);
-  // A failed booking ends with its date. Taking one back depends on no date, so an undo that failed can be repeated.
-  if(entry.write?.action!=='undo')entry.write=null;
   refuse(entry,tr('Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.'));
   return null;
  }
@@ -247,11 +245,7 @@ if(typeof document!=='undefined')(()=>{
  function follow(entry){
   if(busy||entry.reading||entry.write?.state==='saving')return;
   if(entry.locked)void reread(entry);
-  else if(entry.write){
-   // A failed booking saved nothing, so its repeat follows the dates like a new press; an unclear one is settled first.
-   if(entry.write.state==='failed'&&entry.write.action==='consume'&&!offered(entry))return;
-   entry.write.pressed=entry.next;send(entry);
-  }
+  else if(entry.write){entry.write.pressed=entry.next;send(entry);}
   else if(entry.undo)start(entry,entry.next,'undo',{movement_id:entry.undo});
  }
  function start(entry,pressed,action,detail){
@@ -272,8 +266,7 @@ if(typeof document!=='undefined')(()=>{
  }
  function answer(entry,write,status,data){
   const verdict=quick.verdict(write,status,data),undo=write.action==='undo';
-  // An undo that did not go through keeps the name of its booking, because offline it is dropped but can be asked for again.
-  if(verdict==='unclear'||verdict==='failed'){write.unsure=verdict==='unclear';write.state=verdict;say(entry,undo?entry.text:'');return;}
+  if(verdict==='unclear'){write.unsure=true;write.state=verdict;say(entry,'');return;}
   entry.write=null;
   if(verdict==='saved'){
    const after=measure(data.stock_after,data.unit);

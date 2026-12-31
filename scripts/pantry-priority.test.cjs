@@ -62,10 +62,8 @@ test('only a readable receipt counts as saved',()=>{
  assert.equal(quick.verdict(first,200,saved),'saved');
  for(const data of [null,{},{...saved,movement_id:undefined},{...saved,stock_after:250},{...saved,movement_count:'3'}])assert.equal(quick.verdict(first,200,data),'unclear',JSON.stringify(data));
 });
-test('no answer and gateway errors are unclear, another server error saved nothing',()=>{
- for(const status of [0,502,504])assert.equal(quick.verdict({unsure:false},status,null),'unclear',String(status));
- for(const status of [500,503])assert.equal(quick.verdict({unsure:false},status,{error:'x'}),'failed',String(status));
- for(const status of [0,500,503,504])assert.equal(quick.verdict({unsure:true},status,null),'unclear','Once unclear stays unclear after '+status);
+test('no answer and no server error say that nothing was saved',()=>{
+ for(const status of [0,500,502,503,504])for(const unsure of [false,true])for(const data of [null,{error:'x'}])assert.equal(quick.verdict({unsure},status,data),'unclear',String(status));
 });
 test('a first refusal says what the row may do next',()=>{
  const first={unsure:false};
@@ -81,11 +79,4 @@ test('a refused repeat proves nothing about the first send',()=>{
  assert.equal(quick.verdict(repeat,409,{error:'x',current}),'unproven','The answer carries the current stock');
  for(const [status,data] of [[401,null],[403,{error:'x'}],[404,{error:'x'}],[409,{error:'x'}],[422,{error:'x'}]])assert.equal(quick.verdict(repeat,status,data),'locked',String(status));
  assert.equal(quick.verdict(repeat,409,{error:'x',current:{...current,existing_reversal_id:saved.movement_id}}),'reversed');
-});
-test('the rule for a failed request is the one of the shared helper',()=>{
- const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../internal/web/static/app.js'),'utf8'),[,rule]=source.match(/^  outcome: (error => \{.+\}),\r?$/m);
- const judge=()=>[0,200,400,401,403,404,409,422,429,500,502,503,504].flatMap(status=>[null,{error:'x'},{error:'x',current}].flatMap(data=>[false,true].map(unsure=>[status,quick.verdict({unsure},status,data)])));
- const alone=judge();
- globalThis.HouseholdPending={outcome:Function('return '+rule)()};
- try{assert.deepEqual(judge(),alone);assert.equal(quick.verdict({unsure:true},409,{error:'x',current}),'unproven');assert.equal(quick.verdict({unsure:true},409,{error:'x'}),'locked');}finally{delete globalThis.HouseholdPending;}
 });
