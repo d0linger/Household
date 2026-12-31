@@ -86,6 +86,26 @@ func deviceCategories() []string {
 	return categories
 }
 
+// endDeviceConsent turns every notification category of connection rid off at a new version, in the caller's
+// transaction, which holds the connection's row: the stored ones are bumped, also those that were off already, and the
+// missing ones are created off at version 1 under the device's name. A category decision that Notifications prepared
+// before then no longer matches its version and is refused (409), whichever category it names.
+//
+// Every transition of a connection to disabled calls it in the same transaction (a withdrawal, housekeeping, a
+// registration that retires the owner's other connection, the push service's answer that it is gone), and so does a
+// registration that authorizes the device anew. A disabled connection therefore keeps no category consent in its
+// stored state: housekeeping keeps it for the stale-registration window, and a writer that re-enables such a row
+// without this rule, such as the previous release's registration of the same device, finds every category off.
+func endDeviceConsent(ctx context.Context, tx pgx.Tx, rid, household, user string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO core.notification_device_preferences(subscription_id,household_id,user_id,category,name)
+ SELECT $1::uuid,$2::uuid,$3::uuid,c.category,coalesce((SELECT p.name FROM core.notification_device_preferences p
+ WHERE p.subscription_id=$1 AND p.household_id=$2 AND p.user_id=$3 AND p.name<>'' ORDER BY p.category LIMIT 1),'')
+ FROM unnest($4::text[]) AS c(category)
+ ON CONFLICT(subscription_id,category) DO UPDATE SET enabled=false,enabled_since=NULL,
+ version=core.notification_device_preferences.version+1,updated_at=clock_timestamp()`, rid, household, user, deviceCategories())
+	return err
+}
+
 // endpointDigest names the canonical endpoint a connection addresses, as a page computes it from its current browser
 // subscription: SHA-256 over a purpose label, a zero byte and the endpoint, so it differs from the stored endpoint hash.
 func endpointDigest(endpoint string) string {
@@ -279,6 +299,12 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 			if _, err = tx.Exec(ctx, "UPDATE core.push_subscriptions SET disabled_at=clock_timestamp() WHERE id=$1", row.id); err != nil {
 				return SubscriptionView{}, err
 			}
+			// This device's own connection is re-authorized below, which ends its consent once in this transaction.
+			if data.DeviceID != in.DeviceID {
+				if err = endDeviceConsent(ctx, tx, row.id, id.HouseholdID, id.UserID); err != nil {
+					return SubscriptionView{}, err
+				}
+			}
 			retired := time.Now()
 			row.disabled = &retired
 		}
@@ -341,18 +367,13 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	// Their categories turn off, so that neither a reconnect nor a new sign-in extends consent silently: only a new
 	// decision in Notifications starts a new consent interval, and queued deliveries for the connection fail their
 	// consent check when they are sent. A renewal in the same sign-in of a connection that is still current keeps them.
-	// A connection that keeps its ID gets every category at a new version, off: also one that was off already and one
-	// that was never chosen, whose row is created with the device's name. A category decision that Notifications
-	// prepared before this registration therefore no longer matches its version and is refused (409), whichever category
-	// it names, instead of applying to the new authorization. A new connection has a new ID, which no decision names yet.
+	// A connection that keeps its ID gets every category at a new version, off (endDeviceConsent), so a decision that
+	// Notifications prepared before this registration is refused instead of applying to the new authorization. That
+	// holds after a withdrawal too, which ended the consent already: a decision read from the withdrawn state does not
+	// apply to the reconnect either. A new connection has a new ID, which no decision names yet.
 	if chosen == nil || chosen.disabled != nil || chosenData.SessionID != id.SessionID || chosenData.AuthVersion != id.AuthVersion {
 		if chosen != nil {
-			if _, err = tx.Exec(ctx, `INSERT INTO core.notification_device_preferences(subscription_id,household_id,user_id,category,name)
- SELECT $1::uuid,$2::uuid,$3::uuid,c.category,coalesce((SELECT p.name FROM core.notification_device_preferences p
- WHERE p.subscription_id=$1 AND p.household_id=$2 AND p.user_id=$3 AND p.name<>'' ORDER BY p.category LIMIT 1),'')
- FROM unnest($4::text[]) AS c(category)
- ON CONFLICT(subscription_id,category) DO UPDATE SET enabled=false,enabled_since=NULL,
- version=core.notification_device_preferences.version+1,updated_at=clock_timestamp()`, rid, id.HouseholdID, id.UserID, deviceCategories()); err != nil {
+			if err = endDeviceConsent(ctx, tx, rid, id.HouseholdID, id.UserID); err != nil {
 				return SubscriptionView{}, err
 			}
 		}
@@ -368,7 +389,8 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 
 // Disable withdraws the owner's connection rid only while it is still at revision, the state the withdrawal was asked
 // about. One renewed or re-enabled since refuses it (store.ErrConflict), so a registration that committed first is not
-// disabled behind its page's back; Register refuses in turn once this withdrawal has committed.
+// disabled behind its page's back; Register refuses in turn once this withdrawal has committed. Like every transition to
+// disabled, the withdrawal ends the device's category consent in the same transaction (endDeviceConsent).
 func (s *Service) Disable(ctx context.Context, id auth.Identity, rid, revision string) (Disabled, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -406,6 +428,9 @@ func (s *Service) Disable(ctx context.Context, id auth.Identity, rid, revision s
 	}
 	if tag.RowsAffected() != 1 {
 		return Disabled{}, store.ErrNotFound
+	}
+	if err = endDeviceConsent(ctx, tx, stored, id.HouseholdID, id.UserID); err != nil {
+		return Disabled{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Disabled{}, err

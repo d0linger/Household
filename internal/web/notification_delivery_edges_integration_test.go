@@ -214,6 +214,44 @@ func TestNotificationGoneResponsePreservesReplacementCipher(t *testing.T) {
 	}
 }
 
+// A gone answer to a notification delivery disables the connection and, in the same transaction, ends the device's
+// category consent, as every transition to disabled does (TestShoppingPushDisablingAConnectionEndsItsDeviceConsent).
+func TestNotificationGoneAnswerEndsItsDeviceConsent(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	connection, err := service.Register(f.ctx, f.identity, shoppingPushInput(t, service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := service.SaveDevicePreference(f.ctx, f.identity, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Name: "Küche"})
+	if err != nil || !saved.Enabled {
+		t.Fatal("enable the device's category", err)
+	}
+	off, err := service.SaveDevicePreference(f.ctx, f.identity, connection.ID, webpush.DevicePreference{Category: "pantry", Name: "Küche"})
+	if err != nil || off.Enabled {
+		t.Fatal("keep another category off", err)
+	}
+	delivery, err := service.QueueTest(f.ctx, f.identity, connection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	if err = service.SetHTTPClientForTests(shoppingControlledPushClient(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusGone, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("gone"))}, nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	job, lease := notificationClaimFixture(t, f, delivery.ID)
+	if err = service.SendNotificationJob(f.ctx, job, lease); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatal("the test delivery did not reach the push service once", calls)
+	}
+	shoppingPushConsentEnded(t, f, connection.ID, saved, off)
+}
+
 func TestNotificationReconciliationRetentionIsBounded(t *testing.T) {
 	f := newIntegrationFixture(t)
 	service, _ := shoppingPushService(t, f, false)

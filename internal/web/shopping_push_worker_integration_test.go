@@ -17,6 +17,7 @@ import (
 
 	"household/internal/auth"
 	"household/internal/config"
+	"household/internal/notification"
 	"household/internal/store"
 	"household/internal/value"
 	"household/internal/webpush"
@@ -551,6 +552,10 @@ func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *te
 	if _, err = service.Disable(f.ctx, reader, renewed.ID, renewed.Revision); err != nil {
 		t.Fatal(err)
 	}
+	// The withdrawal itself ends the consent (see TestShoppingPushAWithdrawalEndsItsDeviceConsent).
+	if enabled, since, version := category(connection.ID); enabled || since != nil || version != saved.Version+1 {
+		t.Fatal("a withdrawal kept the device's category consent")
+	}
 	if err = service.Housekeeping(f.ctx, 100); err != nil {
 		t.Fatal(err)
 	}
@@ -565,13 +570,171 @@ func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *te
 	if err != nil || again.ID != connection.ID {
 		t.Fatal("reconnect the withdrawn connection", err)
 	}
+	// The reconnect turns the categories off at a new version once more, so a decision read from the withdrawn state does
+	// not apply to it either.
 	enabled, since, version := category(connection.ID)
-	if enabled || since != nil || version != saved.Version+1 {
+	if enabled || since != nil || version != saved.Version+2 {
 		t.Fatal("a reconnect after a withdrawal kept the device's category consent")
+	}
+	if _, err = service.SaveDevicePreference(f.ctx, reader, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Version: saved.Version + 1}); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("a decision read from the withdrawn state applied to the reconnect", err)
 	}
 	fresh, err := service.SaveDevicePreference(f.ctx, reader, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Version: version})
 	if err != nil || fresh.EnabledSince == nil || !fresh.EnabledSince.After(*saved.EnabledSince) {
 		t.Fatal("a new decision did not start a new consent interval", err)
+	}
+}
+
+// shoppingPushConsentEnded fails t unless connection is disabled and every notification category of its device is off
+// at a new version: shopping and pantry one version after the decisions saved and off, and the never chosen fuel created
+// at version 1 under the device's name.
+func shoppingPushConsentEnded(t *testing.T, f *integrationFixture, connection string, saved, off webpush.DevicePreference) {
+	t.Helper()
+	var disabled bool
+	if err := f.owner.QueryRow(f.ctx, "SELECT disabled_at IS NOT NULL FROM core.push_subscriptions WHERE id=$1", connection).Scan(&disabled); err != nil || !disabled {
+		t.Fatal("the connection is not disabled", err)
+	}
+	rows, err := f.owner.Query(f.ctx, "SELECT category,enabled,enabled_since IS NOT NULL,version,name FROM core.notification_device_preferences WHERE subscription_id=$1", connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	versions := map[string]int64{}
+	fuel := ""
+	for rows.Next() {
+		var category, name string
+		var enabled, since bool
+		var version int64
+		if err = rows.Scan(&category, &enabled, &since, &version, &name); err != nil {
+			t.Fatal(err)
+		}
+		if enabled || since {
+			t.Fatal("a category of the disabled connection is still on", category)
+		}
+		versions[category] = version
+		if category == "fuel" {
+			fuel = name
+		}
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != len(notification.Categories()) || versions["shopping"] != saved.Version+1 || versions["pantry"] != off.Version+1 || versions["fuel"] != 1 || fuel != saved.Name {
+		t.Fatal("disabling the connection did not end every category at a new version", versions, fuel)
+	}
+}
+
+// A withdrawal ends the device's category consent in the state it leaves behind, not only through a registration that
+// follows it. Housekeeping keeps a withdrawn row for the stale-registration window, and the previous release's
+// registration of the same device re-enables such a row (disabled_at=NULL) without touching its categories, so after a
+// rollback the categories that the withdrawal left behind are what applies. Every category is off at a new version: none
+// is enabled, and a decision prepared before the withdrawal is refused, also once the row is enabled again.
+func TestShoppingPushAWithdrawalEndsItsDeviceConsent(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	member := shoppingTestMember(t, f, "push-withdrawn-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+	none := ""
+	in := shoppingPushInput(t, service)
+	in.Replaces = &none
+	connection, err := service.Register(f.ctx, member, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Name: "Küche"})
+	if err != nil || !saved.Enabled || saved.EnabledSince == nil {
+		t.Fatal("enable the device's category", err)
+	}
+	off, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "pantry", Name: "Küche"})
+	if err != nil || off.Enabled {
+		t.Fatal("keep another category off", err)
+	}
+	// Notifications has listed these categories: shopping on, pantry off, fuel never chosen (version 0). The withdrawal
+	// names the connection in upper case, as a request may.
+	if _, err = service.Disable(f.ctx, member, strings.ToUpper(connection.ID), connection.Revision); err != nil {
+		t.Fatal(err)
+	}
+	shoppingPushConsentEnded(t, f, connection.ID, saved, off)
+	// The previous release's registration of the same device clears disabled_at and keeps the categories.
+	if _, err = f.owner.Exec(f.ctx, "UPDATE core.push_subscriptions SET disabled_at=NULL WHERE id=$1", connection.ID); err != nil {
+		t.Fatal(err)
+	}
+	list, err := service.Subscriptions(f.ctx, member)
+	if err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].State != "registered" {
+		t.Fatal("re-enable the withdrawn row as the previous release does", err)
+	}
+	var enabled int
+	if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FROM core.notification_device_preferences WHERE subscription_id=$1 AND enabled", connection.ID).Scan(&enabled); err != nil || enabled != 0 {
+		t.Fatal("a category of the re-enabled row is enabled", enabled, err)
+	}
+	for _, earlier := range []webpush.DevicePreference{
+		{Category: "shopping", Enabled: true, Name: "Küche", Version: saved.Version},
+		{Category: "pantry", Enabled: true, Name: "Küche", Version: off.Version},
+		{Category: "fuel", Enabled: true, Name: "Küche"},
+	} {
+		if _, err = service.SaveDevicePreference(f.ctx, member, connection.ID, earlier); !errors.Is(err, store.ErrConflict) {
+			t.Fatal("a decision prepared before the withdrawal applied to the re-enabled row", earlier.Category, err)
+		}
+	}
+}
+
+// Every other transition of a connection to disabled ends the device's category consent in the same transaction, as a
+// withdrawal does: housekeeping once the connection's sign-in ended, and the registration of another device that retires
+// the owner's connection that is no longer current. The push service's gone answers are covered by
+// TestShoppingPushControlledGoneAnswerEndsItsDeviceConsent and TestNotificationGoneAnswerEndsItsDeviceConsent.
+func TestShoppingPushDisablingAConnectionEndsItsDeviceConsent(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	cases := []struct {
+		name    string
+		disable func(t *testing.T, member auth.Identity)
+	}{
+		{name: "housekeeping after its sign-in ended", disable: func(t *testing.T, member auth.Identity) {
+			t.Helper()
+			if err := f.app.Auth.Logout(f.ctx, member); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.Housekeeping(f.ctx, 100); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a registration that retires the owner's other connection", disable: func(t *testing.T, member auth.Identity) {
+			t.Helper()
+			if err := f.app.Auth.Logout(f.ctx, member); err != nil {
+				t.Fatal(err)
+			}
+			_, again, err := f.app.Auth.Login(f.ctx, member.Username, integrationPassword, "", "127.0.0.1", "push-disable-test")
+			if err != nil {
+				t.Fatal("sign in again", err)
+			}
+			none := ""
+			other := shoppingPushInput(t, service)
+			other.Replaces = &none
+			if _, err = service.Register(f.ctx, again, other); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			member := shoppingTestMember(t, f, "push-disable-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+			none := ""
+			in := shoppingPushInput(t, service)
+			in.Replaces = &none
+			connection, err := service.Register(f.ctx, member, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Name: "Küche"})
+			if err != nil || !saved.Enabled {
+				t.Fatal("enable the device's category", err)
+			}
+			off, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "pantry", Name: "Küche"})
+			if err != nil || off.Enabled {
+				t.Fatal("keep another category off", err)
+			}
+			tc.disable(t, member)
+			shoppingPushConsentEnded(t, f, connection.ID, saved, off)
+		})
 	}
 }
 
@@ -617,8 +780,10 @@ func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) 
 		// next changes the connection, the account or its sign-in and returns the identity of the registration that
 		// follows.
 		next func(t *testing.T, member auth.Identity, connection webpush.SubscriptionView) auth.Identity
+		// ended counts the times next already ended the categories at a new version: a withdrawal does.
+		ended int64
 	}{
-		{name: "a reconnect after a withdrawal", next: func(t *testing.T, member auth.Identity, connection webpush.SubscriptionView) auth.Identity {
+		{name: "a reconnect after a withdrawal", ended: 1, next: func(t *testing.T, member auth.Identity, connection webpush.SubscriptionView) auth.Identity {
 			t.Helper()
 			if _, err := service.Disable(f.ctx, member, connection.ID, connection.Revision); err != nil {
 				t.Fatal(err)
@@ -683,7 +848,7 @@ func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) 
 			if err = f.owner.QueryRow(f.ctx, "SELECT enabled,enabled_since,version FROM core.notification_device_preferences WHERE subscription_id=$1 AND category='shopping'", connection.ID).Scan(&enabled, &since, &version); err != nil {
 				t.Fatal(err)
 			}
-			if enabled || since != nil || version != saved.Version+1 {
+			if enabled || since != nil || version != saved.Version+1+tc.ended {
 				t.Fatal("a new authorization of the device kept its category consent")
 			}
 			for _, earlier := range []webpush.DevicePreference{
@@ -704,13 +869,13 @@ func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) 
 					t.Fatal("a category of the new authorization is not off at a new version under the device's name", category, p)
 				}
 			}
-			if categories["pantry"].Version != off.Version+1 || categories["fuel"].Version != 1 {
+			if categories["pantry"].Version != off.Version+1+tc.ended || categories["fuel"].Version != 1+tc.ended {
 				t.Fatal("an earlier decision still matches a category's version", categories["pantry"].Version, categories["fuel"].Version)
 			}
 			chosen := categories["fuel"]
 			chosen.Enabled = true
 			fresh, err := service.SaveDevicePreference(f.ctx, next, connection.ID, chosen)
-			if err != nil || !fresh.Enabled || fresh.EnabledSince == nil || fresh.Version != 2 {
+			if err != nil || !fresh.Enabled || fresh.EnabledSince == nil || fresh.Version != 2+tc.ended {
 				t.Fatal("a decision on the listed state did not apply", err)
 			}
 		})
