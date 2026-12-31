@@ -46,6 +46,12 @@ test('an own amount that may hold a thousands separator is asked about before it
  try{assert.throws(()=>amount('1,500'),/^Error: „1,500“ kann 1500 g oder 1.5 g/);assert.equal(amount('1.500'),'1.500000');}
  finally{delete globalThis.HouseholdI18n;}
 });
+test('a long label is shortened at a word in names, and never inside a character',()=>{
+ assert.equal(quick.brief(' Angebrochener\nBeutel '),'Angebrochener Beutel');
+ assert.equal(quick.brief('Angebrochener Beutel '.repeat(10)),'Angebrochener Beutel Angebrochener Beutel Angebrochener…');
+ assert.equal(quick.brief('🥫'.repeat(80)),'🥫'.repeat(57)+'…');
+ assert.equal(quick.brief('🥫'.repeat(60)),'🥫'.repeat(60),'Nothing is missing, so nothing says so');
+});
 test('a request names the facts the row shows, and booking and undo differ only in their detail',()=>{
  const facts={generation:7,lot_version:3,product_version:4,location_version:5,movement_count:2,balance:'500.000000'};
  assert.deepEqual(JSON.parse(quick.body(lot(),7,'consume',{mode:'half',quantity:'',pack_id:'',pack_version:0})),{...facts,action:'consume',mode:'half',quantity:'',pack_id:'',pack_version:0});

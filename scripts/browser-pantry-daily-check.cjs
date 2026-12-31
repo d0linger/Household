@@ -55,12 +55,12 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const direct=await page.evaluate(async({generation,suffix})=>{
    const csrf=document.querySelector('meta[name="csrf-token"]').content,ahead=days=>new Date(Date.now()+days*864e5).toISOString().slice(0,10);
    const create=async(entity,data)=>{const r=await fetch('/api/v1/m/pantry/'+entity,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({generation,data})});if(!r.ok)throw Error(await r.text());return r.json();};
-   const product=await create('products',{name:'Direktverbrauch '+suffix,unit_code:'g'}),location=await create('locations',{name:'Kühlschrank '+suffix}),lots={};
+   const product=await create('products',{name:'Direktverbrauch '+suffix,unit_code:'g'}),location=await create('locations',{name:'Kühlschrank '+suffix}),lots={},dates={},labels={gone:'Ohne Bezeichnung',changed:'Einkauf: Milch',failed:'Einkauf: Milch',offline:'Fall offline'+' mit langer Bezeichnung'.repeat(10)};
    for(const [name,days] of Object.entries({night:10,late:10,undone:10,twice:20,own:21,all:22,lost:23,refused:24,changed:25,failed:26,offline:27,gone:28})){
-    const lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(days),notes:'Fall '+name});
-    await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;
+    const lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(days),notes:labels[name]||'Fall '+name});
+    await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;dates[name]=ahead(days).split('-').reverse().join('.');
    }
-   return {product:product.id,name:'Direktverbrauch '+suffix,lots};
+   return {product:product.id,name:'Direktverbrauch '+suffix,place:'Kühlschrank '+suffix,lots,dates};
   },fixture);
   const list=base+'/m/pantry/priority?product='+direct.product,bookings=[];
   const url=name=>base+'/api/v1/pantry/lots/'+direct.lots[name]+'/consume',sent=name=>bookings.filter(booking=>booking.url===url(name));
@@ -83,13 +83,19 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   // A tap that was already on its way when row `first` shows its undo, so sooner than any person could aim again.
   const tapWithUndo=(first,name,kind)=>row(first).evaluate((node,target)=>new MutationObserver((_,observer)=>{const undo=node.querySelector('[data-quick=undo]');if(undo&&!undo.closest('[hidden]')){observer.disconnect();document.querySelector(target).click();}}).observe(node,{subtree:true,childList:true,attributes:true}),'[data-lot="'+direct.lots[name]+'"] [data-quick='+kind+']');
 
-  await openList();await control('twice','toggle').scrollIntoViewIfNeeded();const place=await control('twice','toggle').boundingBox();await press('twice','toggle');const placeOpen=await control('twice','toggle').boundingBox();
+  // Every form asks for a label, but the database also holds a lot without one.
+  await page.route('**/api/v1/pantry/priority?*',async route=>{const response=await route.fetch(),json=await response.json();json.records.find(lot=>lot.id===direct.lots.gone).label='';await route.fulfill({response,json});},{times:1});
+  const identity=(name,label)=>[direct.name,label,direct.place,'Mindestens haltbar bis '+direct.dates[name]].join(', '),named=async(name,label)=>await control(name,'toggle').getAttribute('aria-label')==='Verbrauchen: '+identity(name,label);
+  await openList();must(await named('changed','Einkauf: Milch')&&await named('failed','Einkauf: Milch')&&direct.dates.changed!==direct.dates.failed,'Two purchases with the same label in one place are told apart by their date');
+  must(await named('gone','Charge vom 01.10.2026'),'A lot without a label is named by the day it came in');
+  must(await named('offline','Fall offline mit langer Bezeichnung mit langer…')&&(await row('offline').innerText()).includes(' mit langer Bezeichnung'.repeat(10)+' · '),'A long label is shortened in the names, not in its row');
+  await control('twice','toggle').scrollIntoViewIfNeeded();const place=await control('twice','toggle').boundingBox();await press('twice','toggle');const placeOpen=await control('twice','toggle').boundingBox();
   must(place.x===placeOpen.x&&place.y===placeOpen.y,'The row button keeps its place when the choices open');
   must(await control('twice','all').innerText()==='Alles, 500 g'&&await control('twice','half').innerText()==='Hälfte, 250 g','The choices name their exact amounts');
   await capture('direct-open-desktop');
   await press('twice','half');await says('twice','250 g verbraucht. Bestand danach: 250 g.');
   must(sent('twice').length===1&&await stock('twice')==='250 g'&&await control('twice','half').isHidden(),'Two touches book half of the stock without a review slip');
-  must(await focused('twice','undo')&&await page.locator('#priority-booking-status').textContent()===direct.name+', Fall twice: 250 g verbraucht. Bestand danach: 250 g.','After the booking the focus is on its undo and the live region names product, lot and outcome');
+  must(await focused('twice','undo')&&await page.locator('#priority-booking-status').textContent()==='250 g verbraucht. Bestand danach: 250 g. '+identity('twice','Fall twice'),'After the booking the focus is on its undo and the live region says the outcome and the lot');
   await afterGuard();await press('twice','undo');await says('twice','Rückgängig gemacht. Bestand danach: 500 g.');
   must(sent('twice').length===2&&await stock('twice')==='500 g'&&await focused('twice','toggle')&&await serverStock('twice')==='500.000000','One more touch takes the booking back in the same row');
   await afterGuard();await press('twice','toggle');
@@ -180,7 +186,13 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const editPage=(from,to)=>page.route(list,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
   await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();
   must((await row('all').locator('.pantry-quick-outcome .row-status').innerText()).startsWith('Nicht gespeichert. ')&&await control('all','half').isDisabled(),'A conflict that names no lot asks for the current stock first');
-  await afterGuard();await press('all','reload');await says('all','Bestand jetzt: 500 g.');await afterGuard();await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation');
+  // The first reading hangs and carries an older generation. Meanwhile the list is loaded again, and the lot's new row reads the current one.
+  let release;const held=new Promise(resolve=>{release=resolve;}),bootstrap='**/api/v1/core/bootstrap';
+  await page.route(bootstrap,async route=>{const response=await route.fetch(),json=await response.json();json.states.pantry.generation=999999;await held;await route.fulfill({response,json});},{times:1});
+  await afterGuard();await press('all','reload');await reloadList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();
+  await afterGuard();await press('all','reload');await says('all','Bestand jetzt: 500 g.');
+  const arrived=page.waitForResponse(bootstrap);release();await arrived;await afterGuard();
+  await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation, and a late answer for a row that is gone does not turn it back');
 
   await editPage(/data-writable="true"/,'data-writable="false"');await openList();must(await page.locator('[data-quick]').count()===0&&await row('twice').getByRole('link').count()===3,'A reader keeps the links and gets no booking control');
 

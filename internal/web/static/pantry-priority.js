@@ -48,7 +48,14 @@ const HouseholdPantryQuick=(()=>{
   if(write.unsure)return lot?'unproven':'locked';
   return lot?'changed':status===409?'conflict':'refused';
  }
- return {day,past,offers,own,body,verdict};
+ // A lot's label may hold 300 characters. Names of controls and announcements shorten it, as the questions of app.js do.
+ function brief(label){
+  const text=String(label).replace(/\s+/g,' ').trim(),letters=[...text];
+  if(letters.length<=60)return text;
+  const start=letters.slice(0,58).join(''),cut=start.lastIndexOf(' ');
+  return (cut>20?start.slice(0,cut):letters.slice(0,57).join(''))+'…';
+ }
+ return {day,past,offers,own,body,verdict,brief};
 })();
 if(typeof module!=='undefined')module.exports=HouseholdPantryQuick;
 if(typeof document!=='undefined')(()=>{
@@ -70,8 +77,11 @@ if(typeof document!=='undefined')(()=>{
   }catch(e){const n=$('#priority-error');n.textContent=e.message+_householdText_pantry_priority_js(" Die bisherige Anzeige und Filtereingaben bleiben erhalten. Erneut laden startet die Auswahl neu.");n.hidden=false;n.focus();$('#priority-status').textContent=_householdText_pantry_priority_js("Aktualisierung fehlgeschlagen; die bisherige Anzeige ist möglicherweise veraltet.");prev.hidden=next.hidden=true;}
   finally{busy=false;entries.forEach(entry=>paint(entry));rows.removeAttribute('aria-busy');prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=false;}
  }
+ // How a lot is told apart, the same in its row and in the names of its controls.
+ const batch=l=>l.label||_householdText_pantry_priority_js("Charge vom ")+date(l.received_on);
+ const due=l=>({use_by:_householdText_pantry_priority_js("Zu verbrauchen bis"),opening_hint:_householdText_pantry_priority_js("Hinweis nach Öffnung"),best_before:_householdText_pantry_priority_js("Mindestens haltbar bis")})[l.priority_kind];
  // What the row says about its lot, drawn again when a booking brings newer facts.
- function facts(l,today){const row=node('div'),title=node('h2');title.append(link(l.product_name,'/m/pantry/consume/'+l.id));row.append(title,node('p',(l.label||_householdText_pantry_priority_js("Charge vom ")+date(l.received_on))+' · '+l.location),node('p',measure(l.stock,l.unit),'pantry-stock-line'));const labels={use_by:_householdText_pantry_priority_js("Zu verbrauchen bis"),opening_hint:_householdText_pantry_priority_js("Hinweis nach Öffnung"),best_before:_householdText_pantry_priority_js("Mindestens haltbar bis")};if(l.priority_date)row.append(node('p',labels[l.priority_kind]+': '+date(l.priority_date)+(l.priority_date<today?_householdText_pantry_priority_js(" · Datum liegt vor heute"):l.priority_date===today?_householdText_pantry_priority_js(" · Heute"):''),'pantry-priority-date'));else row.append(node('p',_householdText_pantry_priority_js("Reihenfolge innerhalb unbekannter Daten nach Chargenkennung."),'fine'));
+ function facts(l,today){const row=node('div'),title=node('h2');title.append(link(l.product_name,'/m/pantry/consume/'+l.id));row.append(title,node('p',batch(l)+' · '+l.location),node('p',measure(l.stock,l.unit),'pantry-stock-line'));if(l.priority_date)row.append(node('p',due(l)+': '+date(l.priority_date)+(l.priority_date<today?_householdText_pantry_priority_js(" · Datum liegt vor heute"):l.priority_date===today?_householdText_pantry_priority_js(" · Heute"):''),'pantry-priority-date'));else row.append(node('p',_householdText_pantry_priority_js("Reihenfolge innerhalb unbekannter Daten nach Chargenkennung."),'fine'));
   const dates=[[_householdText_pantry_priority_js("Zu verbrauchen bis"),l.use_by_on],[_householdText_pantry_priority_js("Hinweis nach Öffnung"),l.opening_hint_on],[_householdText_pantry_priority_js("Mindestens haltbar bis"),l.best_before_on]].filter(([,v])=>v);if(dates.length>1)row.append(node('p',dates.map(([k,v])=>k+': '+date(v)).join(' · '),'fine'));if(l.after_open_days!==null)row.append(node('p',(l.after_open_source==='manufacturer'?_householdText_pantry_priority_js("Herstellerangabe"):_householdText_pantry_priority_js("Eigene Angabe"))+': '+l.after_open_days+_householdText_pantry_priority_js(" Tage nach Öffnung")+(!l.opened_on?_householdText_pantry_priority_js(" · Öffnungsdatum fehlt"):'')+(l.after_open_note?' · '+l.after_open_note:''),'fine'));return row;
  }
  // Direct consumption (DESIGN.md "Direct consumption"). An entry holds what the server last said about its lot and at
@@ -142,8 +152,8 @@ if(typeof document!=='undefined')(()=>{
   entry.next=control('','undo',()=>follow(entry));
   entry.outcome.append(entry.note,entry.next);
  }
- // Several rows may hold lots of one product, so every name carries the lot's label too.
- const who=({lot})=>[lot.product_name,lot.label].filter(Boolean).join(', ');
+ // Purchases label all lots of a product alike ("Einkauf: Milch"), so the name also holds the place and the date.
+ const who=({lot})=>[lot.product_name,quick.brief(batch(lot)),lot.location,lot.priority_date&&due(lot)+' '+date(lot.priority_date)].filter(Boolean).join(', ');
  function label(target,text,entry){target.setAttribute('aria-label',text+': '+who(entry));}
  function problem(entry,text){
   entry.problem.textContent=text;entry.problem.hidden=!text;
@@ -186,7 +196,7 @@ if(typeof document!=='undefined')(()=>{
   next.dataset.quick=kind;next.replaceChildren(...(globalThis.HouseholdIcon?[globalThis.HouseholdIcon(kind==='undo'?'undo':'refresh')]:[]),text);
   if(kind==='undo')next.setAttribute('aria-label',tr('%s: Verbrauch rückgängig machen',who(entry)));else label(next,text,entry);
  }
- function announce(entry,text=entry.note.textContent){live.textContent=who(entry)+': '+text;}
+ function announce(entry,text=entry.note.textContent){live.textContent=text+' '+who(entry);}
  // The row and those below it may have moved just now.
  function shift(entry){entry.moved=moved=performance.now();}
  function say(entry,text,failed=false){entry.text=text;entry.failed=failed;entry.hint='';shift(entry);paint(entry);announce(entry);}
@@ -283,17 +293,17 @@ if(typeof document!=='undefined')(()=>{
    if(!response.ok||response.redirected)throw Error(String(response.status));
    return response.json();
   };
-  let lot=null;
+  let current=null;
   try{
    // A conflict that names no lot may also come from an older module generation, so both are read again.
    const [view,bootstrap]=await Promise.all([read('/api/v1/pantry/lots/'+entry.lot.id+'/consume'),read('/api/v1/core/bootstrap')]);
-   generation=bootstrap.states.pantry.generation;lot=view.lot;entry.gone=false;
+   current={lot:view.lot,generation:bootstrap.states.pantry.generation};entry.gone=false;
   }catch(error){entry.gone=error.message==='404';}
   entry.reading=false;
-  // The list may have been loaded again meanwhile; then this row is gone.
+  // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
   if(entries.get(entry.lot.id)!==entry)return;
-  if(!lot){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
-  const action=entry.locked;entry.locked='';compare(entry,action,lot);
+  if(!current){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
+  const action=entry.locked;entry.locked='';generation=current.generation;compare(entry,action,current.lot);
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){
