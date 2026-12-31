@@ -366,11 +366,12 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	// retired above, and a renewal under another sign-in or authorization than the one that registered the connection.
 	// Their categories turn off, so that neither a reconnect nor a new sign-in extends consent silently: only a new
 	// decision in Notifications starts a new consent interval, and queued deliveries for the connection fail their
-	// consent check when they are sent. A renewal in the same sign-in of a connection that is still current keeps them.
-	// A connection that keeps its ID gets every category at a new version, off (endDeviceConsent), so a decision that
-	// Notifications prepared before this registration is refused instead of applying to the new authorization. That
-	// holds after a withdrawal too, which ended the consent already: a decision read from the withdrawn state does not
-	// apply to the reconnect either. A new connection has a new ID, which no decision names yet.
+	// consent check when they are sent. Where such a registration keeps the connection's ID, every category gets a new
+	// version, off (endDeviceConsent), so a decision that Notifications prepared before this registration is refused
+	// instead of applying to the new authorization. That holds after a withdrawal too, which ended the consent already:
+	// a decision read from the withdrawn state does not apply to the reconnect either. A new connection has a new ID,
+	// which no decision names yet. A renewal in the same sign-in of a connection that is still current does not
+	// authorize the device anew: it keeps the categories and their versions.
 	if chosen == nil || chosen.disabled != nil || chosenData.SessionID != id.SessionID || chosenData.AuthVersion != id.AuthVersion {
 		if chosen != nil {
 			if err = endDeviceConsent(ctx, tx, rid, id.HouseholdID, id.UserID); err != nil {
