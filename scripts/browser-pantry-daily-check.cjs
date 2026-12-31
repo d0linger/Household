@@ -70,8 +70,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const press=async(name,kind)=>{await control(name,kind).click();if(kind==='toggle')await afterGuard();};
   const says=(name,text)=>row(name).getByText(text,{exact:true}).waitFor(),stock=name=>row(name).locator('.pantry-stock-line').innerText();
   const focused=(name,kind)=>control(name,kind).evaluate(node=>node===document.activeElement),serverStock=name=>page.evaluate(async lid=>(await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json())).lot.stock,direct.lots[name]);
-  const openList=async()=>{await page.goto(list);await row('offline').waitFor();},afterGuard=()=>page.waitForTimeout(450);
-  const answerOnce=(name,handler)=>page.route(url(name),handler,{times:1}),loseAnswer=name=>answerOnce(name,async route=>{await route.fetch();await route.abort();});
+  const openList=async()=>{await page.goto(list);await row('offline').waitFor();await page.locator('[name=product][data-reference-state=ready]').waitFor();},afterGuard=()=>page.waitForTimeout(450);
+  const answerOnce=(name,handler)=>page.route(url(name),handler,{times:1}),loseAnswer=name=>answerOnce(name,async route=>{await route.fetch();await route.abort();}),slowAnswer=name=>answerOnce(name,async route=>{const response=await route.fetch();await afterGuard();await route.fulfill({response});});
   // What another member does meanwhile, from the facts they see.
   const elsewhere=(name,detail)=>page.evaluate(async({lid,generation,detail})=>{
    const view=await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json()),{lot}=view,body={generation,action:'consume',mode:'amount',quantity:'',pack_id:'',pack_version:0,lot_version:lot.version,product_version:lot.product_version,location_version:lot.location_version,movement_count:lot.movement_count,balance:lot.stock,...detail};
@@ -80,8 +80,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   },{lid:direct.lots[name],generation:fixture.generation,detail});
   const unclear='Nicht bestätigt. Vielleicht schon gespeichert.',refuse=status=>route=>route.fulfill({status,contentType:'application/json',body:'{"error":"Keine Berechtigung"}'});
   const reloadList=async()=>{await page.locator('[data-lot]').evaluateAll(nodes=>nodes.forEach(node=>{node.dataset.seen='';}));await page.locator('#priority-refresh').click();await page.locator('[data-lot="'+direct.lots.offline+'"]:not([data-seen])').waitFor();};
-  // A tap that was already on its way when row `first` shows its undo, so sooner than any person could aim again.
-  const tapWithUndo=(first,name,kind)=>row(first).evaluate((node,target)=>new MutationObserver((_,observer)=>{const undo=node.querySelector('[data-quick=undo]');if(undo&&!undo.closest('[hidden]')){observer.disconnect();document.querySelector(target).click();}}).observe(node,{subtree:true,childList:true,attributes:true}),'[data-lot="'+direct.lots[name]+'"] [data-quick='+kind+']');
+  const inRow=(name,selector)=>'[data-lot="'+direct.lots[name]+'"] '+selector,undoOf=name=>inRow(name,'[data-quick=undo]');
+  // A tap that was already on its way when `sign` comes up, or when it goes, so sooner than any person could aim again.
+  const tapWith=(sign,name,kind,goes=false)=>page.evaluate(({sign,target,goes})=>{globalThis.earlyTap=false;new MutationObserver((_,observer)=>{const node=document.querySelector(sign),shown=Boolean(node)&&!node.closest('[hidden]');if(shown===goes)return;observer.disconnect();setTimeout(()=>{document.querySelector(target).click();globalThis.earlyTap=true;});}).observe(document.body,{subtree:true,childList:true,attributes:true});},{sign,target:inRow(name,'[data-quick='+kind+']'),goes});
+  const tapped=()=>page.waitForFunction(()=>globalThis.earlyTap);
 
   // Every form asks for a label, but the database also holds a lot without one.
   await page.route('**/api/v1/pantry/priority?*',async route=>{const response=await route.fetch(),json=await response.json();json.records.find(lot=>lot.id===direct.lots.gone).label='';await route.fulfill({response,json});},{times:1});
@@ -99,24 +101,29 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await afterGuard();await press('twice','undo');await says('twice','Rückgängig gemacht. Bestand danach: 500 g.');
   must(sent('twice').length===2&&await stock('twice')==='500 g'&&await focused('twice','toggle')&&await serverStock('twice')==='500.000000','One more touch takes the booking back in the same row');
   await afterGuard();await press('twice','toggle');
-  // Whatever an answer shows must not be pressed by a tap that was already on its way.
-  await tapWithUndo('twice','twice','undo');
-  await control('twice','half').dblclick();await says('twice','250 g verbraucht. Bestand danach: 250 g.');await afterGuard();
+  // Whatever an answer shows must not be pressed by a tap that was already on its way, however long the answer took.
+  await slowAnswer('twice');await tapWith(undoOf('twice'),'twice','undo');
+  await control('twice','half').dblclick();await says('twice','250 g verbraucht. Bestand danach: 250 g.');await tapped();await afterGuard();
   must(sent('twice').length===3&&await serverStock('twice')==='250.000000','A double tap books once and does not undo');
 
-  await press('own','toggle');const amount=row('own').locator('input');await amount.fill('501');await press('own','own');await says('own','Es sind nur 500 g da.');
+  // What the row says about a refused amount moves the rows below when it comes, and once more when typing takes it away.
+  const complaint=inRow('own','.pantry-quick-own .row-status'),amount=row('own').locator('input');await press('own','toggle');await press('all','toggle');
+  await tapWith(complaint,'all','all');await amount.fill('501');await press('own','own');await tapped();await says('own','Es sind nur 500 g da.');
   must(await amount.getAttribute('aria-invalid')==='true'&&await amount.evaluate(node=>node===document.activeElement)&&!sent('own').length,'An amount above the stock is refused in its field before anything is sent');
-  await amount.fill('1.500');await amount.press('Enter');must(await says('own','„1.500“ kann 1500 g oder 1,5 g heißen. Bitte ohne Punkt eintragen.').then(()=>true)&&!sent('own').length,'An amount that may hold a thousands separator is asked about');
+  await afterGuard();await tapWith(complaint,'all','all',true);await amount.fill('1.500');await tapped();await amount.press('Enter');must(await says('own','„1.500“ kann 1500 g oder 1,5 g heißen. Bitte ohne Punkt eintragen.').then(()=>true)&&!sent('own').length,'An amount that may hold a thousands separator is asked about');
+  await afterGuard();must(!sent('all').length&&await control('all','all').isEnabled(),'What a row says about an amount keeps a tap on its way from booking in another row, both when it comes and when it goes');
   await amount.fill('125,5');await amount.press('Enter');await says('own','125,5 g verbraucht. Bestand danach: 374,5 g.');
-  must(JSON.parse(sent('own')[0].body).quantity==='125.500000'&&await amount.inputValue()==='','An own amount is booked exactly and leaves an empty field');
+  must(JSON.parse(sent('own')[0].body).quantity==='125.500000'&&await amount.inputValue()==='','The corrected amount is booked at once and exactly, and leaves an empty field');
   await elsewhere('own',{quantity:'50'});await afterGuard();await press('own','undo');await says('own','Inzwischen geändert. Bestand jetzt: 324,5 g. Es wurde nichts gebucht.');
   await afterGuard();await press('own','undo');await says('own','Rückgängig gemacht. Bestand danach: 450 g.');must(await serverStock('own')==='450.000000','Undo on a lot changed meanwhile shows the new stock first and then takes back only its own booking');
 
-  await press('all','toggle');await press('all','all');await says('all','500 g verbraucht. Bestand danach: 0 g.');
+  await afterGuard();await press('all','all');await says('all','500 g verbraucht. Bestand danach: 0 g.');
   must(await stock('all')==='0 g'&&await control('all','toggle').isHidden(),'An emptied lot stays in its place and offers no further booking');
   await afterGuard();await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 500 g.');must(await control('all','toggle').isVisible(),'Taking back the last amount offers the lot again');
 
-  await loseAnswer('lost');await press('lost','toggle');await press('lost','half');await says('lost',unclear);
+  // The line that says the row is saving comes with the press, before any answer.
+  await loseAnswer('lost');await press('lost','toggle');await press('refused','toggle');await tapWith(inRow('lost','.pantry-quick-outcome'),'refused','half');await press('lost','half');await tapped();await says('lost',unclear);
+  must(!sent('refused').length&&await control('refused','half').isEnabled(),'A row that starts saving keeps a tap on its way from booking in another row');
   must(await control('lost','all').isDisabled()&&await control('lost','half').isDisabled()&&await row('lost').locator('input').evaluate(node=>node.readOnly)&&await control('all','toggle').isEnabled(),'An unclear booking pauses its own row only');
   await page.locator('#priority-refresh').click();await says('lost',unclear+' Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('lost','retry'),'Loading the list again leads to the open booking instead');
   // That press may scroll to the open booking, so the second tap of a double tap can meet a choice of any row.
@@ -126,7 +133,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await press('lost','retry');await says('lost','250 g verbraucht. Bestand danach: 250 g.');const [first,second]=sent('lost');
   must(sent('lost').length===2&&first.key===second.key&&first.body===second.body&&await serverStock('lost')==='250.000000','The resend carries the same key and body and is booked once');
 
-  await loseAnswer('refused');await press('refused','toggle');await press('refused','half');await says('refused',unclear);await afterGuard();
+  await afterGuard();await loseAnswer('refused');await press('refused','half');await says('refused',unclear);await afterGuard();
   await answerOnce('refused',refuse(403));await press('refused','retry');await says('refused',unclear+' Keine Berechtigung.');
   must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'A refused repeat proves nothing and keeps the choices locked');
   await page.locator('#priority-refresh').click();await says('refused',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('refused','reload'),'A booking that is still open after a refused repeat holds the list as well');
@@ -136,8 +143,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
 
   let fail;const waiting=new Promise(resolve=>{fail=resolve;});await page.route('**/api/v1/pantry/priority?*',async route=>{await waiting;await route.abort();},{times:1});await page.locator('#priority-refresh').click();
   must(await control('refused','half').isDisabled()&&await row('refused').locator('input').evaluate(node=>node.readOnly)&&await control('lost','undo').isDisabled(),'The rows pause while the list loads');
-  fail();await page.locator('#priority-error:not([hidden])').waitFor();
+  await afterGuard();await tapWith('#priority-error','refused','half');fail();await tapped();
   must((await page.locator('#priority-error').innerText()).startsWith('Daten konnten nicht geladen werden. Die bisherige Anzeige')&&await control('refused','half').isEnabled()&&await control('lost','undo').isEnabled(),'When loading fails the rows go on as before');
+  await afterGuard();must(sent('refused').length===2,'A message above the list keeps a tap on its way from booking');
   await reloadList();must(await stock('refused')==='250 g'&&await row('refused').locator('.pantry-quick-outcome').isHidden(),'Once every booking is settled the list loads again');
 
   await loseAnswer('gone');await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await answerOnce('gone',refuse(403));await press('gone','retry');await says('gone',unclear+' Keine Berechtigung.');
@@ -145,7 +153,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await reloadList();must(await stock('gone')==='250 g','A lot that is not found any more does not hold the list for good');
 
   // The answer closes its row, and the rows below move up under a finger that is already on its way.
-  await press('lost','toggle');await press('refused','toggle');const aimed=sent('refused').length;await tapWithUndo('lost','refused','half');await press('lost','half');await says('lost','125 g verbraucht. Bestand danach: 125 g.');
+  await press('lost','toggle');await press('refused','toggle');const aimed=sent('refused').length;await slowAnswer('lost');await tapWith(undoOf('lost'),'refused','half');await press('lost','half');await tapped();await says('lost','125 g verbraucht. Bestand danach: 125 g.');
   await afterGuard();must(sent('refused').length===aimed&&await control('refused','half').isEnabled(),'A row that changes keeps a tap on its way from booking in another row');
 
   await press('changed','toggle');await row('changed').locator('input').fill('400');
@@ -162,7 +170,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await afterGuard();await press('failed','retry');await says('failed','500 g verbraucht. Bestand danach: 0 g.');must(sent('failed')[0].key===sent('failed')[1].key&&sent('failed')[0].body===sent('failed')[1].body,'The retry repeats the identical request');
 
   await context.setOffline(true);await press('offline','toggle');await press('offline','half');await says('offline','Offline nicht möglich. Buchen braucht eine Verbindung.');must(!sent('offline').length&&await control('offline','half').isEnabled(),'Offline nothing is sent and the choices stay');
-  await context.setOffline(false);await afterGuard();await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
+  // Back online the notice of the page frame goes, and the whole list moves up.
+  await afterGuard();await tapWith('#connection','offline','half',true);await context.setOffline(false);await tapped();await afterGuard();must(!sent('offline').length,'A notice of the page frame keeps a tap on its way from booking');
+  await press('offline','half');await says('offline','250 g verbraucht. Bestand danach: 250 g.');
   // This request never reached the server, and another member books before it is sent again.
   await afterGuard();await answerOnce('offline',route=>route.abort());await press('offline','toggle');await press('offline','half');await says('offline',unclear);await elsewhere('offline',{quantity:'100'});
   await afterGuard();await press('offline','retry');await says('offline','Bestand vorher: 250 g, jetzt: 150 g. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.');

@@ -82,3 +82,10 @@ test('a refused repeat proves nothing about the first send',()=>{
  for(const [status,data] of [[401,null],[403,{error:'x'}],[404,{error:'x'}],[409,{error:'x'}],[422,{error:'x'}]])assert.equal(quick.verdict(repeat,status,data),'locked',String(status));
  assert.equal(quick.verdict(repeat,409,{error:'x',current:{...current,existing_reversal_id:saved.movement_id}}),'reversed');
 });
+test('the rule for a failed request is the one of the shared helper',()=>{
+ const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../internal/web/static/app.js'),'utf8'),[,rule]=source.match(/^  outcome: (error => \{.+\}),\r?$/m);
+ const judge=()=>[0,200,400,401,403,404,409,422,429,500,502,503,504].flatMap(status=>[null,{error:'x'},{error:'x',current}].flatMap(data=>[false,true].map(unsure=>[status,quick.verdict({unsure},status,data)])));
+ const alone=judge();
+ globalThis.HouseholdPending={outcome:Function('return '+rule)()};
+ try{assert.deepEqual(judge(),alone);assert.equal(quick.verdict({unsure:true},409,{error:'x',current}),'unproven');assert.equal(quick.verdict({unsure:true},409,{error:'x'}),'locked');}finally{delete globalThis.HouseholdPending;}
+});

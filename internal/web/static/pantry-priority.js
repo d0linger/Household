@@ -88,7 +88,7 @@ if(typeof document!=='undefined')(()=>{
  // most one write. The controls of a row stay in the page, so focus and a typed amount stay too.
  const tr=_householdText_pantry_priority_js,quick=HouseholdPantryQuick;
  const writable=root.dataset.writable==='true',live=$('#priority-booking-status'),entries=new Map();
- let generation=Number(root.dataset.generation),moved=-Infinity;
+ let generation=Number(root.dataset.generation);
  const today=entry=>quick.day(entry.listed,entry.zone);
  // Saving, unclear, or unclear and then refused on the repeat: the outcome is open, so neither the row nor the list may
  // move on. A lot that is not found any more cannot be settled here and would hold the list for good.
@@ -109,15 +109,15 @@ if(typeof document!=='undefined')(()=>{
   article.dataset.lot=lot.id;
   const review=link(tr('Charge auswählen und Verbrauch prüfen'),'/m/pantry/consume/'+lot.id),edit=link(tr('Charge bearbeiten'),'/m/pantry/lots/'+lot.id);
   if(!writable){actions.append(review,edit);article.append(shown,actions);return article;}
-  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',locked:'',gone:false,reading:false,text:'',failed:false,hint:'',moved:-Infinity};
+  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',locked:'',gone:false,reading:false,text:'',failed:false,hint:'',changed:-Infinity,moved:-Infinity};
   entry.loss=link(tr('Verlust dieser Charge erfassen'),'/m/pantry/lots/'+lot.id+'/waste');
   buildChoices(entry);buildOutcome(entry);
   actions.append(review,entry.loss,edit);article.classList.add('pantry-quick-row');article.append(shown,entry.toggle,entry.panel,entry.outcome,actions);
   // The second tap of a double tap, a key held down or a finger already on its way must not press what has just moved
-  // there: nothing in the row that changed, and no booking in the rows around it.
+  // there: nothing in a row that changed, and no booking in a row that may have moved.
   article.addEventListener('click',event=>{
    const booking=event.target.closest('[data-quick]:not([data-quick=toggle])');
-   if(performance.now()-(booking?moved:entry.moved)<400){event.preventDefault();event.stopImmediatePropagation();}
+   if(performance.now()-(booking?entry.moved:entry.changed)<400){event.preventDefault();event.stopImmediatePropagation();}
   },true);
   article.addEventListener('keydown',event=>{if(event.repeat&&event.key==='Enter')event.preventDefault();});
   entries.set(lot.id,entry);paint(entry);
@@ -156,6 +156,8 @@ if(typeof document!=='undefined')(()=>{
  const who=({lot})=>[lot.product_name,quick.brief(batch(lot)),lot.location,lot.priority_date&&due(lot)+' '+date(lot.priority_date)].filter(Boolean).join(', ');
  function label(target,text,entry){target.setAttribute('aria-label',text+': '+who(entry));}
  function problem(entry,text){
+  // A message that goes while a person types moves only what is below, so the corrected amount can be booked at once.
+  if(text)shift(entry);else if(!entry.problem.hidden)nudge(entry);
   entry.problem.textContent=text;entry.problem.hidden=!text;
   if(text)entry.input.setAttribute('aria-invalid','true');else entry.input.removeAttribute('aria-invalid');
  }
@@ -197,11 +199,19 @@ if(typeof document!=='undefined')(()=>{
   if(kind==='undo')next.setAttribute('aria-label',tr('%s: Verbrauch rückgängig machen',who(entry)));else label(next,text,entry);
  }
  function announce(entry,text=entry.note.textContent){live.textContent=text+' '+who(entry);}
- // The row and those below it may have moved just now.
- function shift(entry){entry.moved=moved=performance.now();}
+ // The rows may have moved just now, so none of them books for a moment, except the one a person is typing in.
+ function nudge(typing){const now=performance.now();entries.forEach(entry=>{if(entry!==typing)entry.moved=now;});}
+ // The row itself opens, closes or shows something new.
+ function shift(entry){nudge();entry.changed=entry.moved;}
+ // Whatever comes or goes outside the rows can push the list as well: an error, a barcode result, the product picker,
+ // a notice of the page frame. The live region is only read out and moves nothing.
+ new MutationObserver(records=>{if(records.some(({target})=>target!==live&&!rows.contains(target)))nudge();})
+  .observe(root.closest('main'),{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','open']});
  function say(entry,text,failed=false){entry.text=text;entry.failed=failed;entry.hint='';shift(entry);paint(entry);announce(entry);}
  // Leaves what the row says about its booking and adds to it.
  function add(entry,text){entry.hint=text;shift(entry);paint(entry);announce(entry);}
+ // While an answer is on its way the row says no more than that.
+ function wait(entry){entry.hint='';live.textContent='';shift(entry);paint(entry);}
  // Newer facts replace what the row says about its lot, its dates included.
  function adopt(entry,lot){
   const focused=entry.facts.contains(document.activeElement),shown=facts(lot,today(entry));
@@ -249,7 +259,7 @@ if(typeof document!=='undefined')(()=>{
   const {write}=entry,csrf=document.querySelector('meta[name="csrf-token"]').content;
   // Without a connection nothing is sent and nothing is booked, as on shopping rows; only an unclear write stays open.
   if(!navigator.onLine&&!write.unsure){entry.write=null;say(entry,tr('Offline nicht möglich. Buchen braucht eine Verbindung.'),true);return;}
-  write.state='saving';entry.hint='';live.textContent='';paint(entry);
+  write.state='saving';wait(entry);
   fetch('/api/v1/pantry/lots/'+entry.lot.id+'/consume',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
    .then(async response=>{let data=null;try{data=await response.json();}catch{}return [response.redirected?401:response.status,data];},()=>[0,null])
    .then(([status,data])=>answer(entry,write,status,data));
@@ -287,7 +297,7 @@ if(typeof document!=='undefined')(()=>{
   else say(entry,tr('Bestand jetzt: %s.',now));
  }
  async function reread(entry){
-  entry.reading=true;entry.hint='';live.textContent='';paint(entry);
+  entry.reading=true;wait(entry);
   const read=async url=>{
    const response=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
    if(!response.ok||response.redirected)throw Error(String(response.status));
