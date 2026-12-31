@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -13,19 +15,21 @@ type backupNotice struct {
 	kind, title, key string
 }
 
-// BackupNotices tells administrators in the app when a backup failed or is
-// overdue, the offsite copy failed, the restore probe is stale, the backup
-// service stopped reporting, or a live restore finished. Each incident has its
+// BackupNotices tells administrators in the app when a backup or the offsite
+// copy failed or is overdue, the restore probe is stale, the backup service
+// stopped reporting, or a live restore finished. Each incident has its
 // own dedupe key, so dismissing an old warning never hides a new one.
 func (w *Worker) BackupNotices(ctx context.Context) error {
 	var zone string
 	var localTime time.Time
 	settings := backupplan.Defaults()
 	var serviceSeen, created *time.Time
+	var offsiteLabel, localLabel, probeTarget string
 	err := w.Pool.QueryRow(ctx, `SELECT h.timezone,coalesce(b.local_time,'03:00'::time),coalesce(b.local_interval_hours,24),coalesce(b.offsite_enabled,false),
- coalesce(b.offsite_interval_hours,24),coalesce(b.probe_interval_days,7),b.service_seen_at,h.created_at
+ coalesce(b.offsite_interval_hours,24),coalesce(b.probe_interval_days,7),b.service_seen_at,h.created_at,coalesce(b.offsite_label,''),
+ coalesce(b.local_label,''),coalesce(b.probe_target,'local')
  FROM core.households h LEFT JOIN core.backup_settings b ON b.household_id=h.id WHERE h.singleton=1`).Scan(
-		&zone, &localTime, &settings.LocalIntervalHours, &settings.OffsiteEnabled, &settings.OffsiteIntervalHours, &settings.ProbeIntervalDays, &serviceSeen, &created)
+		&zone, &localTime, &settings.LocalIntervalHours, &settings.OffsiteEnabled, &settings.OffsiteIntervalHours, &settings.ProbeIntervalDays, &serviceSeen, &created, &offsiteLabel, &localLabel, &probeTarget)
 	if err != nil {
 		return err
 	}
@@ -67,8 +71,14 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if offsite.failed {
+		// The same rule as the backup page: the offsite schedule with its grace.
+		switch health := backupplan.Evaluate(now, location, settings.LocalTime, settings.OffsiteIntervalHours, true, offsite.since, offsite.success, offsite.failed); health.State {
+		case backupplan.StateFailed:
 			notices = append(notices, backupNotice{"backup_offsite_failed", "Die externe Sicherungskopie ist fehlgeschlagen.", fmt.Sprintf("backup/offsite-failed/%d", unix(offsite.ended))})
+		case backupplan.StateOverdue:
+			// The repository is part of the incident: a replaced repository that is
+			// overdue as well, also before its first copy, raises its own notice.
+			notices = append(notices, backupNotice{"backup_offsite_overdue", "Die externe Sicherungskopie ist überfällig.", fmt.Sprintf("backup/offsite-overdue/%s/%d", repositoryKey(offsiteLabel), unix(offsite.success))})
 		}
 	}
 	// A new installation gets a day before missing service or probe reports count.
@@ -81,16 +91,25 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		notices = append(notices, backupNotice{"backup_service_missing", "Der Sicherungsdienst meldet sich nicht.", fmt.Sprintf("backup/service/%d", seen)})
 	}
 	var verified *time.Time
-	// Only a check of the configured probe target keeps the probe fresh.
-	if err = w.Pool.QueryRow(ctx, "SELECT max(verified_at) FROM core.backup_runs WHERE repository_kind=coalesce((SELECT probe_target FROM core.backup_settings LIMIT 1),'local')").Scan(&verified); err != nil {
+	// Only a trial restore of the configured probe target's current
+	// repository keeps the probe fresh; an archive upload's own validation
+	// does not.
+	if err = w.Pool.QueryRow(ctx, `SELECT max(r.verified_at) FROM core.backup_runs r
+ WHERE r.repository_kind=coalesce((SELECT probe_target FROM core.backup_settings LIMIT 1),'local') AND `+backupplan.ProbeCheck).Scan(&verified); err != nil {
 		return err
 	}
 	if settled && local.success != nil && backupplan.ProbeStale(now, settings.ProbeIntervalDays, verified) {
-		since := int64(0)
-		if verified != nil {
-			since = verified.Unix()
+		// A time of a check keys its incident. A repository that was never
+		// checked is named instead, so a replaced untested repository raises
+		// its own notice although the earlier one was dismissed.
+		key := "backup/probe/never/" + probeTarget + "/" + repositoryKey(localLabel)
+		if probeTarget != "local" {
+			key = "backup/probe/never/" + probeTarget + "/" + repositoryKey(offsiteLabel)
 		}
-		notices = append(notices, backupNotice{"backup_probe_stale", "Keine Sicherung wurde kürzlich durch eine Probewiederherstellung geprüft.", fmt.Sprintf("backup/probe/%d", since)})
+		if verified != nil {
+			key = fmt.Sprintf("backup/probe/%d", verified.Unix())
+		}
+		notices = append(notices, backupNotice{"backup_probe_stale", "Keine Sicherung wurde kürzlich durch eine Probewiederherstellung geprüft.", key})
 	}
 	rows, err := w.Pool.Query(ctx, `SELECT id::text,state FROM core.backup_jobs WHERE kind='restore' AND state IN('complete','failed') AND finished_at>now()-interval '7 days'`)
 	if err != nil {
@@ -121,4 +140,11 @@ func (w *Worker) BackupNotices(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// repositoryKey identifies a repository label in a notice key without
+// repeating the label, which can be long.
+func repositoryKey(label string) string {
+	sum := sha256.Sum256([]byte(label))
+	return hex.EncodeToString(sum[:8])
 }

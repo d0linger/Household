@@ -14,6 +14,7 @@ import (
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type notificationJob struct {
@@ -562,9 +563,15 @@ func (s *Service) finishNotificationAttempt(ctx context.Context, c notificationC
 		return err
 	}
 	if result.code == "connection_expired" {
-		_, err = tx.Exec(ctx, `UPDATE core.push_subscriptions SET disabled_at=coalesce(disabled_at,clock_timestamp()) WHERE id=$1 AND encrypted_subscription=$2 AND encryption_format=$3 AND encryption_key_id=$4`, c.row.id, c.row.cipher, c.row.format, c.row.keyID)
+		var tag pgconn.CommandTag
+		tag, err = tx.Exec(ctx, `UPDATE core.push_subscriptions SET disabled_at=coalesce(disabled_at,clock_timestamp()) WHERE id=$1 AND encrypted_subscription=$2 AND encryption_format=$3 AND encryption_key_id=$4`, c.row.id, c.row.cipher, c.row.format, c.row.keyID)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 1 {
+			if err = endDeviceConsent(ctx, tx, c.row.id, c.row.household, c.row.user); err != nil {
+				return err
+			}
 		}
 	}
 	switch result.code {

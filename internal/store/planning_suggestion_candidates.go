@@ -53,7 +53,7 @@ func readSuggestionCandidates(ctx context.Context, tx pgx.Tx, id auth.Identity, 
 		}
 		if bytes+addBytes > suggestionByteLimit || ingredients+addIngredients > planningIngredientLimit {
 			if len(out.Candidates) == 0 {
-				return Invalid{"Bewertete Auswahl auf500 Zutaten und16MiB begrenzen; Suche eingrenzen"}
+				return Invalid{"Bewertete Auswahl auf 500 Zutaten und 16 MiB begrenzen; Suche eingrenzen"}
 			}
 			// End the page before the first recipe that no longer fits the
 			// evaluation budget. The cursor still names the last included
@@ -119,7 +119,7 @@ func readSuggestionIngredients(ctx context.Context, tx pgx.Tx, id auth.Identity,
 		ingredients = append(ingredients, sourceIngredient{candidate: index, data: ingredient})
 		if len(ingredients) > planningIngredientLimit {
 			rows.Close()
-			return nil, Invalid{"Mehr als500 Zutaten in der bewerteten Auswahl"}
+			return nil, Invalid{"Mehr als 500 Zutaten in der bewerteten Auswahl"}
 		}
 	}
 	err = rows.Err()

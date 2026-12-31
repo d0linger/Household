@@ -47,7 +47,7 @@ const _householdText_pantry_food_facts_js = (source, ...args) => { const i18n = 
  $('#pf-confirm').addEventListener('click',()=>void work(()=>flow.execute()));
  $('#pf-edit').addEventListener('click',()=>{try{flow.edit();client.close($('#pf-review'));client.open($('#pf-editor'));client.open($('#pf-lookup'));}catch(e){error(e.message);}});
  $('#pf-check').addEventListener('click',()=>void work(()=>flow.status()));
- $('#pf-abandon').addEventListener('click',()=>{if(confirm(_householdText_pantry_food_facts_js("Diesen Vorgang verbindlich abbrechen? Eine schon angenommene Zuordnung wird stattdessen angezeigt.")))void work(()=>flow.abandon());});
+ $('#pf-abandon').addEventListener('click',async()=>{if(await globalThis.HouseholdConfirm({title:_householdText_pantry_food_facts_js("Vorgang verbindlich abbrechen?"),body:_householdText_pantry_food_facts_js("Eine schon angenommene Zuordnung wird stattdessen angezeigt."),confirm:_householdText_pantry_food_facts_js("Vorgang abbrechen"),cancel:_householdText_pantry_food_facts_js("Zurück")}))void work(()=>flow.abandon());});
  $('#pf-new').addEventListener('click',()=>void work(async()=>{
   flow.fresh();loaded=product=null;$('#pf-form').reset();client.close($('#pf-receipt'));client.close($('#pf-source'));$('#pf-new').hidden=true;await initialize();
  }));

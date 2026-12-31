@@ -70,6 +70,9 @@ func TestTodayTasksUsesHouseholdCivilDayAndBoundedOwnedContract(t *testing.T) {
 	if len(out.Items) != 2 || !out.More || out.Items[0].Meta != "Überfällig · 28.03.2026 · Voraussetzung offen" || out.Items[1].Meta != "Heute fällig" {
 		t.Fatalf("household due-date projection: %#v", out)
 	}
+	if !out.Items[0].Overdue || out.Items[1].Overdue {
+		t.Fatalf("only the task due before the household day is overdue: %#v", out.Items)
+	}
 	if got := todayTasks(data, "en").Items[0].Meta; got != "Overdue · 28 Mar 2026 · Prerequisite pending" {
 		t.Fatalf("English overdue date: %s", got)
 	}

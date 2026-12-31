@@ -18,8 +18,12 @@ func TestNotificationMetersFrequentReadingsUseBoundedActualHourlyHistory(t *test
 	if err := f.owner.QueryRow(f.ctx, `SELECT id::text FROM meters.registers WHERE meter_id=$1 AND is_default`, n.meter).Scan(&n.register); err != nil {
 		t.Fatal(err)
 	}
+	// The newest healthy reading lies one hour before the hour the test starts
+	// in, so a two-hour gap limit made the first scan see stale data whenever
+	// the run crossed the next full hour. Three hours keep it current for any
+	// run shorter than an hour; the readings are still one hour apart.
 	energyNativeWrite(t, f, "register.save", n.register, 1, Record{"meter_id": n.meter, "name": "Hourly actual register", "measurement_kind": "cumulative", "unit_code": "kWh",
-		"direction": "import", "timezone": "UTC", "input_mode": "manual", "max_gap_seconds": "7200", "min_history": "7", "daily_warning": "30"})
+		"direction": "import", "timezone": "UTC", "input_mode": "manual", "max_gap_seconds": "10800", "min_history": "7", "daily_warning": "30"})
 	device := energyNativeWrite(t, f, "device.save", "", 0, Record{"meter_id": n.meter, "register_id": n.register, "register_version": "2",
 		"serial_number": "SYNTHETIC hourly device", "installed_at": n.start.Format(time.RFC3339), "initial_value": "0"})
 	n.device = String(device["id"])

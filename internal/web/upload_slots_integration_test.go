@@ -249,31 +249,61 @@ func TestNativeCSVImportParsesUnderSlotsOfItsOwn(t *testing.T) {
 	})
 	t.Run("an import with its token in a header waits for an import slot", func(t *testing.T) {
 		held := 0
+		done := make(chan struct{})
+		started := false
+		requestCtx, cancel := context.WithCancel(t.Context())
 		defer func() {
 			for ; held > 0; held-- {
 				<-importParses
 			}
+			// The hook goes only after the request stopped using it: end the
+			// request and wait for it, so a request paused at the hook never
+			// races with clearing it.
+			cancel()
+			if started {
+				<-done
+			}
+			parseSlotHook = nil
 		}()
 		for ; held < cap(importParses); held++ {
 			importParses <- struct{}{}
+		}
+		// The hook reports the request at the full import pool, so the test
+		// knows it waits there rather than guessing from a timer.
+		waiting := make(chan struct{}, 1)
+		parseSlotHook = func(pool chan struct{}) {
+			if pool == importParses {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+			}
 		}
 		read := make(chan struct{})
 		request := nativeCSVPreview(t, f, f.token, []byte("name\nHeader token import\n"), func(body io.Reader) io.Reader {
 			return &firstRead{Reader: body, read: read}
 		})
 		request.Header.Set("X-CSRF-Token", f.app.Auth.CSRF(f.token, "session"))
+		request = request.WithContext(requestCtx)
 		response := httptest.NewRecorder()
-		done := make(chan struct{})
+		started = true
 		go func() {
 			defer close(done)
 			f.server.Config.Handler.ServeHTTP(response, request)
 		}()
 		select {
+		case <-waiting:
 		case <-read:
 			t.Fatal("the import read its body before an import slot was free")
 		case <-done:
 			t.Fatal("the import did not wait for an import slot:", response.Code)
-		case <-time.After(time.Second):
+		case <-time.After(30 * time.Second):
+			t.Fatal("the import never waited for an import slot")
+		}
+		select {
+		case <-read:
+			t.Fatal("the import read its body before an import slot was free")
+		default:
 		}
 		<-importParses
 		held--

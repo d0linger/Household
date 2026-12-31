@@ -131,7 +131,10 @@ func TestWorkspaceTemplateRetainsPaneHooksAndEscapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl, err := template.New("workspace").Funcs(template.FuncMap{"t": func(s string) string { return s }}).Parse(string(source))
+	tmpl, err := template.New("workspace").Funcs(template.FuncMap{
+		"t":    func(s string) string { return s },
+		"icon": func(asset map[string]string, name string) string { return asset["icons.svg"] + "#" + name },
+	}).Parse(string(source))
 	if err != nil {
 		t.Fatal(err)
 	}

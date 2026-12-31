@@ -2,7 +2,7 @@
 <link rel="stylesheet" href="{{index .Asset "fuel-overview.css"}}">
 <section id="fuel-overview" data-writable="{{.User.CanWrite}}">
  <nav class="entity-tabs" aria-label="{{t "Tankbuch"}}"><a href="/m/fuel/overview" aria-current="page">{{t "Fahrzeugübersicht"}}</a><a href="/m/fuel/vehicles">{{t "Fahrzeuge"}}</a><a href="/m/fuel/odometer_series">{{t "Kilometerstandsreihen"}}</a><a href="/m/fuel/fillups">{{t "Tankvorgänge"}}</a><a href="/m/fuel/reports">{{t "Auswertung"}}</a></nav>
- <div class="page-heading"><div><p class="eyebrow">{{t "UNTERWEGS IM BLICK"}}</p><h1>{{t "Fahrzeugübersicht"}}</h1><p class="muted">{{t "Letzter dokumentierter Stand, nachvollziehbarer Verbrauch und selbst hinterlegte Termine."}}</p></div>{{if .User.CanWrite}}<a class="button" href="/m/fuel/vehicles">{{t "Fahrzeug verwalten"}}</a>{{end}}</div>
+ <div class="page-heading"><div><h1>{{t "Fahrzeugübersicht"}}</h1><p class="muted">{{t "Letzter dokumentierter Stand, nachvollziehbarer Verbrauch und selbst hinterlegte Termine."}}</p></div>{{if .User.CanWrite}}<a class="button" href="/m/fuel/vehicles">{{t "Fahrzeug verwalten"}}</a>{{end}}</div>
  <form id="fuel-overview-filter" class="actions"><label>{{t "Fahrzeug oder Kennzeichen suchen"}}<input name="q" type="search" maxlength="100" autocomplete="off"></label><label class="check-label"><input type="checkbox" name="archived" value="1">{{t "Archivierte mit anzeigen"}}</label><button id="fuel-overview-submit" class="primary">{{t "Anzeigen"}}</button></form>
  <p id="fuel-overview-status" role="status">{{t "Fahrzeuge werden geladen …"}}</p><div id="fuel-overview-error" class="notice error" role="alert" tabindex="-1" hidden></div>
  <div id="fuel-overview-rows" tabindex="-1"></div>

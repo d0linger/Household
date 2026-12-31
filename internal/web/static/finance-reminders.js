@@ -97,7 +97,6 @@
   }
   async function open(id,trigger,entryVersion){if(busy||!uuid.test(id)||!positive(entryVersion))return;clear();entry=id;shownVersion=entryVersion;opener=trigger;dialog.showModal();close.focus();await load();}
   close.addEventListener('click',()=>{if(!busy)clear();});dialog.addEventListener('cancel',event=>{event.preventDefault();if(!busy)clear();});dialog.addEventListener('close',()=>{if(opener?.isConnected)opener.focus();opener=null;});
-  dialog.addEventListener('click',event=>{if(event.target!==dialog||busy)return;const rect=dialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)clear();});
   reload.addEventListener('click',()=>{if(!busy)void load();});root.addEventListener?.('pagehide',clear);
   return {open,clear};
  }

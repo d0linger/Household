@@ -13,13 +13,14 @@ function choresWorkspaceHref(pane,area=''){
   csrf:'',identity:null,busy:false,denied:false,pending:null,epoch:0,next:'',query:{},view:null};
  let sequence=0;
  const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
- const button=(title,action,primary=false)=>{const e=node('button',title,primary?'primary':'');e.type='button';e.addEventListener('click',()=>run(action));return e;};
+ const button=(title,action,primary=false,keep=false)=>{const e=node('button',title,primary?'primary':'');e.type='button';e.addEventListener('click',()=>run(action,e,{keep}));return e;};
  const link=(title,href,cls='button')=>{const e=node('a',title,cls);e.href=href;return e;};
- const status=text=>{$('status').textContent=text;};
+ const status=(text,quiet=false)=>{$('status').textContent=text;$('status').classList.toggle('sr-only',quiet);};
  const labels={once:_householdText_chores_workspace_js("Einmalig"),days:_householdText_chores_workspace_js("Tagesabstand"),weekly:_householdText_chores_workspace_js("Ausgewählte Wochentage"),monthly:_householdText_chores_workspace_js("Monatsabstand"),scheduled:_householdText_chores_workspace_js("Fester Kalenderplan"),completion:_householdText_chores_workspace_js("Nach tatsächlicher Erledigung"),
   open:_householdText_chores_workspace_js("Offen"),completed:_householdText_chores_workspace_js("Erledigt"),skipped:_householdText_chores_workspace_js("Ausgelassen"),fixed:_householdText_chores_workspace_js("Feste Person"),rotation:_householdText_chores_workspace_js("Rotation"),unassigned:_householdText_chores_workspace_js("Ohne Zuweisung")};
  const known=value=>value===null||value===undefined||value===''?_householdText_chores_workspace_js("Nicht bekannt"):String(value);
- const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Nicht bekannt");const date=new Date(instant);return Number.isFinite(date.getTime())?new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:S.view?.timezone||'Europe/Vienna'}).format(date):_householdText_chores_workspace_js("Nicht bekannt");};
+ const slotText=slot=>{const zone=slot.timezone||S.view?.timezone||'Europe/Vienna',date=new Date(slot.due_at);if(!Number.isFinite(date.getTime()))return _householdText_chores_workspace_js("Nicht bekannt");let text;try{text=new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(date);}catch{return format(slot.due_at)+(globalThis.HouseholdZone?.suffix(zone)??' · '+zone);}return text+(globalThis.HouseholdZone?.suffix(zone)??(zone===(S.view?.timezone||'Europe/Vienna')?'':' · '+zone));};
+const format=instant=>{if(!instant)return _householdText_chores_workspace_js("Nicht bekannt");const date=new Date(instant);return Number.isFinite(date.getTime())?new Intl.DateTimeFormat((globalThis.HouseholdI18n?.locale() || 'de-AT'),{dateStyle:'medium',timeStyle:'short',timeZone:S.view?.timezone||'Europe/Vienna'}).format(date):_householdText_chores_workspace_js("Nicht bekannt");};
  function localDay(instant=new Date(),timezone=S.view?.timezone||'Europe/Vienna'){
   const parts=new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:timezone}).formatToParts(instant);
   const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day;
@@ -43,15 +44,23 @@ function choresWorkspaceHref(pane,area=''){
  function error(err){$('error-text').textContent=err.message||_householdText_chores_workspace_js("Vorgang konnte nicht bestätigt werden.");$('retry').hidden=!S.pending;$('error').hidden=false;$('error').focus();
   if(err.status===409){const box=$('conflict');box.replaceChildren(node('p',_householdText_chores_workspace_js("Deine Eingaben bleiben erhalten. Ein anderer Vorgang oder die Modulgeneration hat den Stand geändert. Aktuellen Stand vergleichen und neu entscheiden.")));
    box.append(button(_householdText_chores_workspace_js("Aktuellen Stand daneben anzeigen"),async()=>{const target=S.pane==='work'?'/occurrences/'+S.id:S.pane==='series-edit'&&S.id!=='new'?'/series/'+S.id:'/preferences';const current=await request(api+target);
-    const v=current.item?.occurrence||current.template||current.preferences||{};box.append(facts([[_householdText_chores_workspace_js("Aktueller Titel"),current.item?.title||v.title],[_householdText_chores_workspace_js("Aktuelle Version"),v.version],[_householdText_chores_workspace_js("Status"),labels[v.state]||v.state],[_householdText_chores_workspace_js("Modulgeneration"),current.generation]]));}));
+    const v=current.item?.occurrence||current.template||current.preferences||{};box.append(facts([[_householdText_chores_workspace_js("Aktueller Titel"),current.item?.title||v.title],[_householdText_chores_workspace_js("Aktuelle Version"),v.version],[_householdText_chores_workspace_js("Status"),labels[v.state]||v.state],[_householdText_chores_workspace_js("Modulgeneration"),current.generation]]));},false,true));
    box.append(link(_householdText_chores_workspace_js("Mit aktuellem Stand neu beginnen"),location.pathname));
   }
+  // A refused retry of an unclear operation may come before the server looks up its key (a changed generation, a
+  // refused authorization), so it does not prove that the first send failed. After comparing the saved state, the user
+  // releases the operation explicitly; the form keeps its input for a new decision with a new key.
+  if(S.pending?.refused)$('conflict').append(node('p',_householdText_chores_workspace_js("Die Wiederholung des unklaren Vorgangs wurde abgelehnt. Prüfe im aktuellen Stand, ob er schon gespeichert ist, und gib ihn dann frei.")),button(_householdText_chores_workspace_js("Unklaren Vorgang freigeben"),async()=>{S.pending=null;clearError();$('retry').hidden=true;status(_householdText_chores_workspace_js("Unklarer Vorgang freigegeben. Deine Eingaben bleiben erhalten."));},false,true));
  }
- async function run(action){if(S.busy||S.denied)return;clearError();S.busy=true;root.setAttribute('aria-busy','true');
-  try{await action();}catch(err){error(err);}finally{S.busy=false;root.setAttribute('aria-busy','false');}}
+ // The control that started an action shows the pending state of its write (F-N04).
+ // keep: a button inside the error panel acts on what the panel shows, so the panel stays open while it runs.
+ async function run(action,trigger=null,{keep=false}={}){if(S.busy||S.denied)return;if(!keep)clearError();S.busy=true;S.trigger=trigger;root.setAttribute('aria-busy','true');
+  try{await action();}catch(err){error(err);}finally{S.busy=false;globalThis.HouseholdPending?.busy(S.trigger,false);S.trigger=null;root.setAttribute('aria-busy','false');}}
  async function request(url,{body,key}={}){
   if(S.denied)throw Error(_householdText_chores_workspace_js("Berechtigung zuerst neu prüfen."));if(body!==undefined&&!navigator.onLine)throw Error(_householdText_chores_workspace_js("Offline. Eingaben bleiben erhalten; nach Wiederherstellen der Verbindung erneut prüfen."));
   const epoch=S.epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+  // A keyed request is a write: say so at once, on the module status and its control.
+  if(key&&globalThis.HouseholdPending){status(HouseholdPending.label('saving'));HouseholdPending.busy(S.trigger,true);}
   try{const headers={Accept:'application/json'};if(body!==undefined){headers['Content-Type']='application/json';headers['X-CSRF-Token']=S.csrf;}if(key)headers['Idempotency-Key']=key;
    const response=await fetch(url,{method:body===undefined?'GET':'POST',headers,credentials:'same-origin',cache:'no-store',signal:controller.signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
    if([401,403].includes(response.status)){deny();if(response.body)await response.body.cancel();const err=Error(_householdText_chores_workspace_js("Aktuelle Berechtigung fehlt. Mit aktueller Anmeldung neu öffnen."));err.status=response.status;throw err;}
@@ -66,14 +75,42 @@ function choresWorkspaceHref(pane,area=''){
   if(!user||user.id!==document.body.dataset.user||user.household_id!==document.body.dataset.household||S.identity&&(user.membership_id!==S.identity.membership_id||user.role!==S.identity.role)){deny();throw Error(_householdText_chores_workspace_js("Anmeldung oder Mitgliedschaft wurde geändert. Ansicht neu öffnen."));}
   S.identity=user;S.csrf=data.csrf;S.canWrite=['admin','editor'].includes(user.role);return data;
  }
+ // The shared rule from app.js, kept here as well: a sent operation without an answer is never dropped because the
+ // shared helper did not load, so the next save cannot store the same change under a new key.
+ function outcomeOf(err){if(typeof err.status!=='number')return null;if(globalThis.HouseholdPending)return HouseholdPending.outcome(err)||null;const code=Number(err.status)||0;return code===0||code===502||code===504?'unclear':code>=500?'failed':null;}
+ function pendingText(state){const P=globalThis.HouseholdPending;return P?{label:P.label(state),retry:P.retryLabel(state)}:state==='unclear'?{label:_householdText_chores_workspace_js("Nicht bestätigt. Vielleicht schon gespeichert."),retry:_householdText_chores_workspace_js("Erneut senden")}:{label:_householdText_chores_workspace_js("Nicht gespeichert."),retry:_householdText_chores_workspace_js("Erneut versuchen")};}
  async function mutate(path,payload,after){
-  if(S.pending)throw Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));await current();
-  const operation={url:api+path,body:structuredClone(payload),key:crypto.randomUUID(),after};S.pending=operation;
-  try{const result=await request(operation.url,operation);S.pending=null;await after(result);status(_householdText_chores_workspace_js("Änderung übernommen."));}
-  catch(err){if(err.status!==0)S.pending=null;else err.message=_householdText_chores_workspace_js("Ergebnis unklar. Nicht als neuen Vorgang senden; denselben Vorgang unverändert erneut prüfen. ")+err.message;throw err;}
+  // Only an unclear operation blocks new ones; a rolled-back one is replaced by the new submit.
+  // The block keeps what the refused retry offered: after a conflict (409) the comparison as well as the release.
+  if(S.pending?.unclear){const blocked=Error(_householdText_chores_workspace_js("Zuerst den noch unklaren Vorgang mit unveränderten Angaben prüfen."));if(S.pending.refusedStatus===409)blocked.status=409;throw blocked;}await current();
+  if(S.pending){S.pending=null;$('retry').hidden=true;}
+  const operation={url:api+path,body:structuredClone(payload),key:crypto.randomUUID(),after,unclear:false};S.pending=operation;
+  let result;
+  try{result=await request(operation.url,operation);}
+  catch(err){
+   // Only a sent request has a status (0 = no answer); checks before sending end the operation.
+   const outcome=outcomeOf(err);
+   // Unclear (no answer) and server errors keep the operation, to be sent again with the same key.
+   if(!outcome){S.pending=null;status(pendingText('failed').label);}
+   else{operation.unclear=outcome==='unclear';err.message=(operation.unclear?_householdText_chores_workspace_js("Ergebnis unklar. Nicht als neuen Vorgang senden; denselben Vorgang unverändert erneut prüfen. "):_householdText_chores_workspace_js("Nicht gespeichert. Denselben Vorgang unverändert erneut senden. "))+err.message;const text=pendingText(outcome);status(text.label);$('retry').textContent=text.retry;}
+   throw err;}
+  // Saved: a failing refresh afterwards does not make the change unsaved.
+  S.pending=null;try{await after(result);}finally{status(_householdText_chores_workspace_js("Änderung übernommen."));}
  }
- $('retry').addEventListener('click',()=>run(async()=>{const pending=S.pending;if(!pending)return;await current();const result=await request(pending.url,pending);S.pending=null;$('retry').hidden=true;await pending.after(result);status(_householdText_chores_workspace_js("Vorgang bestätigt."));}));
- function formSubmit(form,action){form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;run(action);});}
+ // The retry sends the kept operation unchanged. An operation that was ever unclear stays kept
+ // through a refused retry; one the server rolled back ends with a definite refusal.
+ $('retry').addEventListener('click',()=>run(async()=>{const pending=S.pending;if(!pending)return;await current();
+  let result;
+  try{result=await request(pending.url,pending);}
+  catch(err){
+   const sent=typeof err.status==='number',outcome=outcomeOf(err);
+   if(outcome==='unclear')pending.unclear=true;
+   if(sent&&!outcome&&pending.unclear){pending.refused=true;pending.refusedStatus=err.status;}
+   if(sent&&!outcome&&!pending.unclear){S.pending=null;status(pendingText('failed').label);throw err;}
+   {const text=pendingText(pending.unclear?'unclear':'failed');status(text.label);$('retry').textContent=text.retry;}
+   throw err;}
+  S.pending=null;$('retry').hidden=true;try{await pending.after(result);}finally{status(_householdText_chores_workspace_js("Vorgang bestätigt."));}},$('retry')));
+ function formSubmit(form,action){form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;run(action,event.submitter||form.querySelector('button:not([type=button])'));});}
  function submit(parent,title){const e=node('button',title,'primary');e.type='submit';parent.append(e);return e;}
  function base(version=0){return {generation:S.generation,version};}
  function updateView(view){S.view=view;S.generation=view.generation??S.generation;if(typeof view.can_write==='boolean')S.canWrite=view.can_write;}
@@ -96,7 +133,7 @@ function choresWorkspaceHref(pane,area=''){
  function row(title,detail){const e=node('article',undefined,'chores-row'),main=node('div',undefined,'chores-row-main'),actions=node('div',undefined,'actions');main.append(node('h3',title),node('p',detail));e.append(main,actions);return {element:e,main,actions};}
  async function today(cursor=''){
   const q=new URLSearchParams({...S.query,...(cursor?{cursor}:{})}),view=await request(api+'/tasks?'+q);updateView(view);
-  if(!cursor)content.replaceChildren();heading(_householdText_chores_workspace_js("Heute für mich"),_householdText_chores_workspace_js("Fällige Aufgaben · ")+view.timezone);
+  if(!cursor)content.replaceChildren();heading(_householdText_chores_workspace_js("Heute für mich"),_householdText_chores_workspace_js("Fällige Aufgaben")+(globalThis.HouseholdZone?.suffix(view.timezone)??' · '+view.timezone));
   if(!view.items.length&&!cursor)empty(_householdText_chores_workspace_js("Keine fälligen Aufgaben"),_householdText_chores_workspace_js("Passe den Zeitraum an oder sieh dir nicht zugewiesene Aufgaben an."));
   for(const item of view.items){const o=item.occurrence,d=item.detail;const held=!item.series_active||item.series_paused&&new Date(o.due_at)>new Date(item.paused_at);
    const r=row(item.title,(labels[o.state]||o.state)+' · '+(item.area_name||_householdText_chores_workspace_js("Ohne Bereich"))+' · '+(item.estimated_minutes==null?_householdText_chores_workspace_js("Dauer offen"):item.estimated_minutes+_householdText_chores_workspace_js(" min")));
@@ -143,15 +180,15 @@ function choresWorkspaceHref(pane,area=''){
  }
  function previewExplanation(view){
   const schedule=view.normalized.schedule;if(globalThis.HouseholdI18n?.language()!=='en')return view.explanation;
-  if(schedule.anchor==='completion')return _householdText_chores_workspace_js("%d Tage nach der tatsächlichen Erledigung · %s · %s",schedule.interval,schedule.local_time,schedule.timezone);
+  if(schedule.anchor==='completion')return _householdText_chores_workspace_js("%d Tage nach der tatsächlichen Erledigung · %s",schedule.interval,schedule.local_time)+(globalThis.HouseholdZone?.suffix(schedule.timezone)??' · '+schedule.timezone);
   let label=_householdText_chores_workspace_js("Einmaliger Termin");
   if(schedule.kind==='days')label=_householdText_chores_workspace_js("Alle %d Kalendertage",schedule.interval);
   if(schedule.kind==='weekly'){const days=schedule.weekdays.map(day=>new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,day))));label=_householdText_chores_workspace_js("Alle %d Wochen: %s",schedule.interval,days.join(', '));}
   if(schedule.kind==='monthly')label=_householdText_chores_workspace_js("Alle %d Monate am %d.; kurze Monate bis zum Monatsende",schedule.interval,schedule.month_day);
   if(schedule.months?.length){const months=schedule.months.map(month=>new Intl.DateTimeFormat('en-GB',{month:'short',timeZone:'UTC'}).format(new Date(Date.UTC(2024,month-1,1))));label+=_householdText_chores_workspace_js(" · Saison: %s",months.join(', '));}
-  return label+' · '+schedule.local_time+' · '+schedule.timezone;
+  return label+' · '+schedule.local_time+(globalThis.HouseholdZone?.suffix(schedule.timezone)??' · '+schedule.timezone);
  }
- function ruleText(v){return (labels[v.rule_kind]||v.rule_kind)+(v.rule_kind==='once'?'':_householdText_chores_workspace_js(" · Abstand ")+v.interval_value)+' · '+(labels[v.anchor_kind]||v.anchor_kind)+' · '+String(v.local_time||'').slice(0,5)+' '+v.timezone;}
+ function ruleText(v){return (labels[v.rule_kind]||v.rule_kind)+(v.rule_kind==='once'?'':_householdText_chores_workspace_js(" · Abstand ")+v.interval_value)+' · '+(labels[v.anchor_kind]||v.anchor_kind)+' · '+String(v.local_time||'').slice(0,5)+(globalThis.HouseholdZone?.suffix(v.timezone,' ')??' '+v.timezone);}
  async function series(cursor=''){
   const view=await request(api+'/series?'+new URLSearchParams({...S.query,...(cursor?{cursor}:{})}));updateView(view);if(!cursor)content.replaceChildren();heading(_householdText_chores_workspace_js("Aufgabenserien"),_householdText_chores_workspace_js("Regeln und Zuständigkeit ändern; abgeschlossene Termine behalten ihren Stand."));
   if(!view.items.length&&!cursor)empty(_householdText_chores_workspace_js("Noch keine Serien"),_householdText_chores_workspace_js("Lege eine einmalige Aufgabe oder eine wiederkehrende Serie an."));
@@ -181,7 +218,7 @@ function choresWorkspaceHref(pane,area=''){
   navigationArea();
   switch(S.pane){case'today':await todayFilters();await today();break;case'areas':listTools('areas');await areas();break;case'series':listTools('series');await series();break;
    case'series-edit':await seriesEditor();break;case'work':await work();break;case'plan':await plan();break;case'history':await historyPage();break;case'settings':await settings();break;default:throw Error(_householdText_chores_workspace_js("Aufgabenbereich fehlt."));}
-  status(S.canWrite?_householdText_chores_workspace_js("Aktueller Stand geladen."):_householdText_chores_workspace_js("Lesezugriff. Persönliche Einstellungen und Kalenderfreigaben bleiben verfügbar."));
+  status(S.canWrite?_householdText_chores_workspace_js("Aktueller Stand geladen."):_householdText_chores_workspace_js("Lesezugriff. Persönliche Einstellungen und Kalenderfreigaben bleiben verfügbar."),S.canWrite);
  }
  function listTools(kind){const form=node('form'),grid=node('div',undefined,'chores-filter-grid');form.append(grid);field(grid,_householdText_chores_workspace_js("Suchen"),'search',S.query.search||'','search',{maxLength:100});check(grid,_householdText_chores_workspace_js("Archivierte Einträge einbeziehen"),'archived',S.query.include_archived==='true');submit(form,_householdText_chores_workspace_js("Anzeigen"));
   if(kind==='areas'&&S.canWrite)form.append(button(_householdText_chores_workspace_js("Bereich anlegen"),async()=>areaEditor()));filters.replaceChildren(form);formSubmit(form,async()=>{S.query={search:form.elements.search.value,include_archived:String(form.elements.archived.checked)};await(kind==='areas'?areas():series());});}
@@ -202,21 +239,21 @@ function choresWorkspaceHref(pane,area=''){
   const interval=field(rg,_householdText_chores_workspace_js("Abstand · Tage / Wochen / Monate"),'interval',v.interval_value||1,'number',{min:1,max:366,required:true});
   const anchor=select(rg,_householdText_chores_workspace_js("Folgetermin zählt ab"),'anchor',[['scheduled',_householdText_chores_workspace_js("Festem Kalenderplan")],['completion',_householdText_chores_workspace_js("Tatsächlicher Erledigung")]],v.anchor_kind||'scheduled');
   field(rg,_householdText_chores_workspace_js("Erster lokaler Termin"),'starts_on',v.starts_on||localDay(),'date',{required:true,min:'1900-01-01',max:'2200-12-31'});
-  field(rg,_householdText_chores_workspace_js("Lokale Uhrzeit"),'local_time',String(v.local_time||'09:00').slice(0,5),'time',{required:true});field(rg,(_householdText_chores_workspace_js('IANA-Zeitzone')),'timezone',v.timezone||S.view?.timezone||'Europe/Vienna','text',{required:true,maxLength:100});
+  field(rg,_householdText_chores_workspace_js("Lokale Uhrzeit"),'local_time',String(v.local_time||'09:00').slice(0,5),'time',{required:true});
   const monthday=field(rg,_householdText_chores_workspace_js("Ursprünglicher Tag im Monat"),'month_day',v.month_day||Number(localDay().slice(8)),'number',{min:1,max:31,required:true});
   field(rg,_householdText_chores_workspace_js("Letztes Datum · optional"),'ends_on',v.ends_on||'','date',{min:'1900-01-01',max:'2200-12-31'});
   const weekdayGroup=node('div'),weekdays=node('div',undefined,'chores-checks');weekdayGroup.append(node('p',_householdText_chores_workspace_js("Wochentage")),weekdays);rule.append(weekdayGroup);
   [_householdText_chores_workspace_js("Montag"),_householdText_chores_workspace_js("Dienstag"),_householdText_chores_workspace_js("Mittwoch"),_householdText_chores_workspace_js("Donnerstag"),_householdText_chores_workspace_js("Freitag"),_householdText_chores_workspace_js("Samstag"),_householdText_chores_workspace_js("Sonntag")].forEach((day,i)=>{const input=check(weekdays,day,'weekday',v.weekdays?.includes(i+1)||false);input.value=String(i+1);});
   const monthGroup=node('div'),months=node('div',undefined,'chores-checks');monthGroup.append(node('p',_householdText_chores_workspace_js("Saisonmonate · keine Auswahl bedeutet ganzjährig")),months);rule.append(monthGroup);
   [_householdText_chores_workspace_js("Jänner"),_householdText_chores_workspace_js("Februar"),_householdText_chores_workspace_js("März"),_householdText_chores_workspace_js("April"),_householdText_chores_workspace_js("Mai"),_householdText_chores_workspace_js("Juni"),_householdText_chores_workspace_js("Juli"),_householdText_chores_workspace_js("August"),_householdText_chores_workspace_js("September"),_householdText_chores_workspace_js("Oktober"),_householdText_chores_workspace_js("November"),_householdText_chores_workspace_js("Dezember")].forEach((month,i)=>{const input=check(months,month,'month',v.months?.includes(i+1)||false);input.value=String(i+1);});
-  rule.append(node('p',_householdText_chores_workspace_js("Zeitumstellung: Bei doppelter Uhrzeit gilt die frühere Instanz; eine fehlende Uhrzeit wird um die Zeitlücke verschoben. Ein Monatsanker 31 bleibt auch nach Februar 31."),'muted'));
+  
   function ruleFields(){const weekly=kind.value==='weekly',monthly=kind.value==='monthly',daily=kind.value==='days',once=kind.value==='once',completion=daily&&anchor.value==='completion';
    weekdayGroup.hidden=!weekly;weekdays.querySelectorAll('input').forEach(x=>x.disabled=!weekly);monthday.parentElement.hidden=!monthly;monthday.disabled=!monthly;
    interval.parentElement.hidden=once;interval.disabled=once;anchor.parentElement.hidden=!daily;anchor.disabled=!daily;
    monthGroup.hidden=completion||once;months.querySelectorAll('input').forEach(x=>x.disabled=completion||once);
   }kind.addEventListener('change',ruleFields);anchor.addEventListener('change',ruleFields);ruleFields();
   const assignment=section(form,_householdText_chores_workspace_js("Zuständigkeit und Eignung"));const assignmentKind=select(assignment,_householdText_chores_workspace_js("Zuweisung"),'assignment_kind',[['unassigned',_householdText_chores_workspace_js("Ohne Zuweisung")],['fixed',_householdText_chores_workspace_js("Feste Person")],['rotation',_householdText_chores_workspace_js("Geordnete Rotation")]],v.assignment_kind||'unassigned');
-  const fixedAssignment=node('div');assignment.append(fixedAssignment);const assignee=await reference(fixedAssignment,_householdText_chores_workspace_js("Feste Person"),'assignee_id','core/memberships',v.assignee_id||'');
+  const fixedAssignment=node('div');assignment.append(fixedAssignment);const assignee=await reference(fixedAssignment,_householdText_chores_workspace_js("Feste Person"),'assignee_id','core/memberships',v.assignee_id||'',data?.assignee_name||'');
   const roster=node('div');assignment.append(node('p',_householdText_chores_workspace_js("Geeignete Personen · Reihenfolge entspricht der Rotation. Vertretungen werden in den Abwesenheiten ausdrücklich gewählt.")),roster);
   async function addMember(member={eligible:true}){if(roster.children.length>=32)throw Error(_householdText_chores_workspace_js("Höchstens 32 Personen."));const r=node('div',undefined,'chores-repeat-row');roster.append(r);invalidatePreview();
    const input=await reference(r,_householdText_chores_workspace_js("Geeignete Person"),'rotation_member','core/memberships',member.membership_id||'',member.name);check(r,_householdText_chores_workspace_js("Geeignet"),'eligible',member.eligible);r.append(button(_householdText_chores_workspace_js("Person entfernen"),async()=>{r.remove();invalidatePreview();}));r.choreMember=input;
@@ -233,11 +270,16 @@ function choresWorkspaceHref(pane,area=''){
   }for(const item of data?.prerequisites||[])await addPrerequisite(item);parts.append(button(_householdText_chores_workspace_js("Voraussetzung hinzufügen"),()=>addPrerequisite()));
   const validity=section(form,_householdText_chores_workspace_js("Gültigkeit und vorhandene Termine"));
   field(validity,_householdText_chores_workspace_js("Neue Regel gilt ab"),'effective_on',localDay(),'date',{required:true,min:'1900-01-01',max:'2200-12-31'});
-  field(validity,_householdText_chores_workspace_js("Termine erzeugen ab · für neue oder bisher ungeprüfte Serien"),'catch_up_from','','date',{min:'1900-01-01',max:'2200-12-31'});
-  check(validity,_householdText_chores_workspace_js("Ich bestätige den in der Vorschau gewählten Beginn und die Behandlung älterer Rückstände"),'acknowledge_past',false);
+  // F-N09: a simple chore needs none of these; they stay in the form (always sent) behind one disclosure.
+  const advanced=node('details',undefined,'chores-advanced'),household=S.view?.timezone||'Europe/Vienna';advanced.append(node('summary',_householdText_chores_workspace_js("Zeitzone und ältere Termine")));validity.append(advanced);
+  field(advanced,_householdText_chores_workspace_js("Zeitzone"),'timezone',v.timezone||household,'text',{required:true,maxLength:100,help:_householdText_chores_workspace_js("IANA-Name, zum Beispiel Europe/Vienna.")});
+  field(advanced,_householdText_chores_workspace_js("Termine erzeugen ab · für neue oder bisher ungeprüfte Serien"),'catch_up_from','','date',{min:'1900-01-01',max:'2200-12-31'});
+  check(advanced,_householdText_chores_workspace_js("Ich bestätige den in der Vorschau gewählten Beginn und die Behandlung älterer Rückstände"),'acknowledge_past',false);
+  advanced.append(node('p',_householdText_chores_workspace_js("Zeitumstellung: Bei doppelter Uhrzeit gilt die frühere Instanz; eine fehlende Uhrzeit wird um die Zeitlücke verschoben. Ein Monatsanker 31 bleibt auch nach Februar 31."),'muted'));
+  advanced.open=Boolean(v.timezone&&v.timezone!==household);form.addEventListener('invalid',event=>{if(advanced.contains(event.target))advanced.open=true;},true);
   const review=node('section',undefined,'chores-preview');review.hidden=true;form.append(review);const previewButton=submit(form,_householdText_chores_workspace_js("Vollständige Vorschau prüfen")),apply=button(_householdText_chores_workspace_js("Geprüfte zukünftige Serie speichern"),async()=>{
    if(!review.choreCommand)throw Error(_householdText_chores_workspace_js("Zuerst Vorschau prüfen."));const submittedDraft=draftSnapshot();await mutate('/series',review.choreCommand,async result=>{const id=result.template?.id||result.profile?.template_id||result.id;
-    if(!id)throw Error(_householdText_chores_workspace_js("Gespeicherte Serienkennung fehlt."));initialDraft=submittedDraft;if(draftSnapshot()===submittedDraft)window.removeEventListener('beforeunload',protectDraft);location.assign('/m/chores/workspace/series/'+id);});},true);apply.hidden=true;form.append(apply);content.append(form);
+    if(!id)throw Error(_householdText_chores_workspace_js("Gespeicherte Serienkennung fehlt."));initialDraft=submittedDraft;if(draftSnapshot()===submittedDraft)window.removeEventListener('beforeunload',protectDraft);location.assign('/m/chores/workspace/series/'+id);});},true);apply.hidden=true;form.append(apply);const actions=node('div',undefined,'actions'),changed=node('p',_householdText_chores_workspace_js("Eingaben geändert. Vorschau erneut prüfen."),'chores-alert');changed.hidden=true;previewButton.before(changed,actions);actions.append(previewButton,apply);content.append(form);
   if(!S.canWrite){for(const fieldset of form.querySelectorAll('fieldset'))fieldset.disabled=true;previewButton.hidden=true;return;}
   function draftSnapshot(){return JSON.stringify({fields:[...form.querySelectorAll('input[name],select[name],textarea[name]')].map(input=>[input.name,input.value,input.type==='checkbox'?input.checked:null]),checklistKeys:[...checklist.children].map(item=>item.dataset.key)});}
   let initialDraft=draftSnapshot();
@@ -253,14 +295,14 @@ function choresWorkspaceHref(pane,area=''){
     checklist:[...checklist.children].map(r=>({key:r.dataset.key,title:r.querySelector('[name=check_title]').value,required:r.querySelector('[name=required]').checked})),
     prerequisite_ids:[...prerequisites.children].map(r=>r.chorePrerequisite.value),effective_on:elements.effective_on.value,catch_up_from:elements.catch_up_from.value,acknowledge_past:elements.acknowledge_past.checked};
   }
-  invalidatePreview=()=>{review.choreCommand=null;apply.hidden=true;review.hidden=true;};
+  invalidatePreview=()=>{if(review.choreCommand||!review.hidden)changed.hidden=false;review.choreCommand=null;apply.hidden=true;review.hidden=true;previewButton.classList.add('primary');};
   form.addEventListener('input',event=>{if(event.target.name)invalidatePreview();});form.addEventListener('change',event=>{if(event.target.name)invalidatePreview();});
-  formSubmit(form,async()=>{const previewDraft=draftSnapshot(),view=await request(api+'/series/preview',{body:command()});updateView(view);if(draftSnapshot()!==previewDraft){status(_householdText_chores_workspace_js("Eingaben geändert. Vorschau erneut prüfen."));return;}review.replaceChildren(node('h2',_householdText_chores_workspace_js("Vorschau")),node('p',previewExplanation(view)),facts([[_householdText_chores_workspace_js("Gültig ab"),format(view.effective_at)],[_householdText_chores_workspace_js("Betroffene offene Termine"),view.affected_open],[_householdText_chores_workspace_js("Zeitzone"),view.normalized.schedule.timezone]]));
-   const list=node('ol');for(const slot of view.projection.slots)list.append(node('li',slot.day+' · '+slot.local_time+' '+slot.timezone+' · '+format(slot.due_at)+(slot.resolution==='exact'?'':_householdText_chores_workspace_js(" · Zeitumstellung: ")+slot.resolution)));review.append(list,node('p',_householdText_chores_workspace_js(view.note)));
+  formSubmit(form,async()=>{const previewDraft=draftSnapshot(),view=await request(api+'/series/preview',{body:command()});updateView(view);if(draftSnapshot()!==previewDraft){changed.hidden=false;status(_householdText_chores_workspace_js("Eingaben geändert. Vorschau erneut prüfen."));return;}changed.hidden=true;review.replaceChildren(node('h2',_householdText_chores_workspace_js("Vorschau")),node('p',previewExplanation(view)),facts([[_householdText_chores_workspace_js("Gültig ab"),format(view.effective_at)],[_householdText_chores_workspace_js("Betroffene offene Termine"),view.affected_open],[_householdText_chores_workspace_js("Zeitzone"),view.normalized.schedule.timezone]]));
+   const list=node('ol');for(const slot of view.projection.slots)list.append(node('li',slotText(slot)+(slot.resolution==='exact'?'':_householdText_chores_workspace_js(" · Zeitumstellung: ")+slot.resolution)));review.append(list,node('p',_householdText_chores_workspace_js(view.note)));
    if(view.scheduling_paused)review.append(node('p',_householdText_chores_workspace_js("Die Serie bleibt pausiert. Jetzt entstehen keine neuen Termine. Beim Fortsetzen wird der nächste Termin mit dem tatsächlichen Pausenende neu berechnet."),'notice'));
    if(view.projection.more)review.append(node('p',_householdText_chores_workspace_js("Weitere Termine folgen außerhalb dieser begrenzten Vorschau.")));
-   if(view.needs_past_confirmation&&!view.normalized.acknowledge_past){review.append(node('p',_householdText_chores_workspace_js("Beginn für ältere Rückstände ausdrücklich bestätigen und Vorschau erneut prüfen."),'chores-alert'));apply.hidden=true;}
-   else{review.choreCommand=view.normalized;apply.hidden=false;}review.hidden=false;review.tabIndex=-1;review.focus();});
+   if(view.needs_past_confirmation&&!view.normalized.acknowledge_past){review.append(node('p',_householdText_chores_workspace_js("Beginn für ältere Rückstände ausdrücklich bestätigen und Vorschau erneut prüfen."),'chores-alert'));apply.hidden=true;advanced.open=true;}
+   else{review.choreCommand=view.normalized;apply.hidden=false;}previewButton.classList.toggle('primary',apply.hidden);review.hidden=false;review.tabIndex=-1;review.focus();});
  }
 
  async function work(){
@@ -387,7 +429,7 @@ function choresWorkspaceHref(pane,area=''){
   const panel=node('section');panel.append(node('h2',_householdText_chores_workspace_js("Kalender")),node('p',_householdText_chores_workspace_js("Exportiert werden Titel und Termine. Anleitung, Material und Namen anderer Personen bleiben außerhalb der Kalenderdatei. Der geheime Feed-Link wird nur einmal angezeigt.")));
   const downloads=node('div',undefined,'actions');downloads.append(link(_householdText_chores_workspace_js("Meinen Kalender herunterladen"),api+'/calendar.ics?scope=mine&days_back=7&days_ahead=90'),link(_householdText_chores_workspace_js("Haushaltskalender herunterladen"),api+'/calendar.ics?scope=household&days_back=7&days_ahead=90'));panel.append(downloads);
   const form=node('form');select(form,_householdText_chores_workspace_js("Freigegebener Umfang"),'scope',[['mine',_householdText_chores_workspace_js("Nur mir zugewiesene und von mir übernommene Termine")],['household',_householdText_chores_workspace_js("Haushalt")]], 'mine');field(form,_householdText_chores_workspace_js("Vergangene Tage"),'days_back',7,'number',{required:true,min:0,max:31});field(form,_householdText_chores_workspace_js("Künftige Tage"),'days_ahead',90,'number',{required:true,min:1,max:90});
-  const confirm=check(form,_householdText_chores_workspace_js("Ich behandle diesen Link wie einen privaten Zugangsschlüssel"),'confirmed');confirm.required=true;submit(form,_householdText_chores_workspace_js("Kalenderfreigabe erzeugen"));panel.append(form);const secret=node('div'),list=node('div');panel.append(secret,list);content.append(panel);
+  const confirm=check(form,_householdText_chores_workspace_js("Ich behandle diesen Link wie einen privaten Zugangsschlüssel"),'confirmed');confirm.required=true;submit(form,_householdText_chores_workspace_js("Kalenderfreigabe erzeugen"));panel.append(form);const secret=node('div'),list=node('div');panel.append(secret,list);content.append(panel);window.addEventListener('pagehide',()=>secret.replaceChildren());
   async function load(){const data=await request(api+'/calendar-feeds');list.replaceChildren();for(const feed of data.items){const r=row(feed.scope==='mine'?_householdText_chores_workspace_js("Mein Kalender"):_householdText_chores_workspace_js("Haushaltskalender"),feed.active?_householdText_chores_workspace_js("Gültig bis ")+format(feed.expires_at):_householdText_chores_workspace_js("Abgelaufen oder widerrufen"));
     if(feed.active)r.actions.append(button(_householdText_chores_workspace_js("Freigabe widerrufen"),()=>mutate('/calendar-feeds/'+feed.id+'/revoke',{...base(feed.version),action:'revoke',scope:feed.scope,days_back:feed.days_back,days_ahead:feed.days_ahead},async()=>{secret.replaceChildren();await load();})));list.append(r.element);}
    if(data.more)list.append(node('p',_householdText_chores_workspace_js("Es werden die 100 neuesten Freigaben angezeigt. Alle aktiven Freigaben stehen zuerst.")));
@@ -398,5 +440,7 @@ function choresWorkspaceHref(pane,area=''){
    await load();}));await load();
  }
 
+ // A page restored from the back/forward cache reloads, so its state and access checks come from the server again.
+ window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
  run(start);
 })();

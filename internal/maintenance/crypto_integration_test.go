@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,6 +129,37 @@ func maintenanceSemanticFacts(t *testing.T, f restoreBarcodeFixture) string {
 	return facts
 }
 
+// seedVerifiedBackups records a trial restore of the current local repository
+// two days ago, then a newer upload validation and a newer check of a replaced
+// repository. It returns when the current repository was verified.
+func seedVerifiedBackups(t *testing.T, f restoreBarcodeFixture) time.Time {
+	t.Helper()
+	var household string
+	if err := f.owner.QueryRow(f.ctx, `INSERT INTO core.backup_settings(household_id,local_label) SELECT id,'/srv/current-backups' FROM core.households WHERE singleton=1
+ ON CONFLICT(household_id) DO UPDATE SET local_label=excluded.local_label RETURNING household_id`).Scan(&household); err != nil {
+		t.Fatal(err)
+	}
+	var verified time.Time
+	if err := f.owner.QueryRow(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,snapshot_reference,started_at,finished_at,verified_at)
+ VALUES('complete','test','/srv/current-backups','local',$1,now()-interval '3 days',now()-interval '3 days',now()-interval '2 days') RETURNING verified_at`,
+		strings.Repeat("1", 64)).Scan(&verified); err != nil {
+		t.Fatal(err)
+	}
+	imported := strings.Repeat("2", 64)
+	var job string
+	if err := f.owner.QueryRow(f.ctx, `INSERT INTO core.backup_jobs(household_id,kind,target,snapshot_reference,state,started_at,finished_at,result_code)
+ VALUES($1,'verify','local',$2,'complete',now(),now(),'ok') RETURNING id`, household, imported).Scan(&job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, `INSERT INTO core.backup_runs(state,application_version,repository_reference,repository_kind,job_id,snapshot_reference,started_at,finished_at,verified_at)
+ VALUES('complete','test','/srv/current-backups','local',$1,$2,now()-interval '1 day',now(),now()),
+  ('complete','test','/srv/replaced-backups','local',NULL,$3,now()-interval '2 days',now()-interval '2 days',now()-interval '1 hour')`,
+		job, imported, strings.Repeat("3", 64)); err != nil {
+		t.Fatal(err)
+	}
+	return verified
+}
+
 func TestCryptoMaintenanceResumableOwnerRotationAndRetirement(t *testing.T) {
 	f := newRestoreBarcodeFixture(t)
 	old, ring, secret := maintenanceRotationRing(t)
@@ -163,9 +195,16 @@ func TestCryptoMaintenanceResumableOwnerRotationAndRetirement(t *testing.T) {
 	if after := maintenanceSemanticFacts(t, f); after != before {
 		t.Fatal("rotation changed counter, ceremony, consent or lifecycle facts")
 	}
+	// The freshly verified backup the report names is a trial restore of a
+	// current repository: an uploaded archive validates only itself, and a
+	// replaced repository's check proves nothing about the current backups.
+	verified := seedVerifiedBackups(t, f)
 	report, err := CheckKeyRetirement(f.ctx, f.owner, cfg, old.LegacyID())
 	if err != nil || report.LiveReferences != 0 || report.VerifiedRows != 6 || report.RetirementApproved || !report.BackupRetentionReviewRequired {
 		t.Fatal("retirement evidence", report, err)
+	}
+	if report.LastVerifiedBackup == nil || !report.LastVerifiedBackup.Equal(verified) {
+		t.Fatalf("last verified backup = %v, want the trial restore of the current repository at %v", report.LastVerifiedBackup, verified)
 	}
 	if _, err = CheckKeyRetirement(f.ctx, f.owner, config.Config{EncryptionKeys: old}, old.LegacyID()); !errors.Is(err, secretbox.ErrKeyUnavailable) {
 		t.Fatal("missing retained key did not fail closed", err)

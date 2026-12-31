@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"household/internal/audit"
+	"household/internal/backupplan"
 	"household/internal/config"
 	"household/internal/database"
 	"household/internal/secretbox"
@@ -393,7 +394,9 @@ func CheckKeyRetirement(ctx context.Context, pool *pgxpool.Pool, cfg config.Conf
 	report.Active = keyID == ring.ActiveID()
 	report.LiveReferences = inventory.References[keyID]
 	report.VerifiedRows = inventory.Examined
-	err = tx.QueryRow(ctx, "SELECT max(verified_at) FROM core.backup_runs WHERE state='complete'").Scan(&report.LastVerifiedBackup)
+	// A freshly verified backup is a trial restore of a current repository;
+	// an uploaded archive's own validation or a replaced repository is none.
+	err = tx.QueryRow(ctx, "SELECT max(r.verified_at) FROM core.backup_runs r WHERE r.state='complete' AND "+backupplan.ProbeCheck).Scan(&report.LastVerifiedBackup)
 	if err != nil {
 		return report, err
 	}

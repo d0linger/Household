@@ -126,7 +126,7 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &rejection):
 		field, status, message = "next", http.StatusUnprocessableEntity, string(rejection)
 	}
-	if status == 0 || strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if status == 0 || strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		s.fail(w, r, err)
 		return
 	}
@@ -599,6 +599,12 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		if id, ok := row["module"].(string); ok {
 			if descriptor, found := s.Store.Module(id); found {
 				row["module"] = i18n.Text(locale, descriptor.Short)
+				// Name the collection as well, so a list, an item and a product with similar titles differ (F-N24).
+				if kind, ok := row["entity"].(string); ok {
+					if entity, found := descriptor.Entity(kind); found {
+						row["type"] = i18n.Text(locale, entity.Title)
+					}
+				}
 			}
 		}
 	}

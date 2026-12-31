@@ -202,7 +202,7 @@ func readExpenseBundleLines(ctx context.Context, tx pgx.Tx, id auth.Identity, en
 			return err
 		}
 		if len(out.Lines) == expenseedit.LineLimit {
-			return Invalid{"Buchung enthält mehr als100 Kategoriezeilen. Einzelverwaltung oder Export verwenden; keine gekürzte Bearbeitungsbasis wird angeboten."}
+			return Invalid{"Buchung enthält mehr als 100 Kategoriezeilen. Einzelverwaltung oder Export verwenden; keine gekürzte Bearbeitungsbasis wird angeboten."}
 		}
 		textBytes += noteBytes
 		if textBytes > expenseBundleBytes {

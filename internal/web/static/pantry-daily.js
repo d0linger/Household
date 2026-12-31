@@ -19,7 +19,7 @@ if(typeof module!=='undefined')module.exports=HouseholdPantryValues;
 if(typeof document!=='undefined')(()=>{
  'use strict';const root=document.querySelector('#pantry-consume');if(!root)return;
  const $=s=>root.querySelector(s),form=$('#consume-form'),fields=form.elements,url='/api/v1/pantry/lots/'+root.dataset.lot+'/consume',writable=root.dataset.writable==='true';
- const {amount,display}=HouseholdPantryValues,unit=v=>v==='piece'?_householdText_pantry_daily_js("Stück"):v==='portion'?_householdText_pantry_daily_js("Portionen"):v,date=v=>v?String(v).slice(0,10).split('-').reverse().join('.'):(_householdText_pantry_daily_js("unbekannt"));
+ const {amount,display}=HouseholdPantryValues,unit=v=>v==='piece'?_householdText_pantry_daily_js("Stück"):v==='portion'?_householdText_pantry_daily_js("Portionen"):v,date=v=>v?(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(v).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(v).slice(0,10).split('-').reverse().join('.')):(_householdText_pantry_daily_js("unbekannt"));
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},link=(text,path)=>{const a=node('a',text);a.href=path;return a;};
  let source,busy=false,pending=null,review=null,conflict=false,undo=null,dirty=false;
  function say(text){$('#consume-status').textContent=text;}

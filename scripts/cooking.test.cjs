@@ -89,3 +89,87 @@ test('foreground lookup has a bounded deadline and one in-flight request',async(
  await f.handler.receive(f.event());assert.equal(f.reads.length,1);await pending;assert.equal(f.handled,0);assert.equal(f.reads[0].signal.aborted,true);
  release(reference());await Promise.resolve();assert.deepEqual(f.responses,[]);
 });
+test('history reload starts at the newest page and only "more" continues from the cursor',async()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/cooking.js'),'utf8'),line=source.split('\n').find(line=>line.trimStart().startsWith('async function loadHistory('));
+ assert.ok(line,'History loader exists');
+ const requests=[],texts=[],list={children:[],replaceChildren(){this.children=[];},append(node){this.children.push(node);}},more={hidden:true};
+ const page=(next,title)=>({items:[{id:title,title,cooked_on:'2026-12-01',actual_servings:'2',author:'Synthetic'}],next});
+ const answers=[page('cursor-1','First'),page('cursor-2','Second'),page('','Fresh')];
+ const context={historyCursor:'',api:async url=>{requests.push(url);return answers.shift();},$:selector=>({'#cooking-history':list,'#cooking-more':more})[selector],
+  document:{createElement:()=>({append(){}})},link:()=>({append(){}}),paragraph:text=>{texts.push(text);return {text};},_householdText_cooking_js:text=>text};
+ // The history rows use the shipped date and servings helpers, so the test loads them instead of stubbing them.
+ const helpers=source.split('\n').filter(text=>/^\s*(?:const civilDay=|function portions\()/.test(text));assert.equal(helpers.length,2,'History display helpers exist');
+ vm.createContext(context);vm.runInContext(helpers.join('\n')+'\n'+line+'\nthis.loadHistory=loadHistory;',context);
+ await context.loadHistory();await context.loadHistory(true);await context.loadHistory();
+ assert.deepEqual(requests,['/api/v1/cooking/history','/api/v1/cooking/history?before=cursor-1','/api/v1/cooking/history']);
+ assert.equal(list.children.length,1);assert.equal(more.hidden,true);
+ assert.ok(texts.some(text=>text.startsWith('2026-12-01 · 2 Portionen · Synthetic')),'A history row names its date, servings and author');
+});
+
+// Found by review: a saved session that is no longer active settles an unclear finish, so its "repeat it" error goes;
+// any other error stays.
+test('a finished saved session clears only the unclear-finish error', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/cooking.js'), 'utf8').split('\n');
+  const pick = prefix => lines.find(line => line.trimStart().startsWith(prefix));
+  const source = [pick('function error('), pick('async function loadSession(')];
+  assert.ok(source.every(Boolean), 'error and loadSession exist');
+  for (const finishError of [true, false]) {
+    const elements = {};
+    const $ = selector => elements[selector] || (elements[selector] = {hidden: true, textContent: '', dataset: {}, focus() {}, replaceChildren() {}});
+    const context = {$, kind: 'session', rid: 'r1', loadEpoch: 0, locked: false, pageActive: true, session: null, needsRefresh: true, unclearFinish: {key: 'k'},
+      clockBase: null, progressDirty: true, performance, renderSession() {}, api: async () => ({state: 'completed', server_time: '2026-12-29T05:00:00Z'})};
+    vm.createContext(context);
+    vm.runInContext(source.join('\n') + '\nthis.error = error; this.loadSession = loadSession;', context);
+    context.error(finishError ? 'Fehler. Die erste Übermittlung bleibt unklar. Wiederhole sie gleich noch einmal.' : 'Timer konnte nicht gespeichert werden.');
+    if (finishError) $('#cooking-error').dataset.finish = '';
+    await context.loadSession();
+    assert.equal(context.unclearFinish, null);
+    assert.equal($('#cooking-error').hidden, finishError, finishError ? 'the settled finish error is gone' : 'another error stays');
+  }
+});
+
+// Found by review: after a confirmed finish could not reload, a later successful load (such as the page's lifecycle
+// refresh) clears that error, while the refresh button is hidden again; an unrelated error stays.
+test('a successful load clears the finish reload error', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/cooking.js'), 'utf8').split('\n');
+  const pick = prefix => lines.find(line => line.trimStart().startsWith(prefix));
+  const source = [pick('function error('), pick('function finishReloadFailed('), pick('async function loadSession(')];
+  assert.ok(source.every(Boolean), 'error, finishReloadFailed and loadSession exist');
+  for (const reloadError of [true, false]) {
+    const elements = {};
+    const $ = selector => elements[selector] || (elements[selector] = {hidden: true, textContent: '', dataset: {}, focus() {}, replaceChildren() {}});
+    const context = {$, kind: 'session', rid: 'r1', loadEpoch: 0, locked: false, pageActive: true, session: null, needsRefresh: false, unclearFinish: null,
+      clockBase: null, progressDirty: false, performance, renderSession() {}, _householdText_cooking_js: text => text, api: async () => ({state: 'completed', server_time: '2026-12-29T05:00:00Z'})};
+    vm.createContext(context);
+    vm.runInContext(source.join('\n') + '\nthis.error = error; this.finishReloadFailed = finishReloadFailed; this.loadSession = loadSession;', context);
+    if (reloadError) context.finishReloadFailed(); else context.error('Timer konnte nicht gespeichert werden.');
+    await context.loadSession();
+    assert.equal($('#cooking-error').hidden, reloadError, reloadError ? 'the finish reload error is gone after a successful load' : 'another error stays');
+  }
+});
+
+// Found by review: a reload that settles the first finish while its repeat is in flight makes the repeat's later
+// failure irrelevant, so it shows no "still unclear" error; without such a reload the error is shown.
+test('a repeat failing after a reload settled the finish shows no unclear error', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const lines = fs.readFileSync(path.join(__dirname, '../internal/web/static/cooking.js'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line.trimStart().startsWith('async function repeatFinish('));
+  const end = lines.findIndex((line, index) => index > start && line === '  }');
+  assert.ok(start >= 0 && end > start, 'repeatFinish exists');
+  for (const settledMeanwhile of [true, false]) {
+    const errors = [];
+    const element = {hidden: true, dataset: {}, textContent: '', focus() {}, replaceChildren() {}, remove() {}};
+    const context = {unclearFinish: {url: '/x', key: 'k', body: '{}'}, busy: false, locked: false, setBusy() {}, csrf: () => 't',
+      $: () => element, document: {querySelector: () => null},
+      error: message => errors.push(message), _householdText_cooking_js: text => text,
+      HouseholdPending: {outcome: () => 'failed'},
+      api: async () => { if (settledMeanwhile) context.unclearFinish = null; throw Object.assign(Error('Serverfehler.'), {status: 503}); }};
+    vm.createContext(context);
+    vm.runInContext(lines.slice(start, end + 1).join('\n') + '\nthis.repeatFinish = repeatFinish;', context);
+    await context.repeatFinish();
+    assert.equal(errors.length, settledMeanwhile ? 0 : 1, settledMeanwhile ? 'a settled finish shows no repeat error' : 'an unsettled finish reports the failed repeat');
+  }
+});

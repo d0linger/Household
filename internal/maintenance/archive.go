@@ -265,6 +265,42 @@ func writePortable(ctx context.Context, target config.BackupTarget, id, stage, s
 // named pipe or a device.
 var errNotRegularFile = errors.New("not a regular file")
 
+// errRestoredMetadataLimit refuses a restored manifest larger than a manifest
+// of the restored files can be.
+var errRestoredMetadataLimit = errors.New("restored manifest exceeds the metadata limit")
+
+// manifestEntryLimit is the room one restored file may take in a restored
+// manifest: several times what an entry with a UUID storage key needs.
+const manifestEntryLimit = 1 << 10
+
+// readRestoredManifest reads the manifest of a restored snapshot that holds
+// files regular files: a regular file only, opened without blocking, and never
+// more than archiveMetadataLimit plus manifestEntryLimit per restored file.
+// Every listed file is restored beside the manifest, and a restic snapshot has
+// no attachment limit, so the bound grows with the files instead of being
+// fixed.
+func readRestoredManifest(path string, files int) ([]byte, error) {
+	limit := archiveMetadataLimit + int64(files)*manifestEntryLimit
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	file, info, err := openRegular(root, filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Size() > limit {
+		return nil, errRestoredMetadataLimit
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(raw)) > limit {
+		err = errRestoredMetadataLimit
+	}
+	return raw, err
+}
+
 // openRegular opens a file below root for reading and rejects anything that is
 // not a regular file. A named pipe is opened without blocking, so a pipe
 // without a writer cannot hold a backup or a check past its deadline.

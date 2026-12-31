@@ -57,3 +57,31 @@ func TestSearchTermsShareOneCharacterLimit(t *testing.T) {
 		}
 	}
 }
+
+// Search hits name their module and collection, so similar titles from a list
+// and a store stay distinguishable (F-N24).
+func TestSearchResultsNameModuleAndCollection(t *testing.T) {
+	f := newIntegrationFixture(t)
+	if state := f.app.Store.States()["shopping"]; state.State != "enabled" {
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "shopping", true, state.Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auditCreate(t, f, "shopping", "lists", store.Record{"name": "Kollektionsmilch"})
+	auditCreate(t, f, "shopping", "stores", store.Record{"name": "Kollektionsmilch Laden"})
+	response, body, err := f.request("GET", "/search?q=Kollektionsmilch", f.token, "", "", nil, map[string]string{"Accept": "text/html"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != 200 {
+		t.Fatalf("status %d: %.200s", response.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `icons.svg#chevron-right"`) || strings.Contains(string(body), `href="#chevron-right"`) {
+		t.Fatal("search rows must reference the chevron in the icon sprite")
+	}
+	for _, label := range []string{"<small>Einkauf · Listen</small>", "<small>Einkauf · Geschäfte</small>"} {
+		if !strings.Contains(string(body), label) {
+			t.Fatalf("search must name module and collection %q", label)
+		}
+	}
+}

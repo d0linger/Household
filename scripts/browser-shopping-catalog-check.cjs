@@ -159,7 +159,8 @@ const must = (value, name) => {if (!value) throw Error(name); report.checks.push
     }
     await changeFirst(fixture.replacement);
     await page.getByRole('button',{name:'Erledigen: Haferdrink für das Frühstück',exact:true}).click();
-    await page.locator('#shopping-conflict').getByText(/Produkt:.*Morgenhof.*Wiesenland/).waitFor();
+    await page.locator('#shopping-conflict table').waitFor();
+    must(await page.locator('#shopping-conflict tbody tr').filter({has:page.locator('th',{hasText:/^Produkt$/})}).evaluate(row=>/Morgenhof/.test(row.cells[1].textContent)&&/Wiesenland/.test(row.cells[2].textContent)),'Product conflict compares your variant with the current one');
     must(await page.locator('#shopping-conflict').getByRole('link',{name:'Aktuelle Details öffnen',exact:true}).count()===1,'Product-only conflict displays old and current named variants before confirmation');
     await page.getByRole('button',{name:'Aktuellen Stand behalten',exact:true}).click();
     await page.locator('#shopping-conflict').waitFor({state:'hidden'});
@@ -185,7 +186,7 @@ const must = (value, name) => {if (!value) throw Error(name); report.checks.push
     await page.locator('#shopping-refresh').click();
     await page.getByText(new RegExp('^'+longShopper+' kauft ein bis')).waitFor();
     await page.locator('#shopping-mode').check();
-    async function capture(name){await page.evaluate(()=>scrollTo(0,0));const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations.map(v=>({id:v.id,targets:v.nodes.map(n=>n.target)}))});must(!result.violations.length,'Accessibility '+name);}
+    async function capture(name){await page.evaluate(()=>scrollTo(0,0));const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations.map(v=>({id:v.id,targets:v.nodes.map(n=>n.target)}))});must(!result.violations.length,'Accessibility '+name);}
     await capture('catalog-desktop');
     await page.setViewportSize({width:390,height:844});await page.evaluate(()=>document.documentElement.dataset.theme='dark');
     await capture('catalog-mobile-dark');

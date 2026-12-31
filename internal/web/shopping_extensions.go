@@ -152,14 +152,28 @@ func (s *Server) pushSubscriptionsAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, view)
 }
 
-func (s *Server) pushDisableAPI(w http.ResponseWriter, r *http.Request) {
+// pushWithdrawalInput is the closed body of a withdrawal: the connection's revision as the page listed it.
+type pushWithdrawalInput struct {
+	Revision string `json:"revision"`
+}
+
+// pushWithdrawalAPI withdraws the owner's connection only at the revision the page listed (Disable). The body carries
+// the revision, so the page's request helper also sends the CSRF token, which it sends only with a body; a missing or
+// malformed revision is refused by Disable. The route is new, so a server that ignores the revision, such as the
+// previous release after a rollback, has no route for it and refuses it.
+func (s *Server) pushWithdrawalAPI(w http.ResponseWriter, r *http.Request) {
 	if s.Push == nil {
 		s.pushAPIError(w, r, webpush.ErrUnavailable)
 		return
 	}
+	var input pushWithdrawalInput
+	if err := readShoppingExtensionJSON(w, r, &input, 256); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	view, err := s.Push.Disable(ctx, identity(r), r.PathValue("id"))
+	view, err := s.Push.Disable(ctx, identity(r), r.PathValue("id"), input.Revision)
 	if err != nil {
 		s.pushAPIError(w, r, err)
 		return

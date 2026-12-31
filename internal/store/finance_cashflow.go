@@ -42,14 +42,14 @@ func financeCashflow(ctx context.Context, tx pgx.Tx, id auth.Identity, scope fin
 	}
 	end, err := time.Parse(time.DateOnly, to)
 	if err != nil || !value.Date(to) || end.Before(start) || end.After(start.AddDate(0, 0, 364)) {
-		return nil, Invalid{"Liquiditätsvorschau auf höchstens365Tage begrenzen"}
+		return nil, Invalid{"Liquiditätsvorschau auf höchstens 365 Tage begrenzen"}
 	}
 	accounts, err := financeLedgerRead(ctx, tx, id, scope, FinanceQuery{Pane: "accounts", ID: q.Account})
 	if err != nil {
 		return nil, err
 	}
 	if String(accounts["next_cursor"]) != "" {
-		return nil, Invalid{"Bei mehr als50sichtbaren Konten ein Konto ausdrücklich auswählen"}
+		return nil, Invalid{"Bei mehr als 50 sichtbaren Konten ein Konto ausdrücklich auswählen"}
 	}
 	items, _ := accounts["rows"].([]Record)
 	byAccount := map[string]Record{}

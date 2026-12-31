@@ -24,14 +24,14 @@ func (s *Store) financeReceiptCommand(ctx context.Context, tx pgx.Tx, id auth.Id
 		return nil, err
 	}
 	if len(in.Lines) > 100 || in.State != "draft" && in.State != "confirmed" || (in.EntryID == nil) != (in.EntryVersion == nil) {
-		return nil, Invalid{"Belegprüfung, Buchungsbezug und höchstens100Positionen vollständig prüfen"}
+		return nil, Invalid{"Belegprüfung, Buchungsbezug und höchstens 100 Positionen vollständig prüfen"}
 	}
 	if exponent, ok := finance.CurrencyExponent(in.Currency); !ok || exponent != in.Exponent {
 		return nil, finance.ErrMoney
 	}
 	encoded, err := json.Marshal(in.Lines)
 	if err != nil || len(encoded) > 65536 {
-		return nil, Invalid{"Belegpositionen auf64KiBbegrenzen"}
+		return nil, Invalid{"Belegpositionen auf 64 KiB begrenzen"}
 	}
 	source, err := financeReceiptSourceTx(ctx, tx, id, scope, in.AttachmentID, "edit")
 	if err != nil {
@@ -216,7 +216,7 @@ func (s *Store) financeReceiptCommand(ctx context.Context, tx pgx.Tx, id auth.Id
 			return readErr
 		}
 		if len(current) > 100 {
-			return Invalid{"Gespeicherter Prüfentwurf enthält mehr als100Positionen"}
+			return Invalid{"Gespeicherter Prüfentwurf enthält mehr als 100 Positionen"}
 		}
 		for rid := range current {
 			if !seen[rid] {

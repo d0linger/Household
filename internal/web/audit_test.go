@@ -29,7 +29,25 @@ func TestAuditValue(t *testing.T) {
 		{"false", false, true, false, "boolean", "Nein"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := auditValue(tc.value, tc.present, tc.redacted, tc.kind); got != tc.want {
+			if got := auditValue(tc.value, tc.present, tc.redacted, tc.kind, "de"); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAuditValueInEnglish(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		value      any
+		kind, want string
+	}{
+		{"money", json.Number("1000000"), "money", "€10,000.00"},
+		{"negative money", json.Number("-5"), "money", "-€0.05"},
+		{"quantity", json.Number("2.5"), "quantity", "2.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := auditValue(tc.value, true, false, tc.kind, "en"); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
@@ -80,7 +98,7 @@ func TestDescribeAudit(t *testing.T) {
 		{name: "unknown table is technical detail", entry: auditEntry{ActorKind: "database", Module: "shopping", Entity: "future_records", Label: "shopping.future_records"}, actor: "Datenbank", title: "Datensatz", titleLabel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.describeAudit(&tc.entry)
+			s.describeAudit(&tc.entry, "de")
 			if tc.entry.ActorLabel != tc.actor || tc.entry.ActorUsername != tc.username || tc.entry.Title != tc.title || tc.entry.TitleLabel != tc.titleLabel {
 				t.Fatalf("description: actor=%q username=%q title=%q label=%v", tc.entry.ActorLabel, tc.entry.ActorUsername, tc.entry.Title, tc.entry.TitleLabel)
 			}
@@ -98,7 +116,7 @@ func TestAuditFieldPresentation(t *testing.T) {
 		"user_id":      {After: "00000000-0000-4000-8000-000000000001", AfterPresent: true},
 		"version":      {Before: json.Number("1"), After: json.Number("2"), BeforePresent: true, AfterPresent: true},
 	}}
-	s.describeAudit(&entry)
+	s.describeAudit(&entry, "de")
 	if entry.FieldCount != 6 || len(entry.Fields) != 4 || len(entry.TechnicalFields) != 2 {
 		t.Fatalf("field separation: %+v", entry)
 	}
@@ -118,7 +136,7 @@ func TestAuditFieldPresentation(t *testing.T) {
 	if fields["active"].Before != "Leer" || fields["active"].After != "Nein" || !fields["active"].AfterLabel {
 		t.Fatal("null and boolean distinction lost")
 	}
-	s.describeAudit(&entry)
+	s.describeAudit(&entry, "de")
 	if len(entry.Fields) != 4 || len(entry.TechnicalFields) != 2 {
 		t.Fatal("description repeated field rows")
 	}
@@ -130,7 +148,7 @@ func TestAuditTemplateKeepsUserContent(t *testing.T) {
 		"name":          {Before: "Nein", After: "<img src=x onerror=alert(1)>", BeforePresent: true, AfterPresent: true},
 		"password_hash": {After: "private sentinel", AfterPresent: true, Redacted: true},
 	}}
-	s.describeAudit(&entry)
+	s.describeAudit(&entry, "de")
 	tmpl, err := template.New("audit").Funcs(template.FuncMap{"t": func(source string, args ...any) string {
 		if translated, ok := map[string]string{"Sicherheit": "Security", "Nein": "No", "Geschützt": "Protected"}[source]; ok {
 			source = translated
@@ -139,7 +157,7 @@ func TestAuditTemplateKeepsUserContent(t *testing.T) {
 			return fmt.Sprintf(source, args...)
 		}
 		return source
-	}}).ParseFS(files, "templates/audit.html")
+	}, "icon": func(assets map[string]string, name string) string { return assets["icons.svg"] + "#" + name }}).ParseFS(files, "templates/audit.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +172,7 @@ func TestAuditTemplateKeepsUserContent(t *testing.T) {
 	if strings.Contains(body, "Security") || strings.Contains(body, ">No<") || strings.Contains(body, "private sentinel") || strings.Contains(body, "<img src=x") {
 		t.Fatal("content translated or unescaped/private value rendered")
 	}
-	for _, want := range []string{">Sicherheit<", ">Nein<", "Protected", "&lt;img"} {
+	for _, want := range []string{">Sicherheit<", ">Nein<", "Protected", "&lt;img", `<use href="#chevron-right"/>`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q", want)
 		}

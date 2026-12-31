@@ -17,11 +17,19 @@ type directoryReader interface {
 type directoryScan struct {
 	mu        sync.Mutex
 	directory directoryReader
+	// kept holds entries a cycle read but left for later; the next cycle
+	// returns them before it reads on.
+	kept []os.DirEntry
 }
 
 func (s *directoryScan) next(root *os.Root) ([]os.DirEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.kept) > 0 {
+		entries := s.kept
+		s.kept = nil
+		return entries, nil
+	}
 	if s.directory == nil {
 		directory, err := root.Open(".")
 		if err != nil {
@@ -39,6 +47,13 @@ func (s *directoryScan) next(root *os.Root) ([]os.DirEntry, error) {
 		}
 	}
 	return entries, err
+}
+
+// keep returns entries to the scan: the next cycle returns them again first.
+func (s *directoryScan) keep(entries []os.DirEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kept = append(append([]os.DirEntry(nil), entries...), s.kept...)
 }
 
 func (s *directoryScan) close() error {

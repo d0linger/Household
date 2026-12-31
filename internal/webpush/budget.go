@@ -47,7 +47,12 @@ func (s *Service) reserveSend(ctx context.Context, tx pgx.Tx, user, host string)
 	return counter(ctx, tx, "webpush-send-user-v1", user, 20)
 }
 
-// Housekeeping removes only old push-owned encrypted rows in bounded batches.
+// Housekeeping deletes, in a bounded batch, rows sealed with a readable key that are active and were registered more
+// than 30 days ago or were disabled at least ten minutes ago, and it disables active rows whose connection is no longer
+// current. A disabled row is kept for those ten minutes, however old its registration, so that a registration under
+// way from a list that showed no connection for its device, decided before that connection was registered and
+// withdrawn, still finds it and is refused (Register): the page sends a registration only within two minutes of the
+// list it names, by the wall clock, and the server's request timeouts bound when it is handled.
 func (s *Service) Housekeeping(ctx context.Context, limit int) error {
 	if s == nil || s.pool == nil {
 		return nil
@@ -68,7 +73,7 @@ func (s *Service) Housekeeping(ctx context.Context, limit int) error {
 	_, err = tx.Exec(ctx, `DELETE FROM core.push_subscriptions WHERE id IN(
  SELECT id FROM core.push_subscriptions WHERE ((encryption_format=2 AND encryption_key_id=ANY($1::text[]))
  OR (encryption_format=1 AND encryption_key_id=$3 AND $3<>''))
- AND(created_at<clock_timestamp()-interval '30 days' OR disabled_at IS NOT NULL)
+ AND((disabled_at IS NULL AND created_at<clock_timestamp()-interval '30 days') OR disabled_at<clock_timestamp()-interval '10 minutes')
  ORDER BY created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED)`, s.keys.ReadableIDs(), limit, s.keys.LegacyID())
 	if err != nil {
 		return err
@@ -107,6 +112,9 @@ func (s *Service) Housekeeping(ctx context.Context, limit int) error {
 		}
 		if !current {
 			if _, err = tx.Exec(ctx, "UPDATE core.push_subscriptions SET disabled_at=clock_timestamp() WHERE id=$1", row.id); err != nil {
+				return err
+			}
+			if err = endDeviceConsent(ctx, tx, row.id, row.household, row.user); err != nil {
 				return err
 			}
 		}

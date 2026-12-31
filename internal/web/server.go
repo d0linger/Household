@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -396,7 +397,10 @@ func (s *Server) Handler() http.Handler {
 	s.registerNotificationRoutes(mux)
 	mux.Handle("GET /api/v1/core/push/subscriptions", s.require(s.pushSubscriptionsAPI))
 	mux.Handle("POST /api/v1/core/push/subscriptions", s.require(s.pushSubscriptionsAPI))
-	mux.Handle("DELETE /api/v1/core/push/subscriptions/{id}", s.require(s.pushDisableAPI))
+	// A withdrawal is a POST with a JSON body, never a DELETE: the page's request helper sends its CSRF token only with
+	// a body, and a server without this route refuses it. A page of the previous release sends a DELETE without a token;
+	// with no route it gets the mux's 404, not the 403 that it would take for a lost sign-in.
+	mux.Handle("POST /api/v1/core/push/subscriptions/{id}/withdrawal", s.require(s.pushWithdrawalAPI))
 	mux.Handle("GET /m/{module}/{entity}", s.require(s.moduleContract(s.modulePage)))
 	mux.Handle("GET /m/{module}/reports", s.require(s.moduleContract(s.reportPage)))
 	mux.Handle("GET /m/{module}/{entity}/{id}", s.require(s.moduleContract(s.detailPage)))
@@ -911,6 +915,48 @@ func rollbackRequest(r *http.Request, tx pgx.Tx) {
 	_ = tx.Rollback(ctx)
 }
 
+// acceptsJSON reports whether Accept headers name application/json, also
+// with parameters, at a quality above zero: "q=0" means not acceptable.
+func acceptsJSON(headers []string) bool {
+	for _, header := range headers {
+		for _, item := range mediaRanges(header) {
+			media, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+			if err != nil || media != "application/json" {
+				continue
+			}
+			q, set := params["q"]
+			if !set {
+				return true
+			}
+			if quality, err := strconv.ParseFloat(q, 64); err == nil && quality > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mediaRanges splits an Accept header at the commas between its media ranges,
+// not at commas inside quoted parameter values such as profile="a,b".
+func mediaRanges(header string) []string {
+	var ranges []string
+	start, quoted, escaped := 0, false, false
+	for i, r := range header {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && r == '\\':
+			escaped = true
+		case r == '"':
+			quoted = !quoted
+		case r == ',' && !quoted:
+			ranges = append(ranges, header[start:i])
+			start = i + 1
+		}
+	}
+	return append(ranges, header[start:])
+}
+
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := 500, "Vorgang fehlgeschlagen; bitte erneut versuchen"
 	var invalid store.Invalid
@@ -933,6 +979,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status, message = 409, "Gleichzeitige Änderung; bitte aktuelle Werte laden und prüfen"
 	case errors.Is(err, store.ErrForbidden):
 		status, message = 403, "Keine Berechtigung"
+	case errors.Is(err, store.ErrMaintenanceBusy):
+		status, message = 503, "Sicherung oder Wartung läuft gerade; bitte in einigen Sekunden erneut versuchen"
+		w.Header().Set("Retry-After", "5")
 	case errors.Is(err, store.ErrBusy):
 		status, message = 503, "Module werden gerade verwendet; bitte in einigen Sekunden erneut versuchen"
 		w.Header().Set("Retry-After", "5")
@@ -959,7 +1008,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if status == 500 {
 		s.Log.Error("request failed", "request_id", trace(r), "error", err)
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r.Header.Values("Accept")) {
 		body := map[string]string{"error": s.localizedError(requestLocale(r), message), "request_id": trace(r)}
 		if errors.Is(err, auth.ErrRecent) {
 			body["code"] = "reauth_required"
@@ -1017,6 +1066,34 @@ func formatMoney(v any) string {
 		n = -n
 	}
 	return fmt.Sprintf("%s%d,%02d €", sign, n/100, n%100)
+}
+
+// formatMoneyIn formats an amount in minor units in the page language. German
+// keeps formatMoney; English matches HouseholdI18n.moneyExact in the browser,
+// "€1,234.56" and "-€0.05".
+func formatMoneyIn(locale string, v any) string {
+	if locale != "en" {
+		return formatMoney(v)
+	}
+	n := store.Int(v)
+	sign := ""
+	if n < 0 {
+		sign = "-"
+	}
+	// Division truncates toward zero, so neither part overflows, not even
+	// for the smallest int64.
+	whole, cents := strings.TrimPrefix(strconv.FormatInt(n/100, 10), "-"), n%100
+	if cents < 0 {
+		cents = -cents
+	}
+	var grouped strings.Builder
+	for i, digit := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			grouped.WriteByte(',')
+		}
+		grouped.WriteRune(digit)
+	}
+	return fmt.Sprintf("%s€%s.%02d", sign, grouped.String(), cents)
 }
 func formValue(f module.Field, v any) string {
 	if v == nil {

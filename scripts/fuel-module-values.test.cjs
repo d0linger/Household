@@ -137,19 +137,83 @@ test('Fuel chart coordinates quantize only the picture and retain exact source r
  assert.equal(V.chartPoints([{energy_kwh:'0'}],'energy_kwh')[0].value,'0');
 });
 
+test('Fuel capture derives the third amount exactly like the server, with visible rounding',()=>{
+ // Server rule (store/fuel_module_values.go fuelModulePrice): the total is rounded half away from zero to cents,
+ // a derived quantity or unit price to six decimals; trailing zeros are trimmed.
+ assert.deepEqual(V.derive('38,46','1,659',''),{field:'total_minor',value:'63,81',exact:'63,80514',rounded:true});
+ assert.deepEqual(V.derive('40','1.5','',{sep:'.'}),{field:'total_minor',value:'60',exact:'60',rounded:false});
+ assert.deepEqual(V.derive('','1,659','63,81'),{field:'quantity',value:'38,462929',rounded:true});
+ assert.deepEqual(V.derive('40','','60'),{field:'unit_price',value:'1,5',rounded:false});
+ assert.deepEqual(V.derive('0,000001','0,000001',''),null,'a total that rounds to zero cents is refused by the server, so nothing is shown');
+ assert.equal(V.derive('38,46','',''),null,'one value derives nothing');
+ // Found by review: the server refuses a derived total above fuelModuleMaxMinor (1,000,000,000,000 minor units).
+ assert.equal(V.derive('1000000','1000000',''),null,'a total above the server limit gets no hint');
+ assert.equal(V.derive('10000000000,01','1',''),null,'one cent above the limit gets no hint');
+ assert.deepEqual(V.derive('10000000000','1',''),{field:'total_minor',value:'10000000000',exact:'10000000000',rounded:false},'the exact limit is valid');
+ // Found by review: an entered total above the limit gets no hint either, for quantity and unit price alike.
+ assert.equal(V.derive('','1','10000000000,01'),null,'an entered total one cent above the limit derives no quantity');
+ assert.equal(V.derive('1','','10000000000,01'),null,'an entered total one cent above the limit derives no unit price');
+ assert.deepEqual(V.derive('','1','10000000000'),{field:'quantity',value:'10000000000',rounded:false},'an entered total at the limit derives the quantity');
+ assert.deepEqual(V.derive('1','','10000000000'),{field:'unit_price',value:'10000000000',rounded:false},'an entered total at the limit derives the unit price');
+ // Found by review: the server checks a derived quantity or unit price with at most 12 integer digits, like an entered one.
+ assert.equal(V.derive('','0.000001','1000000'),null,'a derived quantity with 13 integer digits gets no hint');
+ assert.equal(V.derive('0.000001','','1000000'),null,'a derived unit price with 13 integer digits gets no hint');
+ assert.deepEqual(V.derive('','0.000001','999999.99'),{field:'quantity',value:'999999990000',rounded:false},'a derived quantity with 12 integer digits keeps its hint');
+ assert.equal(V.derive('38,46','1,659','63,81'),null,'three values derive nothing');
+ assert.equal(V.derive('38,4x','1,659',''),null,'an invalid value derives nothing');
+ assert.equal(V.derive('38,46','1,659','63,811'),null,'a total has at most two decimals');
+});
+
 test('OCR odometer candidates show a decimal reading with the page decimal separator',()=>{
- const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
- const source=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8');
- const context={};vm.createContext(context);
- vm.runInContext(source.slice(0,source.search(/\(\(\)\s*=>\s*\{/))+'\nthis.result=fuelCaptureCandidateText',context);
- const text=context.result;
- // 123.456 is 123456 km grouped and 123.456 km as a decimal. On a German page
- // the decimal candidate must not look like the grouped one.
- assert.equal(text('odometer','123456',V),'123456');
- assert.equal(text('odometer','123.456',V),'123,456');
- assert.equal(text('total_minor','123456',V),V.minorToMajor('123456'));
- assert.equal(text('quantity_unit','l',V),'l');
- assert.equal(text('odometer',undefined,V),null);
+ // The capture suggestions show odometer candidates with V.exact. OCR reads 123.456 as 123456 km grouped and as
+ // 123.456 km; on a German page the decimal candidate must not look like the grouped one.
+ assert.equal(V.exact('123456'),'123456');
+ assert.equal(V.exact('123.456'),'123,456');
  globalThis.HouseholdI18n={language:()=>'en',t:source=>source};
- try{assert.equal(text('odometer','123.456',V),'123.456');}finally{delete globalThis.HouseholdI18n;}
+ try{assert.equal(V.exact('123.456'),'123.456');}finally{delete globalThis.HouseholdI18n;}
+});
+// Found by review: the plain-language rounding hint shows six decimals. A nonzero difference below that is not shown as
+// "0 Cent": it reads as less than the smallest shown step, in the page's language.
+test('Fuel rounding hint keeps a nonzero difference below the shown precision',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const line=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8').split('\n').find(text=>text.trimStart().startsWith('function roundingCents('));
+ assert.ok(line,'roundingCents exists');
+ for(const language of ['de','en']){
+  const context={globalThis:{HouseholdI18n:{language:()=>language}},_householdText_fuel_module_js:(text,value)=>text.replace('%s',value)};
+  vm.createContext(context);vm.runInContext(line+'\nthis.roundingCents=roundingCents;',context);
+  const comma=language==='de';
+  assert.equal(context.roundingCents('0.000000','1/10000000000'),'weniger als '+(comma?'0,000001':'0.000001'),'A tiny nonzero difference is bounded');
+  assert.equal(context.roundingCents('-0.000000','-1/10000000000'),'weniger als '+(comma?'0,000001':'0.000001'),'A tiny negative difference is bounded too');
+  assert.equal(context.roundingCents('0.000000','0'),'0','An exact zero stays zero');
+  assert.equal(context.roundingCents('0.400000','2/5'),comma?'0,4':'0.4','A visible difference is shown without trailing zeros');
+  assert.equal(context.roundingCents('-12.000000','-12'),'12','A whole difference is shown as such');
+ }
+});
+// Found by review: an ISO-shaped OCR candidate that is not a calendar day is shown as written. Date rolls 2026-02-30
+// over to 2 March and cannot read 2026-13-01, which made the formatter throw.
+test('Fuel shows impossible calendar days as written',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const line=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8').split('\n').find(text=>text.trimStart().startsWith('function civilText('));
+ assert.ok(line,'civilText exists');
+ const context={globalThis:{HouseholdI18n:{locale:()=>'de-AT'}},Intl,Date,Number,String};
+ vm.createContext(context);vm.runInContext(line+'\nthis.civilText=civilText;',context);
+ for(const day of ['2026-02-30','2026-13-01','2026-02-29','2026-00-10'])assert.equal(context.civilText(day),day,day+' is shown as written');
+ assert.equal(context.civilText('2024-02-29'),new Intl.DateTimeFormat('de-AT',{dateStyle:'medium',timeZone:'UTC'}).format(new Date('2024-02-29T00:00:00Z')),'a real leap day is formatted');
+ assert.equal(context.civilText('fehlt'),'fehlt');assert.equal(context.civilText(''),'');
+});
+
+// Found by review: applying a receipt's currency that the browser's currency list lacks kept the select blank.
+test('applying a receipt currency missing from the list keeps that currency',()=>{
+ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/fuel-module.js'),'utf8').split('\n');
+ const pick=prefix=>lines.find(text=>text.trimStart().startsWith(prefix));
+ const source=[pick('function take('),pick('function currencyOption(')];
+ assert.ok(source.every(Boolean),'take and currencyOption exist');
+ const options=[{value:'EUR'}],events=[];
+ const select={tagName:'SELECT',options,_value:'EUR',get value(){return this._value;},set value(v){this._value=options.some(o=>o.value===v)?v:'';},append(o){options.push(o);},querySelector:()=>null,insertBefore(o,before){options.splice(before?options.indexOf(before):options.length,0,o);},dispatchEvent(e){events.push(e.type);}};
+ const context={node:(tag,text)=>({tag,text,value:''}),Intl,Event:class{constructor(type){this.type=type;}},globalThis:{}};
+ vm.createContext(context);vm.runInContext(source.join('\n')+'\nthis.take=take;',context);
+ context.take(select,'XTS');
+ assert.equal(select.value,'XTS','the receipt currency stays chosen');
+ assert.deepEqual(events,['input']);
 });

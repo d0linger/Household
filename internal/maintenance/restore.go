@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,8 +30,9 @@ var (
 	// ErrLiveKeyMissing refuses a snapshot whose protected records the current
 	// encryption key ring cannot read: sign-in factors would stop working.
 	ErrLiveKeyMissing = errors.New("the current encryption keys cannot read this snapshot")
-	// ErrInsufficientSpace refuses a restore that would fill the work volume.
-	ErrInsufficientSpace = errors.New("not enough free space for the restore")
+	// ErrInsufficientSpace refuses work that would fill the backup work
+	// volume: a restore or a staged offsite archive copy.
+	ErrInsufficientSpace = errors.New("not enough free space on the backup work volume")
 	// ErrDrainTimeout reports that the web process did not pause in time.
 	ErrDrainTimeout     = errors.New("the app did not pause in time")
 	errSuperuserMissing = &ToolError{Program: "postgres", Code: "superuser_missing", err: errors.New("a live restore needs POSTGRES_PASSWORD")}
@@ -49,8 +51,10 @@ type restoreJournal struct {
 	Moved     string    `json:"moved"`
 	Snapshot  string    `json:"snapshot"`
 	Target    string    `json:"target"`
-	Requester string    `json:"requester,omitempty"`
 	Started   time.Time `json:"started"`
+	// Cause is the result code of a failed switch, journaled before its undo,
+	// so a recovery that completes the undo records the same cause.
+	Cause string `json:"cause,omitempty"`
 }
 
 // drainIdlePolls is how many one-second polls without any app session prove
@@ -128,6 +132,29 @@ func PendingRestore() (bool, error) {
 	return j != nil, err
 }
 
+// ResumeOrRollback runs the restore-rollback command. One invocation either
+// finishes an interrupted restore or rollback or starts one new rollback,
+// never both: after a recovery the live database changed, and rolling back
+// again would undo a second restore. resumed reports the former.
+func (s *Service) ResumeOrRollback(ctx context.Context) (resumed bool, err error) {
+	if s.RecoveryBusy {
+		// Another process held the restore lock at start and completes the
+		// interrupted operation; whatever it leaves is no decision of ours.
+		return true, errRestoreBusy
+	}
+	if s.Recovered {
+		return true, nil
+	}
+	pending, err := PendingRestore()
+	if err != nil {
+		return false, err
+	}
+	if pending {
+		return true, s.RecoverRestore(ctx)
+	}
+	return false, s.Rollback(ctx)
+}
+
 func databaseName(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -158,14 +185,38 @@ func (s *Service) setPhase(ctx context.Context, id, state, phase string) error {
 	return err
 }
 
-func superuserConn(ctx context.Context, maintenanceURL string) (*pgx.Conn, error) {
+func (s *Service) superuserConn(ctx context.Context, maintenanceURL string) (*pgx.Conn, error) {
+	live, err := databaseName(s.Config.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
 	cfg, err := pgx.ParseConfig(maintenanceURL)
 	if err != nil {
 		return nil, errors.New("parse restore maintenance configuration")
 	}
 	cfg.ConnectTimeout = 5 * time.Second
-	cfg.RuntimeParams["application_name"] = "household-restore"
-	return pgx.ConnectConfig(ctx, cfg)
+	cfg.RuntimeParams["application_name"] = restoreApplication(live)
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Every caller holds the restore lock, so any other restore session of
+	// this installation is left from an interrupted step and may still be
+	// running its last statement, such as a rename. It is ended first, so
+	// the database names read afterwards are settled.
+	if err = endSessions(ctx, conn, 0); err != nil {
+		_ = conn.Close(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return conn, nil
+}
+
+// restoreApplication names the restore sessions of the installation whose
+// live database is live. Leftover restore sessions are ended by this name,
+// so another installation's restore on the same server is never touched.
+func restoreApplication(live string) string {
+	sum := sha256.Sum256([]byte(live))
+	return "household-restore-" + hex.EncodeToString(sum[:8])
 }
 
 func exists(ctx context.Context, conn *pgx.Conn, name string) (bool, error) {
@@ -177,6 +228,93 @@ func exists(ctx context.Context, conn *pgx.Conn, name string) (bool, error) {
 func allowConnections(ctx context.Context, conn *pgx.Conn, name string, allow bool) error {
 	_, err := conn.Exec(ctx, fmt.Sprintf("ALTER DATABASE %s WITH ALLOW_CONNECTIONS %t", pgx.Identifier{name}.Sanitize(), allow))
 	return err
+}
+
+// usableConn returns conn while it still answers. A step that failed because
+// the maintenance connection dropped cannot be compensated on it, so it is
+// replaced by a fresh connection with the same settings; release closes that
+// connection and does nothing for conn itself. The server session of the lost
+// connection can still be running its last statement, such as a rename; the
+// fresh connection ends that session first and waits until it is gone, so
+// every database name it reads afterwards is settled.
+func usableConn(ctx context.Context, conn *pgx.Conn) (usable *pgx.Conn, release func(), err error) {
+	if !conn.IsClosed() && conn.Ping(ctx) == nil {
+		return conn, func() {}, nil
+	}
+	fresh, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		return nil, func() {}, err
+	}
+	release = func() { _ = fresh.Close(context.WithoutCancel(ctx)) }
+	if err = endSessions(ctx, fresh, conn.PgConn().PID()); err != nil {
+		release()
+		return nil, func() {}, err
+	}
+	return fresh, release, nil
+}
+
+// endSessions ends the server session pid of the same role and application,
+// or with pid 0 every other one, and waits until they have exited: a
+// statement they were running has then either committed or rolled back.
+func endSessions(ctx context.Context, conn *pgx.Conn, pid uint32) error {
+	const sessions = `FROM pg_stat_activity WHERE ($1=0 OR pid=$1) AND pid<>pg_backend_pid()
+ AND usename=current_user AND application_name=current_setting('application_name')`
+	for {
+		var running bool
+		if err := conn.QueryRow(ctx, "SELECT EXISTS(SELECT 1 "+sessions+")", int64(pid)).Scan(&running); err != nil {
+			return err
+		}
+		if !running {
+			return nil
+		}
+		if _, err := conn.Exec(ctx, "SELECT pg_terminate_backend(pid) "+sessions, int64(pid)); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("end lost restore sessions: %w", ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// reopenConnections lets sessions into name again. When the statement fails
+// because the maintenance connection dropped, before or while it ran, it is
+// repeated on a fresh connection.
+func reopenConnections(ctx context.Context, conn *pgx.Conn, name string) error {
+	err := allowConnections(ctx, conn, name, true)
+	if err == nil {
+		return nil
+	}
+	usable, release, connErr := usableConn(ctx, conn)
+	if connErr != nil {
+		return errors.Join(err, connErr)
+	}
+	defer release()
+	if usable == conn {
+		return err // the connection answers, so it was not the cause
+	}
+	return allowConnections(ctx, usable, name, true)
+}
+
+// errSwitchCommitted marks a switch whose second rename reported an error but
+// committed: it must be completed, not undone.
+var errSwitchCommitted = errors.New("the switch committed although its rename reported an error")
+
+// switchCommitted reports whether the stage already is the live database:
+// the original moved aside, the stage gone and a live database in place. A
+// rename whose reply was lost may have committed.
+func switchCommitted(ctx context.Context, conn *pgx.Conn, j restoreJournal) (bool, error) {
+	live, err := exists(ctx, conn, j.Live)
+	if err != nil || !live {
+		return false, err
+	}
+	previous, err := exists(ctx, conn, j.Previous)
+	if err != nil || !previous {
+		return false, err
+	}
+	stage, err := exists(ctx, conn, j.Stage)
+	return err == nil && !stage, err
 }
 
 // renameDatabase renames from → to after ending every session on from. A
@@ -249,13 +387,10 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	journal := restoreJournal{Job: job.ID, Phase: "preparing", Live: liveName, Snapshot: job.Snapshot, Target: job.Target, Started: time.Now().UTC(),
 		Stage:    "household_restore_job_" + strings.ReplaceAll(job.ID, "-", "")[:12],
 		Previous: fmt.Sprintf("household_pre_restore_%d_%s", time.Now().Unix(), suffix)}
-	if job.RequestedBy != nil {
-		journal.Requester = *job.RequestedBy
-	}
 	if err = writeJournal(journal); err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		removeJournal()
 		return err
@@ -263,14 +398,7 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	defer func() { _ = conn.Close(context.Background()) }()
 	restored, err := s.prepareStage(ctx, conn, serverURL, job, target, &journal)
 	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		_ = dropDatabase(cleanupCtx, conn, journal.Stage)
-		cancel()
-		if restored != nil {
-			_ = restored.Remove() // before the switch; the work volume is reused
-		}
-		removeJournal()
-		return err
+		return s.abortBeforeSwap(ctx, conn, journal, restored, err)
 	}
 	journal.Phase, journal.Directory = "prepared", restored.Directory
 	journal.Moved = filepath.Join(workDirectory(), "pre_restore_"+strings.TrimPrefix(journal.Previous, "household_pre_restore_"))
@@ -288,7 +416,18 @@ func (s *Service) restoreLocked(ctx context.Context, job Job) (err error) {
 	if err = s.swap(ctx, conn, &journal); err != nil {
 		return err // swap undid itself or left the journal for recovery
 	}
-	return s.completeSwap(ctx, conn, journal, &restored.Manifest)
+	return s.completeSwitched(ctx, conn, journal, &restored.Manifest)
+}
+
+// completeSwitched completes a committed switch. If that fails, recovery
+// repeats completeSwap from the journal; the job is not recorded as failed
+// meanwhile, so the app stays paused on it until the uploads match the
+// restored data and the outcome is recorded.
+func (s *Service) completeSwitched(ctx context.Context, conn *pgx.Conn, j restoreJournal, manifest *Manifest) error {
+	if err := s.completeSwap(ctx, conn, j, manifest); err != nil {
+		return errors.Join(errResultDeferred, err)
+	}
+	return nil
 }
 
 // prepareStage takes a safety backup, restores the snapshot into the stage
@@ -299,11 +438,11 @@ func (s *Service) prepareStage(ctx context.Context, conn *pgx.Conn, serverURL st
 	if err := s.setPhase(ctx, job.ID, "preparing", "safety_backup"); err != nil {
 		return nil, err
 	}
-	unlock, err := lockRepository(ctx, pool)
+	lock, err := holdRepository(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lock.release()
 	var needed int64
 	if err = pool.QueryRow(ctx, "SELECT coalesce(max(total_bytes),0) FROM core.backup_runs WHERE snapshot_reference=$1 OR repository_kind='local' AND state='complete'", job.Snapshot).Scan(&needed); err != nil {
 		return nil, err
@@ -319,7 +458,7 @@ func (s *Service) prepareStage(ctx context.Context, conn *pgx.Conn, serverURL st
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err = backupLocked(ctx, pool, s.Config, local, settings, job.ID, false); err != nil {
+	if _, _, err = backupLocked(ctx, pool, s.Config, local, settings, lock, job.ID, false); err != nil {
 		return nil, err
 	}
 	if err = s.setPhase(ctx, job.ID, "", "restoring"); err != nil {
@@ -540,14 +679,26 @@ func (s *Service) drain(ctx context.Context, id, live string) error {
 	return ErrDrainTimeout
 }
 
-// abortBeforeSwap ends a restore whose live database was never touched.
+// abortBeforeSwap ends a restore whose live database was never touched: it
+// drops the stage and removes the journal. A stage it cannot drop keeps the
+// journal, which recovery completes.
 func (s *Service) abortBeforeSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal, restored *restoredSnapshot, cause error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	_ = allowConnections(cleanupCtx, conn, j.Live, true)
-	_ = dropDatabase(cleanupCtx, conn, j.Stage)
+	usable, release, err := usableConn(cleanupCtx, conn)
+	if err == nil {
+		_ = allowConnections(cleanupCtx, usable, j.Live, true)
+		err = dropDatabase(cleanupCtx, usable, j.Stage)
+		release()
+	}
 	if restored != nil {
 		_ = restored.Remove() // before the switch; the work volume is reused
+	}
+	if err != nil {
+		// The stage still holds the restored data: the journal stays with the
+		// cause, so the next recovery drops the stage and records that cause.
+		j.Cause = ResultCode(cause)
+		return errors.Join(cause, fmt.Errorf("drop the restore stage database: %w", err), writeJournal(j))
 	}
 	removeJournal()
 	return cause
@@ -571,20 +722,63 @@ func (s *Service) swap(ctx context.Context, conn *pgx.Conn, j *restoreJournal) e
 		return s.undoSwap(ctx, conn, *j, err)
 	}
 	if err := renameDatabase(ctx, conn, j.Stage, j.Live); err != nil {
-		return s.undoSwap(ctx, conn, *j, err)
+		// The connection may have dropped after the rename committed; such a
+		// switch is finished below instead of undone.
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		committed := false
+		if usable, release, connErr := usableConn(checkCtx, conn); connErr == nil {
+			committed, _ = switchCommitted(checkCtx, usable, *j)
+			release()
+		}
+		cancel()
+		if !committed {
+			return s.undoSwap(ctx, conn, *j, err)
+		}
 	}
-	if err := allowConnections(ctx, conn, j.Live, true); err != nil {
-		return err
+	// The restored database is in place; open it even if the maintenance
+	// connection dropped after the second rename or the caller stopped.
+	reopenCtx, cancelReopen := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancelReopen()
+	// From here on the switch has committed: a failure is left to recovery,
+	// which completes the restore from the journal.
+	if err := reopenConnections(reopenCtx, conn, j.Live); err != nil {
+		return errors.Join(errResultDeferred, err)
 	}
 	j.Phase = "swapped"
-	return writeJournal(*j)
+	if err := writeJournal(*j); err != nil {
+		return errors.Join(errResultDeferred, err)
+	}
+	return nil
 }
 
 // undoSwap restores the original live database name and connections, marks
-// the job failed in it and removes the stage.
+// the job failed in it and removes the stage. The journal records the cause
+// first and stays until the failure is recorded: a restart repeats the undo
+// and records the same cause instead of leaving the restore switching.
 func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal, cause error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
+	if j.Cause == "" {
+		j.Cause = ResultCode(cause)
+		// Best effort: without it, a recovery records the undo as interrupted.
+		_ = writeJournal(j)
+	}
+	// The failed step may have been the maintenance connection dropping.
+	conn, release, err := usableConn(cleanupCtx, conn)
+	if err != nil {
+		return errors.Join(cause, err) // the journal stays; the next start completes the undo
+	}
+	defer release()
+	// Undoing a committed switch would record the restored data as the
+	// failed restore's original; recovery completes such a switch instead.
+	if committed, checkErr := switchCommitted(cleanupCtx, conn, j); checkErr != nil || committed {
+		if committed {
+			// Recovery completes the switch, so the job is not recorded as
+			// failed and the alert reports the restore as pending.
+			checkErr = errors.Join(errSwitchCommitted, errResultDeferred)
+		}
+		return errors.Join(cause, checkErr) // the journal stays
+	}
 	liveExists, err := exists(cleanupCtx, conn, j.Live)
 	if err == nil && !liveExists {
 		if previousExists, _ := exists(cleanupCtx, conn, j.Previous); previousExists {
@@ -594,15 +788,22 @@ func (s *Service) undoSwap(ctx context.Context, conn *pgx.Conn, j restoreJournal
 	if err == nil {
 		err = allowConnections(cleanupCtx, conn, j.Live, true)
 	}
+	if err == nil {
+		dropErr := dropDatabase(cleanupCtx, conn, j.Stage)
+		if err = s.reopen(cleanupCtx); err == nil {
+			err = s.recordResult(cleanupCtx, j.Job, cause, "")
+		}
+		if dropErr != nil {
+			// The live service is open again, but the restored data is still
+			// there: the journal stays, so the next recovery drops it.
+			return errors.Join(cause, fmt.Errorf("drop the restore stage database: %w", dropErr), err)
+		}
+	}
 	if err != nil {
-		// Keep the journal: the next start completes the undo.
+		// Keep the journal: the next start or tick completes the undo.
 		return errors.Join(cause, err)
 	}
-	_ = dropDatabase(cleanupCtx, conn, j.Stage)
 	s.removeRestored(j)
-	if reopenErr := s.reopen(cleanupCtx); reopenErr == nil {
-		s.finish(cleanupCtx, j.Job, cause, "")
-	}
 	return cause
 }
 
@@ -822,12 +1023,11 @@ func moveFile(from, to string) error {
 
 // RecoverRestore completes or undoes a live restore interrupted by a crash
 // or restart, using its journal. Without a journal it only fails restore
-// work whose service stopped.
+// work whose service stopped. While another process holds the restore lock,
+// it returns errRestoreBusy: that process may be restoring or rolling back
+// right now, so nothing was recovered.
 func (s *Service) RecoverRestore(ctx context.Context) error {
 	unlock, err := acquireRestoreLock()
-	if errors.Is(err, errRestoreBusy) {
-		return nil // another process is restoring right now
-	}
 	if err != nil {
 		return err
 	}
@@ -860,7 +1060,7 @@ func (s *Service) recoverRestoreLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		return err
 	}
@@ -881,7 +1081,7 @@ func (s *Service) recoverRestoreLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	interrupted := &ToolError{Program: "restore", Code: "interrupted", err: errors.New("live restore interrupted")}
+	cause := journalCause(*j)
 	switch {
 	case liveExists && previousExists && !stageExists:
 		// Both renames happened: finish the uploads and the record.
@@ -898,22 +1098,35 @@ func (s *Service) recoverRestoreLocked(ctx context.Context) error {
 	}
 	// undoSwap reports the restore's own cause once the undo succeeded (and
 	// records it on the job); recovery itself succeeded then.
-	if err = s.undoSwap(ctx, conn, *j, interrupted); err != interrupted { //nolint:errorlint // identity marks a completed undo
+	if err = s.undoSwap(ctx, conn, *j, cause); err != cause { //nolint:errorlint // identity marks a completed undo
 		return err
 	}
 	return nil
 }
 
+// journalCause is the failure a recovery records when it undoes the switch
+// of j: the cause an earlier undo journaled, otherwise an interruption.
+func journalCause(j restoreJournal) error {
+	code := "interrupted"
+	if j.Cause != "" && j.Cause != "ok" && len(j.Cause) <= 64 && strings.Trim(j.Cause, "abcdefghijklmnopqrstuvwxyz_") == "" {
+		code = j.Cause
+	}
+	return &ToolError{Program: "restore", Code: code, err: errors.New("live restore interrupted")}
+}
+
 // restoredManifest rereads the manifest of a restored snapshot directory.
 func restoredManifest(directory string) (Manifest, error) {
 	var manifest Manifest
-	found := ""
+	found, files := "", 0
 	err := filepath.WalkDir(directory, func(path string, entry os.DirEntry, walkErr error) error { // #nosec G703 -- private restore directory from the journal
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("unexpected symlink in restore snapshot")
+		}
+		if entry.Type().IsRegular() {
+			files++
 		}
 		if entry.Name() == "manifest.json" {
 			if found != "" {
@@ -929,7 +1142,7 @@ func restoredManifest(directory string) (Manifest, error) {
 	if found == "" {
 		return manifest, errors.New("restore manifest missing")
 	}
-	raw, err := os.ReadFile(found) // #nosec G304 -- found inside the private restore directory
+	raw, err := readRestoredManifest(found, files)
 	if err != nil {
 		return manifest, err
 	}
@@ -947,7 +1160,7 @@ func (s *Service) discardPreviousLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		return err
 	}
@@ -1063,7 +1276,7 @@ func (s *Service) Rollback(ctx context.Context) error {
 		if urlErr != nil {
 			return urlErr
 		}
-		conn, connErr := superuserConn(ctx, serverURL)
+		conn, connErr := s.superuserConn(ctx, serverURL)
 		if connErr != nil {
 			return connErr
 		}
@@ -1090,7 +1303,7 @@ func (s *Service) Rollback(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := superuserConn(ctx, serverURL)
+	conn, err := s.superuserConn(ctx, serverURL)
 	if err != nil {
 		return err
 	}
@@ -1140,7 +1353,26 @@ func (s *Service) finishRollback(ctx context.Context, conn *pgx.Conn, j restoreJ
 		return err
 	}
 	if live && previous && !away {
-		if err = renameDatabase(ctx, conn, j.Live, j.Stage); err != nil {
+		// Keep new sessions out first, as the switch does: an app that
+		// reconnects would otherwise hold the restored database and fail
+		// every rename attempt. The database moved aside stays closed, like
+		// the previous database a restore keeps.
+		err = allowConnections(ctx, conn, j.Live, false)
+		if err == nil {
+			err = renameDatabase(ctx, conn, j.Live, j.Stage)
+		}
+		if err != nil {
+			// Let the app back in, also when the failed step was the closing
+			// one: the server may have applied it before the connection
+			// dropped. The journal stays and the next start retries and
+			// reopens the database. A rename that committed although its
+			// reply was lost leaves no live database to reopen, so a failed
+			// reopen is logged, not reported as a second failure.
+			reopenCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if reopenErr := reopenConnections(reopenCtx, conn, j.Live); reopenErr != nil {
+				slog.Default().Warn("could not reopen the live database after a failed rollback step; the journal stays", "code", ResultCode(reopenErr))
+			}
 			return err
 		}
 		live, away = false, true

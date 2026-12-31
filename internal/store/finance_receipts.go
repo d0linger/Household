@@ -202,7 +202,7 @@ func (s *Store) financeReceiptView(ctx context.Context, tx pgx.Tx, id auth.Ident
 			return nil, lineErr
 		}
 		if len(lineRows) > 100 {
-			return nil, Invalid{"Gespeicherter Beleg überschreitet100Positionen; es wird nichts gekürzt"}
+			return nil, Invalid{"Gespeicherter Beleg überschreitet 100 Positionen; es wird nichts gekürzt"}
 		}
 		for _, line := range lineRows {
 			if line["amount_minor"] != nil {

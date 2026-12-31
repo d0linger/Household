@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -28,6 +30,21 @@ var ErrNotFound = errors.New("nicht gefunden")
 var ErrConflict = errors.New("inzwischen geändert; bitte neu laden und prüfen")
 var ErrForbidden = errors.New("keine Berechtigung")
 var ErrBusy = errors.New("module werden gerade verwendet")
+
+// ErrMaintenanceBusy reports that a backup snapshot or another household-wide
+// maintenance step holds the household barrier longer than a mutation waits.
+// It matches ErrBusy, so callers that retry busy work treat it alike.
+var ErrMaintenanceBusy = fmt.Errorf("sicherung oder wartung läuft gerade; %w", ErrBusy)
+
+// barrierWait bounds how long an explicit mutation waits for the household
+// barrier. A backup holds it only while its snapshot starts; longer holders
+// (purge, security rotation) answer with a retryable busy response instead of
+// occupying a connection until the statement timeout.
+const barrierWait = "3s"
+
+// moduleLockWait bounds each lock wait of a module change, which holds the
+// module gate meanwhile.
+const moduleLockWait = "2s"
 
 // UploadQuotaUsedQuery sums every attachment the household still stores. Rows
 // leave core.attachments only when the file tombstone worker removes the file,
@@ -159,11 +176,36 @@ func (s *Store) SetModule(ctx context.Context, id auth.Identity, mid string, ena
 		return err
 	}
 	defer s.Gate.Unlock()
+	if err := s.changeModule(ctx, id, mid, enabled, version, requestID); err != nil {
+		if lockNotAvailable(err) {
+			return ErrBusy
+		}
+		return err
+	}
+	// The change is committed, so it is reported as done. The snapshot is
+	// reloaded even when the request ended meanwhile; if that fails, the next
+	// authenticated request reloads it, as every one does.
+	reload, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.LoadStates(reload); err != nil {
+		slog.Default().Warn("could not reload module states after a committed change", "module", mid, "error", err)
+	}
+	return nil
+}
+
+// changeModule commits one module state change. Every request waits for the
+// module gate the caller holds, so each lock wait inside is bounded: behind a
+// backup snapshot start, a purge or a long mutation the change answers busy
+// instead of stalling the application until the statement timeout.
+func (s *Store) changeModule(ctx context.Context, id auth.Identity, mid string, enabled bool, version int64, requestID string) error {
 	tx, err := audit.Begin(ctx, s.Pool)
 	if err != nil {
 		return err
 	}
 	defer rollback(tx)
+	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout = '"+moduleLockWait+"'"); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR UPDATE", id.HouseholdID); err != nil {
 		return err
 	}
@@ -187,10 +229,7 @@ func (s *Store) SetModule(ctx context.Context, id auth.Identity, mid string, ena
 	if err = Audit(ctx, tx, id, mid, "module", "", "module_"+state, requestID); err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
-	}
-	return s.LoadStates(ctx)
+	return tx.Commit(ctx)
 }
 
 // lockGate takes the module gate for writing without queueing behind readers.
@@ -327,7 +366,7 @@ func (s *Store) BeginMutation(ctx context.Context, id auth.Identity, mid string,
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", id.HouseholdID); err != nil {
+	if err = lockHouseholdShared(ctx, tx, id.HouseholdID); err != nil {
 		rollback(tx)
 		return nil, err
 	}
@@ -363,6 +402,29 @@ func (s *Store) BeginMutation(ctx context.Context, id auth.Identity, mid string,
 		}
 	}
 	return tx, nil
+}
+
+// lockHouseholdShared takes the household barrier for an explicit mutation
+// with a bounded wait. The timeout covers only the barrier statement; later
+// statements keep the session default.
+func lockHouseholdShared(ctx context.Context, tx pgx.Tx, household string) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+barrierWait+"'"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT id FROM core.households WHERE id=$1 FOR SHARE", household); err != nil {
+		if lockNotAvailable(err) {
+			return ErrMaintenanceBusy
+		}
+		return err
+	}
+	_, err := tx.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT")
+	return err
+}
+
+// lockNotAvailable reports PostgreSQL's lock_timeout (and NOWAIT) failure.
+func lockNotAvailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 func checkSession(ctx context.Context, tx pgx.Tx, id auth.Identity) error {
@@ -759,9 +821,15 @@ func String(v any) string {
 	return fmt.Sprint(v)
 }
 func Int(v any) int64 { n, _ := strconv.ParseInt(String(v), 10, 64); return n }
+
+// rollbackTimeout bounds a rollback. It runs when the caller's context may
+// already have ended, so it cannot use that context, and a connection that
+// stops answering must not hold the caller forever: pgx closes a connection
+// whose rollback runs out of time instead of returning it to the pool.
+const rollbackTimeout = 3 * time.Second
+
 func rollback(tx pgx.Tx) {
-	err := tx.Rollback(context.Background())
-	if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-		return
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(ctx)
 }

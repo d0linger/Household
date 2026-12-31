@@ -181,7 +181,7 @@ func BaseLoad(nights []Night, powerUnit, threshold string, minimum int) ([]Anoma
 		usable = append(usable, average)
 	}
 	if len(usable) < minimum {
-		return append(out, Anomaly{Code: "base_history_insufficient", Reason: "Für die Grundlast fehlen genügend Nächte mit mindestens80%gemessener Zeitabdeckung."}), nil
+		return append(out, Anomaly{Code: "base_history_insufficient", Reason: "Für die Grundlast fehlen genügend Nächte mit mindestens 80 % gemessener Zeitabdeckung."}), nil
 	}
 	slices.SortFunc(usable, func(a, b *big.Rat) int { return a.Cmp(b) })
 	if usable[(len(usable)-1)/4].Cmp(limit) > 0 {
