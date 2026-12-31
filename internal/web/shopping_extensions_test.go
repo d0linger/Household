@@ -63,15 +63,34 @@ func TestShoppingClosedJSONRejectsAmbiguityAndBounds(t *testing.T) {
 	}
 }
 
-func TestPushConnectionRevisionRequiresOneRevision(t *testing.T) {
+// A withdrawal's body names exactly one revision; Disable refuses an empty or malformed one.
+func TestPushWithdrawalJSONIsClosed(t *testing.T) {
 	revision := strings.Repeat("0a", 32)
-	if got, err := pushConnectionRevision("revision=" + revision); err != nil || got != revision {
-		t.Fatalf("valid revision rejected or changed: %q %v", got, err)
+	read := func(contentType, body string) (pushWithdrawalInput, error) {
+		r := httptest.NewRequest("POST", "/api/v1/core/push/subscriptions/s/withdrawal", strings.NewReader(body))
+		r.Header.Set("Content-Type", contentType)
+		var input pushWithdrawalInput
+		return input, readShoppingExtensionJSON(httptest.NewRecorder(), r, &input, 256)
 	}
-	for _, raw := range []string{"", "other=" + revision, "revision=" + revision + "&revision=" + revision, "revision=" + revision + "&other=1", "revision=%zz"} {
-		if _, err := pushConnectionRevision(raw); err == nil {
-			t.Fatalf("ambiguous or missing revision accepted: %s", raw)
-		}
+	if input, err := read("application/json", `{"revision":"`+revision+`"}`); err != nil || input.Revision != revision {
+		t.Fatalf("valid revision rejected or changed: %q %v", input.Revision, err)
+	}
+	for _, tc := range []struct{ name, contentType, body string }{
+		{"form", "application/x-www-form-urlencoded", "revision=" + revision},
+		{"null", "application/json", `{"revision":null}`},
+		{"number", "application/json", `{"revision":1}`},
+		{"duplicate", "application/json", `{"revision":"` + revision + `","revision":"` + revision + `"}`},
+		{"unknown", "application/json", `{"revision":"` + revision + `","id":"s"}`},
+		{"wrong_case", "application/json", `{"Revision":"` + revision + `"}`},
+		{"trailing", "application/json", `{"revision":"` + revision + `"}{}`},
+		{"array", "application/json", `[{"revision":"` + revision + `"}]`},
+		{"over_limit", "application/json", `{"revision":"` + strings.Repeat("0", 256) + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := read(tc.contentType, tc.body); err == nil {
+				t.Fatalf("ambiguous or unbounded withdrawal accepted: %s", tc.body)
+			}
+		})
 	}
 }
 

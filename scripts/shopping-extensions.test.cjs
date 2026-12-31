@@ -515,7 +515,7 @@ test('a device removal acts only on the state its question was asked about',asyn
   const calls=[],bodies=[];let current=state,clicked,pending;
   const context={U:{error:(code,message)=>Object.assign(new Error(message),{code})},_householdText_push_device_js:text=>text,UNREADABLE:unreadable,
    fingerprint:async()=>current,HouseholdConfirm:async options=>{bodies.push(options.body);current=meanwhile;return true;},
-   status:text=>{calls.push('status '+text);},safeFailure:failure=>failure.message,csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url);if(deleteFailure)throw deleteFailure;},
+   status:text=>{calls.push('status '+text);},safeFailure:failure=>failure.message,csrf:async()=>{calls.push('csrf');},read:async(url,options)=>{calls.push(options.method+' '+url+(options.body===undefined?'':' '+JSON.stringify(options.body)));if(deleteFailure)throw deleteFailure;},
    inspect:async()=>{if(current===unreadable||inspectFails)throw Object.assign(new Error('storage'),{code:'STORAGE'});return {device_id:device};},load:async()=>{calls.push('load');if(loadFails)throw Error('Ansicht nicht geladen.');},reset:async()=>{calls.push('reset');return true;},
    discard:async asked=>{calls.push('discard '+asked);if(discardFailure)throw discardFailure;if(refuse||asked===unreadable)throw changed;return true;},
    $:()=>({addEventListener:(_type,fn)=>{clicked=fn;}}),work:fn=>{pending=fn().then(()=>'done',error=>error.code+': '+error.message);}};
@@ -526,7 +526,7 @@ test('a device removal acts only on the state its question was asked about',asyn
  {const f=panel();assert.equal(await f.clear(),'done');assert.deepEqual(f.calls,['discard asked',cleared]);assert.deepEqual(f.bodies,[usual]);}
  {const f=panel({meanwhile:'changed',refuse:true});assert.equal(await f.clear(),'STALE: changed');assert.deepEqual(f.calls,['discard asked'],'the asked state goes to discard, which refuses a changed one');}
  {const f=panel({state:unreadable});assert.equal(await f.clear(),'done');assert.deepEqual(f.calls,['reset',cleared],'an unreadable state is reset after its own question');assert.match(f.bodies[0],/^Der Gerätestand ist nicht lesbar und lässt sich nicht prüfen\. .*auch eine inzwischen neu angelegte/);}
- const item={id:'s1',device_id:'d1',revision:'e'.repeat(64)},removed='DELETE /api/v1/core/push/subscriptions/s1?revision='+'e'.repeat(64),disabled='status Eigene Serververbindung deaktiviert.';
+ const item={id:'s1',device_id:'d1',revision:'e'.repeat(64)},removed='POST /api/v1/core/push/subscriptions/s1/withdrawal {"revision":"'+'e'.repeat(64)+'"}',disabled='status Eigene Serververbindung deaktiviert.';
  const kept='STALE: Eigene Serververbindung deaktiviert. Der lokale Gerätestand hat sich seit der Frage geändert oder war nicht lesbar und bleibt erhalten. Ihn bei Bedarf gesondert entfernen.';
  {const f=panel();assert.equal(await f.withdraw(item),'done');assert.deepEqual(f.calls,['csrf',removed,'discard asked','load',disabled]);assert.deepEqual(f.bodies,['Listenhinweise in der App bleiben unabhängig davon.']);}
  {const f=panel({meanwhile:'changed'});assert.equal(await f.withdraw(item),'STALE: Gerätestand wurde geändert.');assert.deepEqual(f.calls,[],'the withdrawal sends nothing once the state changed');}
@@ -548,6 +548,38 @@ test('a device removal acts only on the state its question was asked about',asyn
  {const f=panel({deleteFailure:refusal});assert.equal(await f.withdraw(item),'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.deepEqual(f.calls,['csrf',removed,'load'],'a refused withdrawal reloads the list and removes nothing');}
  {const f=panel({deleteFailure:refusal,loadFails:true});assert.equal(await f.withdraw(item),'HTTP: inzwischen geändert; bitte neu laden und prüfen');assert.deepEqual(f.calls,['csrf',removed,'load']);}
  {const f=panel({deleteFailure:Object.assign(new Error('Vorgang fehlgeschlagen; bitte erneut versuchen'),{code:'HTTP',status:500})});assert.equal(await f.withdraw(item),'HTTP: Vorgang fehlgeschlagen; bitte erneut versuchen');assert.deepEqual(f.calls,['csrf',removed],'another failure neither reloads nor removes anything');}
+});
+// Found in round 70: the withdrawal went out as a DELETE without a body, so the shipped request helper sent no CSRF
+// token, the server refused it with 403, and the page took that for a lost sign-in and reset this device. The harness
+// above mocks read(); this test runs the page's own read() over the shipped helper against the server's rules: a write
+// without the session's token is refused with 403, and only a POST with a JSON body is routed as a withdrawal.
+test('a device removal goes through the shipped request helper with the session token',async()=>{
+ const lines=fs.readFileSync(path.join(__dirname,'../internal/web/static/push-device.js'),'utf8').split('\n'),pick=prefix=>lines.find(line=>line.trimStart().startsWith(prefix));
+ const source=[pick('async function read(url,options)'),pick('async function withdraw(item)')];
+ assert.ok(source.every(Boolean),'the page\'s read() and withdrawal exist');
+ const token='session-token',revision='e'.repeat(64),meta={content:''},requests=[],calls=[];
+ const reply=(status,data)=>{const bytes=new TextEncoder().encode(typeof data==='string'?data:JSON.stringify(data));let sent=false;return {ok:status>=200&&status<300,status,body:{getReader(){return {async read(){if(sent)return {done:true};sent=true;return {done:false,value:bytes};},async cancel(){},releaseLock(){}};}}};};
+ const server=async(url,init)=>{
+  const headers=init.headers||{};requests.push({url,method:init.method,token:headers['X-CSRF-Token']??null,type:headers['Content-Type']??null,body:init.body??null});
+  if(init.method!=='POST'||url!=='/api/v1/core/push/subscriptions/s1/withdrawal')return reply(404,'404 page not found\n');
+  if(headers['X-CSRF-Token']!==token)return reply(403,{error:'Keine Berechtigung'});
+  if(headers['Content-Type']!=='application/json'||init.body!==JSON.stringify({revision}))return reply(422,{error:'Einkaufs- oder Gerätedaten sind ungültig'});
+  return reply(200,{state:'disabled'});
+ };
+ const sandbox={document:{body:{dataset:{}},querySelector:selector=>selector==='meta[name="csrf-token"]'?meta:null},fetch:server,AbortController,TextEncoder,TextDecoder,crypto:crypto.webcrypto,setTimeout,clearTimeout,addEventListener(){},removeEventListener(){}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/web/static/shopping-extension-ui.js'),'utf8'),sandbox);
+ assert.equal(typeof sandbox.HouseholdShoppingUI?.raw,'function','the shipped helper runs in browser mode');
+ let pending;
+ const context={U:sandbox.HouseholdShoppingUI,_householdText_push_device_js:text=>text,UNREADABLE:'unreadable',revision:0,current:{},rows:[],
+  $:()=>({replaceChildren(){},addEventListener(){}}),locks:()=>{},reset:async()=>{calls.push('reset');return true;},status:text=>{calls.push('status '+text);},
+  fingerprint:async()=>'asked',HouseholdConfirm:async()=>true,csrf:async()=>{calls.push('csrf');meta.content=token;},
+  inspect:async()=>({device_id:'d1'}),discard:async asked=>{calls.push('discard '+asked);return true;},load:async()=>{calls.push('load');},safeFailure:failure=>failure.message,
+  work:fn=>{pending=fn().then(()=>'done',error=>error.code+': '+error.message);}};
+ vm.createContext(context);vm.runInContext(source.join('\n')+'\nthis.withdraw=withdraw;',context);
+ context.work(()=>context.withdraw({id:'s1',device_id:'d1',revision}));
+ assert.equal(await pending,'done');
+ assert.deepEqual(requests,[{url:'/api/v1/core/push/subscriptions/s1/withdrawal',method:'POST',token,type:'application/json',body:JSON.stringify({revision})}],'one POST that carries the token and the listed revision');
+ assert.deepEqual(calls,['csrf','discard asked','load','status Eigene Serververbindung deaktiviert.'],'the device is not reset as after a lost sign-in');
 });
 // The fingerprint those questions compare changes with every stored write, each part of the record on its own, and with
 // the browser endpoint. A state with a part that cannot be read or serialized, a subscription without an endpoint
