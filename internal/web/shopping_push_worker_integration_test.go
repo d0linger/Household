@@ -654,6 +654,11 @@ func TestShoppingPushAWithdrawalEndsItsDeviceConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	shoppingPushConsentEnded(t, f, connection.ID, saved, off)
+	// On this version the category writer refuses a disabled connection, also at the version the withdrawal left.
+	if _, err = service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true, Name: "Küche", Version: saved.Version + 1}); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("a category save applied to the withdrawn connection", err)
+	}
+	shoppingPushConsentEnded(t, f, connection.ID, saved, off)
 	// The previous release's registration of the same device clears disabled_at and keeps the categories.
 	if _, err = f.owner.Exec(f.ctx, "UPDATE core.push_subscriptions SET disabled_at=NULL WHERE id=$1", connection.ID); err != nil {
 		t.Fatal(err)
