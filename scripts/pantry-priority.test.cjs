@@ -38,6 +38,14 @@ test('an own amount is checked against the shown stock before anything is sent',
  assert.throws(()=>quick.own('1,5',lot({stock:'3.000000',unit:'piece',integer_quantities:true}),measure,unit),{message:'Nur ganze Stück.'});
  for(const raw of ['0','-1','abc','0.0000001','1e2'])assert.throws(()=>quick.own(raw,lot(),measure,unit),undefined,raw);
 });
+test('an own amount that may hold a thousands separator is asked about before it is booked',()=>{
+ const flour=lot({stock:'2000.000000'}),amount=raw=>quick.own(raw,flour,measure,unit);
+ assert.throws(()=>amount('1.500'),{message:'„1.500“ kann 1500 g oder 1.5 g heißen. Bitte ohne Punkt eintragen.'});
+ for(const [raw,quantity] of [['1500','1500.000000'],['1,500','1.500000'],['1.5','1.500000'],['0.250','0.250000'],['1.2500','1.250000']])assert.equal(amount(raw),quantity,raw);
+ globalThis.HouseholdI18n={language:()=>'en',t:(source,...args)=>source.replace(/%s/g,()=>args.shift())};
+ try{assert.throws(()=>amount('1,500'),/^Error: „1,500“ kann 1500 g oder 1.5 g/);assert.equal(amount('1.500'),'1.500000');}
+ finally{delete globalThis.HouseholdI18n;}
+});
 test('a request names the facts the row shows, and booking and undo differ only in their detail',()=>{
  const facts={generation:7,lot_version:3,product_version:4,location_version:5,movement_count:2,balance:'500.000000'};
  assert.deepEqual(JSON.parse(quick.body(lot(),7,'consume',{mode:'half',quantity:'',pack_id:'',pack_version:0})),{...facts,action:'consume',mode:'half',quantity:'',pack_id:'',pack_version:0});

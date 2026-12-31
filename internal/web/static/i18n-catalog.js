@@ -469,6 +469,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "\"] button:not(:disabled)": "\"] button:not(:disabled)",
   "\"] button:not([hidden])": "\"] button:not([hidden])",
   "\"] h4": "\"] h4",
+  "„%s“ kann %s oder %s heißen. Bitte ohne Punkt eintragen.": "“%s” can mean %s or %s. Please enter it without the comma.",
   "„%s“ löschen?": "Delete “%s”?",
   "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item.",
   "„Bestand direkt danach“ ist der historische Belegwert. Den heutigen Bestand zeigt die ausgewählte Charge oben.": "“Stock immediately afterwards” is the historical record value. Today's stock is shown in the selected batch above.",

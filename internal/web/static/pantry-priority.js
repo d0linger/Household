@@ -21,9 +21,14 @@ const HouseholdPantryQuick=(()=>{
   try{if(!exact.micro(lot.stock,24))return null;}catch{return null;}
   return {all:amount('amount',lot.stock),half:amount('half','')};
  }
- // An own amount, checked against the shown stock, so that the field says what is wrong before anything is sent.
+ // An own amount, checked against the shown stock, so that the field says what is wrong before anything is sent. The row
+ // books without showing first how it read the amount, so it asks where that is open: in German a point may also group
+ // thousands, in English a comma.
  function own(raw,lot,measure,unit){
-  if(!String(raw??'').trim())throw Error(tr('Bitte eine Menge eintragen.'));
+  const text=String(raw??'').trim();
+  if(!text)throw Error(tr('Bitte eine Menge eintragen.'));
+  const grouped=text.match(globalThis.HouseholdI18n?.language()==='en'?/^([1-9]\d{0,2}),(\d{3})$/:/^([1-9]\d{0,2})\.(\d{3})$/);
+  if(grouped)throw Error(tr('„%s“ kann %s oder %s heißen. Bitte ohne Punkt eintragen.',text,measure(grouped[1]+grouped[2],lot.unit),measure(grouped[1]+'.'+grouped[2],lot.unit)));
   const wanted=exact.micro(raw);
   if(wanted>exact.micro(lot.stock,24))throw Error(tr('Es sind nur %s da.',measure(lot.stock,lot.unit)));
   if(lot.integer_quantities&&wanted%1000000n)throw Error(tr('Nur ganze %s.',unit(lot.unit)));
@@ -51,13 +56,19 @@ if(typeof document!=='undefined')(()=>{
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},link=(text,url)=>{const a=node('a',text);a.href=url;a.className='text-action';return a;},unit=v=>v==='piece'?_householdText_pantry_priority_js("Stück"):v==='portion'?_householdText_pantry_priority_js("Portionen"):v,qty=v=>String(v).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.', globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','),date=v=>(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(v).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(v).slice(0,10).split('-').reverse().join('.'));
  let active={q:'',product:''},cursor='',following='',trail=[],busy=false;const params=new URLSearchParams(location.search);form.elements.q.value=params.get('q')||'';const initialProduct=params.get('product')||'';
  const values=()=>({q:form.elements.q.value.trim(),product:form.elements.product.value});
- async function api(url){const r=await fetch(url,{headers:{Accept:'application/json'}}),data=await r.json();if(!r.ok)throw Error(data.error||_householdText_pantry_priority_js("Daten konnten nicht geladen werden."));return data;}
- async function load(filters,target,history,focus=false){if(busy||heldBack())return;busy=true;prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=true;$('#priority-error').hidden=true;rows.setAttribute('aria-busy','true');$('#priority-status').textContent=_householdText_pantry_priority_js("Reihenfolge wird geladen …");
+ // The rows pause while the list loads, so a connection that stalls has to come to an end.
+ async function api(url){
+  const failed=_householdText_pantry_priority_js("Daten konnten nicht geladen werden.");
+  const [r,data]=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)}).then(async r=>[r,await r.json()]).catch(()=>{throw Error(failed);});
+  if(!r.ok)throw Error(data.error||failed);
+  return data;
+ }
+ async function load(filters,target,history,focus=false){if(busy||heldBack())return;busy=true;entries.forEach(entry=>paint(entry));prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=true;$('#priority-error').hidden=true;rows.setAttribute('aria-busy','true');$('#priority-status').textContent=_householdText_pantry_priority_js("Reihenfolge wird geladen …");
   try{const data=await api('/api/v1/pantry/priority?'+new URLSearchParams({...filters,cursor:target}));active={...filters};cursor=target;following=data.next_cursor;trail=history;entries.clear();rows.replaceChildren();let unknown=false;
    for(const l of data.records){if(!l.priority_date&&!unknown){rows.append(node('h2',_householdText_pantry_priority_js("Ohne Datumsangabe")));unknown=true;}rows.append(row(l,data));}
    if(!data.records.length)rows.append(node('h2',_householdText_pantry_priority_js("Keine passende Charge")),node('p',_householdText_pantry_priority_js("Keine aktiven Produkte und Lagerorte mit positivem Bestand für diese Auswahl. Filter ändern oder einen Zugang im Bestand buchen.")));prev.hidden=!trail.length;next.hidden=!following;$('#priority-status').textContent=data.records.length+_householdText_pantry_priority_js(" Chargen auf dieser Seite · Stand ")+date(data.today)+(globalThis.HouseholdZone?.suffix(data.timezone,' (',')')??' ('+data.timezone+')')+'.'+(following?_householdText_pantry_priority_js(" Weitere Chargen sind verfügbar."):_householdText_pantry_priority_js(" Ende der Auswahl."));const p=new URLSearchParams(filters);for(const[k,v]of p)if(!v)p.delete(k);window.history.replaceState(null,'',location.pathname+(p.size?'?'+p:''));if(focus)rows.focus();
   }catch(e){const n=$('#priority-error');n.textContent=e.message+_householdText_pantry_priority_js(" Die bisherige Anzeige und Filtereingaben bleiben erhalten. Erneut laden startet die Auswahl neu.");n.hidden=false;n.focus();$('#priority-status').textContent=_householdText_pantry_priority_js("Aktualisierung fehlgeschlagen; die bisherige Anzeige ist möglicherweise veraltet.");prev.hidden=next.hidden=true;}
-  finally{busy=false;rows.removeAttribute('aria-busy');prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=false;}
+  finally{busy=false;entries.forEach(entry=>paint(entry));rows.removeAttribute('aria-busy');prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=false;}
  }
  // What the row says about its lot, drawn again when a booking brings newer facts.
  function facts(l,today){const row=node('div'),title=node('h2');title.append(link(l.product_name,'/m/pantry/consume/'+l.id));row.append(title,node('p',(l.label||_householdText_pantry_priority_js("Charge vom ")+date(l.received_on))+' · '+l.location),node('p',measure(l.stock,l.unit),'pantry-stock-line'));const labels={use_by:_householdText_pantry_priority_js("Zu verbrauchen bis"),opening_hint:_householdText_pantry_priority_js("Hinweis nach Öffnung"),best_before:_householdText_pantry_priority_js("Mindestens haltbar bis")};if(l.priority_date)row.append(node('p',labels[l.priority_kind]+': '+date(l.priority_date)+(l.priority_date<today?_householdText_pantry_priority_js(" · Datum liegt vor heute"):l.priority_date===today?_householdText_pantry_priority_js(" · Heute"):''),'pantry-priority-date'));else row.append(node('p',_householdText_pantry_priority_js("Reihenfolge innerhalb unbekannter Daten nach Chargenkennung."),'fine'));
@@ -67,10 +78,11 @@ if(typeof document!=='undefined')(()=>{
  // most one write. The controls of a row stay in the page, so focus and a typed amount stay too.
  const tr=_householdText_pantry_priority_js,quick=HouseholdPantryQuick;
  const writable=root.dataset.writable==='true',live=$('#priority-booking-status'),entries=new Map();
- let generation=Number(root.dataset.generation);
+ let generation=Number(root.dataset.generation),moved=-Infinity;
  const today=entry=>quick.day(entry.listed,entry.zone);
- // Saving or unclear: the outcome is open, so neither the row nor the list may move on.
- const unsettled=entry=>Boolean(entry.write)&&entry.write.state!=='failed';
+ // Saving, unclear, or unclear and then refused on the repeat: the outcome is open, so neither the row nor the list may
+ // move on. A lot that is not found any more cannot be settled here and would hold the list for good.
+ const unsettled=entry=>entry.write?entry.write.state!=='failed':['consume','undo'].includes(entry.locked)&&!entry.gone;
  // The row may check its dates and book again only when no earlier booking is left to settle.
  const free=entry=>!entry.locked&&!unsettled(entry);
  function measure(quantity,code){
@@ -87,12 +99,16 @@ if(typeof document!=='undefined')(()=>{
   article.dataset.lot=lot.id;
   const review=link(tr('Charge auswählen und Verbrauch prüfen'),'/m/pantry/consume/'+lot.id),edit=link(tr('Charge bearbeiten'),'/m/pantry/lots/'+lot.id);
   if(!writable){actions.append(review,edit);article.append(shown,actions);return article;}
-  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',locked:'',reading:false,text:'',failed:false,hint:'',moved:-Infinity};
+  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',locked:'',gone:false,reading:false,text:'',failed:false,hint:'',moved:-Infinity};
   entry.loss=link(tr('Verlust dieser Charge erfassen'),'/m/pantry/lots/'+lot.id+'/waste');
   buildChoices(entry);buildOutcome(entry);
   actions.append(review,entry.loss,edit);article.classList.add('pantry-quick-row');article.append(shown,entry.toggle,entry.panel,entry.outcome,actions);
-  // The second tap of a double tap, or a key held down, must not press what the row has just put in its place.
-  article.addEventListener('click',event=>{if(performance.now()-entry.moved<400){event.preventDefault();event.stopImmediatePropagation();}},true);
+  // The second tap of a double tap, a key held down or a finger already on its way must not press what has just moved
+  // there: nothing in the row that changed, and no booking in the rows around it.
+  article.addEventListener('click',event=>{
+   const booking=event.target.closest('[data-quick]:not([data-quick=toggle])');
+   if(performance.now()-(booking?moved:entry.moved)<400){event.preventDefault();event.stopImmediatePropagation();}
+  },true);
   article.addEventListener('keydown',event=>{if(event.repeat&&event.key==='Enter')event.preventDefault();});
   entries.set(lot.id,entry);paint(entry);
   return article;
@@ -101,7 +117,7 @@ if(typeof document!=='undefined')(()=>{
   const id='priority-quick-'+entry.lot.id,choices=node('div',undefined,'pantry-quick-choices');
   entry.toggle=control(tr('Verbrauchen'),'toggle',()=>{
    if(!entry.expanded&&free(entry)&&!offered(entry))return;
-   entry.expanded=!entry.expanded;entry.moved=performance.now();paint(entry);
+   entry.expanded=!entry.expanded;shift(entry);paint(entry);
    // Near the lower edge of the screen the choices would open out of sight.
    if(entry.expanded)entry.panel.scrollIntoView({block:'nearest'});
   });
@@ -134,7 +150,7 @@ if(typeof document!=='undefined')(()=>{
   if(text)entry.input.setAttribute('aria-invalid','true');else entry.input.removeAttribute('aria-invalid');
  }
  function paint(entry){
-  const active=document.activeElement,{write}=entry,saving=write?.state==='saving',ready=free(entry);
+  const active=document.activeElement,{write}=entry,saving=write?.state==='saving',ready=!busy&&free(entry);
   const date=today(entry),offer=quick.offers(entry.lot,date),choice=(button,quantity,text)=>{button.hidden=!quantity;button.textContent=text;label(button,text,entry);};
   entry.toggle.hidden=!offer;entry.panel.hidden=!offer||!entry.expanded;
   entry.toggle.setAttribute('aria-expanded',String(!entry.panel.hidden));label(entry.toggle,tr('Verbrauchen'),entry);
@@ -162,6 +178,7 @@ if(typeof document!=='undefined')(()=>{
   const {write,next}=entry,saving=write?.state==='saving',waiting=entry.reading||saving&&write.pressed===next;
   HouseholdPending.busy(next,waiting);
   if(waiting)return;
+  next.disabled=busy;
   const kind=saving?'':entry.locked?'reload':write?'retry':entry.undo?'undo':'';
   next.hidden=!kind;
   if(!kind)return;
@@ -170,7 +187,11 @@ if(typeof document!=='undefined')(()=>{
   if(kind==='undo')next.setAttribute('aria-label',tr('%s: Verbrauch rückgängig machen',who(entry)));else label(next,text,entry);
  }
  function announce(entry,text=entry.note.textContent){live.textContent=who(entry)+': '+text;}
- function say(entry,text,failed=false){entry.text=text;entry.failed=failed;entry.hint='';entry.moved=performance.now();paint(entry);announce(entry);}
+ // The row and those below it may have moved just now.
+ function shift(entry){entry.moved=moved=performance.now();}
+ function say(entry,text,failed=false){entry.text=text;entry.failed=failed;entry.hint='';shift(entry);paint(entry);announce(entry);}
+ // Leaves what the row says about its booking and adds to it.
+ function add(entry,text){entry.hint=text;shift(entry);paint(entry);announce(entry);}
  // Newer facts replace what the row says about its lot, its dates included.
  function adopt(entry,lot){
   const focused=entry.facts.contains(document.activeElement),shown=facts(lot,today(entry));
@@ -181,8 +202,11 @@ if(typeof document!=='undefined')(()=>{
  function offered(entry){
   const offer=quick.offers(entry.lot,today(entry));
   if(offer)return offer;
-  entry.write=null;entry.undo='';entry.expanded=false;adopt(entry,entry.lot);
-  say(entry,tr('Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.'),true);
+  const text=tr('Das Datum liegt jetzt vor heute. Bitte diesen Verbrauch auf der Seite der Charge prüfen.');
+  entry.expanded=false;adopt(entry,entry.lot);
+  // Taking a booking back depends on no date, so an undo that failed can still be repeated.
+  if(entry.write?.action==='undo')add(entry,text);
+  else{entry.write=null;entry.undo='';say(entry,text,true);}
   return null;
  }
  function consume(entry,pressed){
@@ -234,7 +258,7 @@ if(typeof document!=='undefined')(()=>{
   }
   if(verdict==='unproven'){compare(entry,write.action,data.current);return;}
   if(data?.current?.id)adopt(entry,data.current);
-  const now=measure(entry.lot.stock,entry.lot.unit),reason=data?.error||(status===401?tr('Anmeldung erforderlich'):tr('Buchung wurde abgelehnt.'));
+  const now=measure(entry.lot.stock,entry.lot.unit),reason=(data?.error||(status===401?tr('Anmeldung erforderlich'):tr('Buchung wurde abgelehnt.'))).replace(/[^.!?…]$/,'$&.');
   if(verdict==='reversed'){entry.undo='';say(entry,tr('Dieser Verbrauch ist schon rückgängig gemacht. Bestand jetzt: %s.',now));}
   // For an undo this leaves open whether somebody else has already taken the booking back; the next press tells.
   else if(verdict==='changed')say(entry,tr('Inzwischen geändert. Bestand jetzt: %s. Es wurde nichts gebucht.',now),true);
@@ -253,7 +277,7 @@ if(typeof document!=='undefined')(()=>{
   else say(entry,tr('Bestand jetzt: %s.',now));
  }
  async function reread(entry){
-  entry.reading=true;paint(entry);
+  entry.reading=true;entry.hint='';live.textContent='';paint(entry);
   const read=async url=>{
    const response=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
    if(!response.ok||response.redirected)throw Error(String(response.status));
@@ -263,19 +287,19 @@ if(typeof document!=='undefined')(()=>{
   try{
    // A conflict that names no lot may also come from an older module generation, so both are read again.
    const [view,bootstrap]=await Promise.all([read('/api/v1/pantry/lots/'+entry.lot.id+'/consume'),read('/api/v1/core/bootstrap')]);
-   generation=bootstrap.states.pantry.generation;lot=view.lot;
-  }catch{}
+   generation=bootstrap.states.pantry.generation;lot=view.lot;entry.gone=false;
+  }catch(error){entry.gone=error.message==='404';}
   entry.reading=false;
   // The list may have been loaded again meanwhile; then this row is gone.
   if(entries.get(entry.lot.id)!==entry)return;
-  if(!lot){say(entry,tr('Bestand konnte nicht geladen werden.'),true);return;}
+  if(!lot){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
   const action=entry.locked;entry.locked='';compare(entry,action,lot);
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){
   const entry=[...entries.values()].find(unsettled);
   if(!entry)return false;
-  entry.hint=tr('Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');paint(entry);announce(entry);
+  add(entry,tr('Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.'));
   lead(entry);
   return true;
  }

@@ -1527,6 +1527,7 @@
   "“ an.": "”.",
   "“ in ": "” in ",
   "“. Die zweite Position wird entfernt; Änderungen bleiben im Protokoll nachvollziehbar.": "”. The second item is removed; changes remain traceable in the audit log.",
+  "„%s“ kann %s oder %s heißen. Bitte ohne Punkt eintragen.": "“%s” can mean %s or %s. Please enter it without the comma.",
   "„Bestand direkt danach“ ist der historische Belegwert. Den heutigen Bestand zeigt die ausgewählte Charge oben.": "“Stock immediately afterwards” is the historical record value. Today's stock is shown in the selected batch above.",
   "„Bestand direkt danach“ ist ein historischer Belegwert. Den heutigen Bestand zeigt die Charge oben.": "“Stock immediately afterwards” is a historical record value. Today's stock is shown in the batch above.",
   "„Physischen Vorrat vergleichen“ öffnet denselben unveränderlichen Rezeptstand mit den gewählten Portionen. Dort wird der physische Bestand frisch verglichen; dieser kann von den hier bewerteten freien Mengen abweichen.": "“Compare physical pantry stock” opens the same immutable recipe version with the selected portions. Physical stock is compared afresh there; it may differ from the available quantities assessed here.",
