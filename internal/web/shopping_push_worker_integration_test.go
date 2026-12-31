@@ -550,6 +550,83 @@ func TestShoppingPushReconnectingAWithdrawnConnectionTurnsItsCategoriesOff(t *te
 	}
 }
 
+// A registration that authorizes the device anew starts its category consent afresh, as a new connection does, whether
+// or not housekeeping retired the connection first: a renewal under another sign-in of the account while the first is
+// still current, a reconnect under a new sign-in after the first ended, and a renewal in the same sign-in after a role
+// change ended the connection. The device's renewal in the same sign-in keeps its categories (see the test above).
+func TestShoppingPushANewDeviceAuthorizationTurnsItsCategoriesOff(t *testing.T) {
+	f := newIntegrationFixture(t)
+	service, _ := shoppingPushService(t, f, true)
+	signIn := func(t *testing.T, member auth.Identity) auth.Identity {
+		t.Helper()
+		_, again, err := f.app.Auth.Login(f.ctx, member.Username, integrationPassword, "", "127.0.0.1", "push-authorization-test")
+		if err != nil || again.SessionID == member.SessionID {
+			t.Fatal("sign in again", err)
+		}
+		return again
+	}
+	cases := []struct {
+		name string
+		// next changes the account or its sign-in and returns the identity of the registration that follows.
+		next func(t *testing.T, member auth.Identity) auth.Identity
+	}{
+		{name: "another sign-in while the first is current", next: signIn},
+		{name: "a new sign-in after the first ended, before housekeeping", next: func(t *testing.T, member auth.Identity) auth.Identity {
+			t.Helper()
+			if err := f.app.Auth.Logout(f.ctx, member); err != nil {
+				t.Fatal(err)
+			}
+			return signIn(t, member)
+		}},
+		{name: "the same sign-in after a role change", next: func(t *testing.T, member auth.Identity) auth.Identity {
+			t.Helper()
+			if _, err := f.owner.Exec(f.ctx, "UPDATE core.memberships SET role='editor' WHERE household_id=$1 AND user_id=$2", member.HouseholdID, member.UserID); err != nil {
+				t.Fatal(err)
+			}
+			changed := member
+			changed.Role = "editor"
+			return changed
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			member := shoppingTestMember(t, f, "push-authorization-"+strings.ReplaceAll(value.UUID(), "-", "")[:10], "reader")
+			none := ""
+			in := shoppingPushInput(t, service)
+			in.Replaces = &none
+			connection, err := service.Register(f.ctx, member, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := service.SaveDevicePreference(f.ctx, member, connection.ID, webpush.DevicePreference{Category: "shopping", Enabled: true})
+			if err != nil || !saved.Enabled || saved.EnabledSince == nil {
+				t.Fatal("enable the device's category", err)
+			}
+			next := tc.next(t, member)
+			list, err := service.Subscriptions(f.ctx, next)
+			if err != nil || len(list.Subscriptions) != 1 || list.Subscriptions[0].ID != connection.ID {
+				t.Fatal("list the device's connection", err)
+			}
+			renewal := shoppingPushInput(t, service)
+			renewal.DeviceID = in.DeviceID
+			renewal.Replaces = &list.Subscriptions[0].Revision
+			renewed, err := service.Register(f.ctx, next, renewal)
+			if err != nil || renewed.ID != connection.ID {
+				t.Fatal("register the device again", err)
+			}
+			var enabled bool
+			var since *time.Time
+			var version int64
+			if err = f.owner.QueryRow(f.ctx, "SELECT enabled,enabled_since,version FROM core.notification_device_preferences WHERE subscription_id=$1 AND category='shopping'", connection.ID).Scan(&enabled, &since, &version); err != nil {
+				t.Fatal(err)
+			}
+			if enabled || since != nil || version != saved.Version+1 {
+				t.Fatal("a new authorization of the device kept its category consent")
+			}
+		})
+	}
+}
+
 func TestShoppingPushWorkerTickContinuesWhenDeliveryNotConfigured(t *testing.T) {
 	f := newIntegrationFixture(t)
 	ready, cfg := shoppingPushService(t, f, true)
