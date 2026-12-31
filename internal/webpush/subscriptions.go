@@ -371,7 +371,8 @@ func (s *Service) Register(ctx context.Context, id auth.Identity, in RegisterInp
 	// instead of applying to the new authorization. That holds after a withdrawal too, which ended the consent already:
 	// a decision read from the withdrawn state does not apply to the reconnect either. A new connection has a new ID,
 	// which no decision names yet. A renewal in the same sign-in of a connection that is still current does not
-	// authorize the device anew: it keeps the categories and their versions.
+	// authorize the device anew: it keeps the categories and their versions. Like every registration, it sets the
+	// envelope's ConsentAt to now (above), so a delivery for an event from before it fails its consent check.
 	if chosen == nil || chosen.disabled != nil || chosenData.SessionID != id.SessionID || chosenData.AuthVersion != id.AuthVersion {
 		if chosen != nil {
 			if err = endDeviceConsent(ctx, tx, rid, id.HouseholdID, id.UserID); err != nil {
