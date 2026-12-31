@@ -214,7 +214,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await undated.locator('[data-quick=toggle]').click();must(await undated.locator('[data-quick=all]').innerText()==='Alles, 0,000001 kg'&&await undated.locator('[data-quick=half]').isHidden(),'Half is left out where it is no exact amount');
 
   const editPage=(from,to)=>page.route(list,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
-  const outdated=async()=>{await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();};
+  const openOutdated=async()=>{await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();},outdated=async()=>{await openOutdated();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();};
   await outdated();
   must((await row('all').locator('.pantry-quick-outcome .row-status').innerText()).startsWith('Nicht gespeichert. ')&&await control('all','half').isDisabled(),'A conflict that names no lot asks for the current stock first');
   await press('all','reload');await says('all','Bestand jetzt: 500 g.');await afterGuard();
@@ -225,6 +225,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await press('all','reload');await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','Loading the list again after such a conflict brings the current module generation too');
   const arrived=page.waitForResponse(bootstrap);release();await arrived;await afterGuard();
   await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','A late answer for a row that is gone does not turn the module generation back');
+  // Restored data can miss a lot and carry a new generation at once. What was read about the module counts even without the lot.
+  await openOutdated();await answerOnce('gone',route=>route.abort());await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await press('gone','retry');await control('gone','reload').waitFor();
+  await afterGuard();await answerOnce('gone',refuse(404));await press('gone','reload');await row('gone').getByText(/Bestand konnte nicht geladen werden\.$/).waitFor();
+  await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','A lot that is gone does not keep an outdated module generation on the page');
 
   await editPage(/data-writable="true"/,'data-writable="false"');await openList();must(await page.locator('[data-quick]').count()===0&&await row('twice').getByRole('link').count()===3,'A reader keeps the links and gets no booking control');
 

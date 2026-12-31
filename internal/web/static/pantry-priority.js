@@ -316,13 +316,14 @@ if(typeof document!=='undefined')(()=>{
    // only if the server answers otherwise: while it restarts, a proxy may say 404 to everything.
    const missing=error=>{if(error.message==='404')return null;throw error;};
    const [view,bootstrap]=await Promise.all([read('/api/v1/pantry/lots/'+entry.lot.id+'/consume').catch(missing),read('/api/v1/core/bootstrap')]);
-   entry.gone=!view;if(view)current={lot:view.lot,generation:bootstrap.states.pantry.generation};
+   entry.gone=!view;current={lot:view?.lot,generation:bootstrap.states.pantry.generation};
   }catch{entry.gone=false;}
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
   if(entries.get(entry.lot.id)!==entry)return;
-  if(!current){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
-  const action=entry.locked;entry.locked='';generation=current.generation;outdated=false;compare(entry,action,current.lot);
+  if(current){generation=current.generation;outdated=false;}
+  if(!current?.lot){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
+  const action=entry.locked;entry.locked='';compare(entry,action,current.lot);
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){
