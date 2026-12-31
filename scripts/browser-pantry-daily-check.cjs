@@ -178,7 +178,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await answerOnce('failed',async route=>{const stored=await route.fetch();if(!stored.ok())throw Error(await stored.text());await route.fulfill({status:500,contentType:'application/json',body:'{"error":"Vorgang fehlgeschlagen; bitte erneut versuchen"}'});});await press('failed','toggle');await press('failed','half');await says('failed',unclear);
   must(await control('failed','retry').innerText()==='Erneut senden'&&await control('failed','all').isDisabled()&&await stock('failed')==='500 g'&&await serverStock('failed')==='250.000000','A server error never says that nothing was saved, and the choices stay locked');
   await page.locator('#priority-refresh').click();await says('failed',unclear+' Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('failed','retry'),'A server error holds the list until the booking is settled');
-  await afterGuard();await press('failed','retry');await says('failed','250 g verbraucht. Bestand danach: 250 g.');must(sent('failed').length===2&&sent('failed')[0].key===sent('failed')[1].key&&sent('failed')[0].body===sent('failed')[1].body&&await serverStock('failed')==='250.000000','The identical request brings the stored booking and books nothing twice');
+  // Another member books before the repeat, so its receipt no longer holds the current stock.
+  await elsewhere('failed',{quantity:'100'});await afterGuard();await press('failed','retry');await says('failed','250 g verbraucht. Bestand danach: 150 g.');const [stored,,repeated]=sent('failed');
+  must(sent('failed').length===3&&stored.key===repeated.key&&stored.body===repeated.body&&await stock('failed')==='150 g'&&await serverStock('failed')==='150.000000','The identical request brings the stored booking, books nothing twice, and the row shows the stock of now');
+  await afterGuard();await press('failed','undo');await says('failed','Rückgängig gemacht. Bestand danach: 400 g.');must(await serverStock('failed')==='400.000000','The undo then fits the current stock at once');
 
   await context.setOffline(true);await press('offline','toggle');await press('offline','half');await says('offline','Offline nicht möglich. Buchen braucht eine Verbindung.');must(!sent('offline').length&&await control('offline','half').isEnabled(),'Offline nothing is sent and the choices stay');
   // Back online the notice of the page frame goes, and the whole list moves up.
@@ -195,13 +198,15 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(await control('offline','half').innerText()==='Hälfte, 75 g'&&await control('offline','half').isEnabled()&&await serverStock('offline')==='150.000000','A refused repeat that brings the lot names the stock before and now and books nothing');
   must(await control('offline','undo').isHidden(),'Once another booking was sent, the row no longer offers to take back the one before');
 
+  // The device's clock is three days behind when the list is loaded.
+  await page.evaluate(()=>{const Real=Date;let shift=-3*864e5;globalThis.passDays=days=>{shift+=days*864e5;};globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});await reloadList();
   await press('undone','toggle');await press('undone','half');await says('undone','250 g verbraucht. Bestand danach: 250 g.');await afterGuard();await answerOnce('undone',refuse(500));await press('undone','undo');await says('undone',unclear);
   await press('kept','toggle');await press('kept','half');await says('kept','250 g verbraucht. Bestand danach: 250 g.');
   await answerOnce('late',route=>route.abort());await press('late','toggle');await press('late','half');await says('late',unclear);await afterGuard();await answerOnce('late',refuse(403));await press('late','retry');await says('late',unclear+' Keine Berechtigung.');await afterGuard();await press('late','toggle');
-  // The device clock moves on twelve days, as in a list left open; the lots of these four rows are past their dates by then in any time zone.
-  await page.evaluate(()=>{const Real=Date,shift=12*864e5;globalThis.Date=class extends Real{constructor(...parts){if(parts.length)super(...parts);else super(Real.now()+shift);}static now(){return Real.now()+shift;}};});
+  // Twelve days pass, as in a list left open. In any time zone the lots of these four rows are past their dates by then, but not yet by the device's clock.
+  await page.evaluate(()=>passDays(12));
   await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
-  must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day and leads a lot past its date to the review');
+  must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day by the server\'s clock and leads a lot past its date to the review');
   await press('late','toggle');must(await says('late',unclear+' Keine Berechtigung.').then(()=>true)&&await control('late','toggle').isHidden()&&await focused('late','reload'),'A date that passes meanwhile does not drop the warning of a refused repeat');
   await press('late','reload');await says('late','Bestand vorher: 500 g, jetzt: 500 g. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.');must(await control('late','toggle').isHidden(),'The stock is still read there, and a new booking is left to the review');
   await press('undone','toggle');must(await says('undone',unclear).then(()=>true)&&await control('undone','toggle').isHidden()&&await focused('undone','retry'),'A date that passes meanwhile does not drop an undo whose outcome is open');

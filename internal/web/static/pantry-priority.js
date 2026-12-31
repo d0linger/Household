@@ -5,8 +5,8 @@ const HouseholdPantryQuick=(()=>{
  const tr=_householdText_pantry_priority_js;
  // Exact amounts come from pantry-daily.js, which the page loads first. Without it the rows keep their links only.
  const exact=typeof HouseholdPantryValues!=='undefined'?HouseholdPantryValues:typeof require==='function'?require('./pantry-daily.js'):null;
- // The household's current day: the day the list was read, or a later one by the device's clock, because a list may
- // stay open overnight.
+ // The household's current day: the day the list was read, or a later one by the clock given, because a list may stay
+ // open overnight.
  function day(listed,zone,now=new Date()){
   const part={};
   try{for(const {type,value} of new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now))part[type]=value;}catch{return listed;}
@@ -64,10 +64,13 @@ if(typeof document!=='undefined')(()=>{
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},link=(text,url)=>{const a=node('a',text);a.href=url;a.className='text-action';return a;},unit=v=>v==='piece'?_householdText_pantry_priority_js("Stück"):v==='portion'?_householdText_pantry_priority_js("Portionen"):v,qty=v=>String(v).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.', globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','),date=v=>(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(v).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(v).slice(0,10).split('-').reverse().join('.'));
  let active={q:'',product:''},cursor='',following='',trail=[],busy=false;const params=new URLSearchParams(location.search);form.elements.q.value=params.get('q')||'';const initialProduct=params.get('product')||'';
  const values=()=>({q:form.elements.q.value.trim(),product:form.elements.product.value});
+ // How far the server's clock is ahead of the device's, which may be wrong. Every answer tells it.
+ let ahead=0;
  // The rows pause while the list loads, so a connection that stalls has to come to an end.
  async function api(url){
   const failed=_householdText_pantry_priority_js("Daten konnten nicht geladen werden.");
   const [r,data]=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)}).then(async r=>[r,await r.json()]).catch(()=>{throw Error(failed);});
+  const told=Date.parse(r.headers.get('date'));if(told)ahead=told-Date.now();
   if(!r.ok)throw Error(data.error||failed);
   return data;
  }
@@ -91,7 +94,7 @@ if(typeof document!=='undefined')(()=>{
  const writable=root.dataset.writable==='true',live=$('#priority-booking-status'),entries=new Map();
  // A conflict that names no lot may come from an older module generation; the next load of the list then reads it too.
  let generation=Number(root.dataset.generation),outdated=false;
- const today=entry=>quick.day(entry.listed,entry.zone);
+ const today=entry=>quick.day(entry.listed,entry.zone,new Date(Date.now()+ahead));
  // Saving, unclear, or unclear and then refused on the repeat: the outcome is open, so neither the row nor the list may
  // move on. A lot that is not found any more cannot be settled here and would hold the list for good.
  const unsettled=entry=>Boolean(entry.write)||['consume','undo'].includes(entry.locked)&&!entry.gone;
@@ -253,6 +256,12 @@ if(typeof document!=='undefined')(()=>{
   entry.write={action,pressed,key:crypto.randomUUID(),body:quick.body(entry.lot,generation,action,detail),state:'saving',unsure:false};
   send(entry);
  }
+ const view=({lot})=>'/api/v1/pantry/lots/'+lot.id+'/consume';
+ async function read(url){
+  const response=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
+  if(!response.ok||response.redirected)throw Error(String(response.status));
+  return response.json();
+ }
  function send(entry){
   const {write}=entry,csrf=document.querySelector('meta[name="csrf-token"]').content;
   // Without a connection nothing is sent and nothing is booked, as on shopping rows; only an unclear write stays open.
@@ -260,17 +269,21 @@ if(typeof document!=='undefined')(()=>{
   // From here on the row's undo would belong to this booking, not to the one before.
   if(write.action==='consume')entry.undo='';
   write.state='saving';wait(entry);
-  fetch('/api/v1/pantry/lots/'+entry.lot.id+'/consume',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
+  fetch(view(entry),{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
    .then(async response=>{let data=null;try{data=await response.json();}catch{}return [response.redirected?401:response.status,data];},()=>[0,null])
-   .then(([status,data])=>answer(entry,write,status,data));
+   .then(async([status,data])=>{
+    // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as well.
+    const lot=write.unsure&&quick.verdict(write,status,data)==='saved'?await read(view(entry)).then(({lot})=>lot,()=>null):null;
+    answer(entry,write,status,data,lot);
+   });
  }
- function answer(entry,write,status,data){
+ function answer(entry,write,status,data,lot){
   const verdict=quick.verdict(write,status,data),undo=write.action==='undo';
   if(verdict==='unclear'){write.unsure=true;write.state=verdict;say(entry,'');return;}
   entry.write=null;
   if(verdict==='saved'){
-   const after=measure(data.stock_after,data.unit);
-   adopt(entry,{...entry.lot,stock:data.stock_after,movement_count:data.movement_count});
+   adopt(entry,lot||{...entry.lot,stock:data.stock_after,movement_count:data.movement_count});
+   const after=measure(entry.lot.stock,entry.lot.unit);
    if(undo){entry.undo='';say(entry,tr('Rückgängig gemacht. Bestand danach: %s.',after));return;}
    entry.undo=data.movement_id;entry.expanded=false;entry.input.value='';
    say(entry,tr('%s verbraucht. Bestand danach: %s.',measure(data.quantity,data.unit),after));
@@ -298,18 +311,13 @@ if(typeof document!=='undefined')(()=>{
  }
  async function reread(entry){
   entry.reading=true;wait(entry);
-  const read=async url=>{
-   const response=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
-   if(!response.ok||response.redirected)throw Error(String(response.status));
-   return response.json();
-  };
   let current=null;
   try{
    // A conflict that names no lot may also come from an older module generation, so both are read again. The lot is gone
    // only if the server answers otherwise: while it restarts, a proxy may say 404 to everything.
    const missing=error=>{if(error.message==='404')return null;throw error;};
-   const [view,bootstrap]=await Promise.all([read('/api/v1/pantry/lots/'+entry.lot.id+'/consume').catch(missing),read('/api/v1/core/bootstrap')]);
-   entry.gone=!view;current={lot:view?.lot,generation:bootstrap.states.pantry.generation};
+   const [found,bootstrap]=await Promise.all([read(view(entry)).catch(missing),read('/api/v1/core/bootstrap')]);
+   entry.gone=!found;current={lot:found?.lot,generation:bootstrap.states.pantry.generation};
   }catch{entry.gone=false;}
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
