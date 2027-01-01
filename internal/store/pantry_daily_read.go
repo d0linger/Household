@@ -85,6 +85,7 @@ func (s *Store) PantryLotState(ctx context.Context, id auth.Identity, lid string
 // the journal. Operation summaries never load their complete stored responses.
 // A member who got no usable answer names the key of that request: the same
 // statement then brings its stored receipt, or none when nothing was booked.
+// A lot that does not exist is an answer then as well, not an error.
 func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid, requestKey string) (Record, error) {
 	if !value.ValidUUID(lid) {
 		return nil, ErrNotFound
@@ -125,6 +126,10 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
    'counted',bl.counted_quantity::text,'delta',bl.quantity_delta::text,'unit',bl.unit_code) item
    FROM pantry.stock_batch_lines bl JOIN pantry.stock_batch_receipts r ON r.household_id=bl.household_id AND r.id=bl.receipt_id
    WHERE bl.household_id=l.household_id AND bl.lot_id=l.id ORDER BY r.created_at DESC,r.id DESC LIMIT 20) x),'[]'::jsonb))`+pantryLotFrom, id.HouseholdID, lid, id.UserID, requestKey).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) && requestKey != "" {
+		// A 404 would not tell this lot apart from every lot of a pantry that is switched off.
+		return s.pantrySettlement(id, Record{"lot": nil, "receipt": nil}), nil
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -146,8 +151,7 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
 		return nil, err
 	}
 	if requestKey != "" {
-		// Only this member's receipts were searched. The page compares that with the member it was made for.
-		result["member"] = id.UserID
+		result = s.pantrySettlement(id, result)
 	}
 	operations := result["operations"].([]any)
 	result["more_operations"] = len(operations) > 20
@@ -155,6 +159,15 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
 		result["operations"] = operations[:20]
 	}
 	return result, nil
+}
+
+// pantrySettlement adds what a page needs to settle an open request besides the lot and the receipt: whose receipts were
+// searched, to compare with the member and household the page was made for, and the generation its next request has to
+// name. All of it has to come with one answer, because anything may change between two.
+func (s *Store) pantrySettlement(id auth.Identity, answer Record) Record {
+	state, _ := s.State("pantry")
+	answer["member"], answer["household"], answer["generation"] = id.UserID, id.HouseholdID, state.Generation
+	return answer
 }
 
 func (s *Store) PantryStockOperation(ctx context.Context, id auth.Identity, oid string) (Record, error) {

@@ -279,8 +279,8 @@ func TestPantryDailyDirectConsumptionFollowsTheHouseholdDay(t *testing.T) {
 		dates store.Record
 	}{
 		{"use by", store.Record{"use_by_on": date(-1), "best_before_on": date(30)}},
-		{"best before", store.Record{"best_before_on": date(-1)}},
-		{"after opening", store.Record{"best_before_on": date(30), "opened_on": date(-3), "after_open_days": "2", "after_open_source": "user"}},
+		{"best before", store.Record{"best_before_on": date(-1), "use_by_on": date(30)}},
+		{"after opening", store.Record{"best_before_on": date(30), "use_by_on": date(30), "opened_on": date(-3), "after_open_days": "2", "after_open_source": "user"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fields := store.Record{"product_id": product["id"], "location_id": place["location_id"], "received_on": "2026-01-01", "notes": "direct " + tc.name}
@@ -363,13 +363,17 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 		}
 		return record
 	}
+	// Beside the lot and the receipt an answer about a request names whose it was looked for and the module generation.
+	names := func(record store.Record, member, household string) bool {
+		return record["member"] == member && record["household"] == household && store.Int(record["generation"]) == f.app.Store.States()["pantry"].Generation
+	}
 	// What the view says about a request, and the stock it shows beside that.
 	told := func(key string) (map[string]any, string) {
 		t.Helper()
 		record := view(f.token, lid, key, 200)
 		receipt, _ := record["receipt"].(map[string]any)
 		current, _ := record["lot"].(map[string]any)
-		if _, named := record["receipt"]; !named || key != "" && record["member"] != f.identity.UserID {
+		if _, named := record["receipt"]; !named || key != "" && !names(record, f.identity.UserID, f.identity.HouseholdID) {
 			t.Fatal("the view is silent about the request or about whose it was looked for", record)
 		}
 		return receipt, store.String(current["stock"])
@@ -410,9 +414,25 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	}
 	// Asked in that session, the view finds no receipt either. It names the member whose receipts it has searched, so the
 	// page does not take that for "not booked".
-	if record := view(token, lid, key, 200); record["receipt"] != nil || record["member"] != member.UserID {
+	if record := view(token, lid, key, 200); record["receipt"] != nil || !names(record, member.UserID, member.HouseholdID) {
 		t.Fatal("another member's answer passes for this member's", record)
 	}
+	// That there is no such lot is an answer about a request as well, because a 404 is also what a pantry that is switched
+	// off says. To another household every lot of this one is missing, and the answer names that household.
+	foreign := f.identity
+	foreign.HouseholdID = value.UUID()
+	abroad, err := f.app.Store.PantryConsumptionView(f.ctx, foreign, lid, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for household, record := range map[string]store.Record{f.identity.HouseholdID: view(f.token, value.UUID(), key, 200), foreign.HouseholdID: abroad} {
+		lot, named := record["lot"]
+		receipt, answered := record["receipt"]
+		if !named || !answered || lot != nil || receipt != nil || !names(record, f.identity.UserID, household) {
+			t.Fatal("an answer about a missing lot", record)
+		}
+	}
+	view(f.token, value.UUID(), "", 404)
 	if receipt, _ = told(""); receipt != nil {
 		t.Fatal("receipt without a request", receipt)
 	}

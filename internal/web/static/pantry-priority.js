@@ -89,7 +89,7 @@ if(typeof document!=='undefined')(()=>{
  async function load(filters,target,history,focus=false){if(busy||heldBack())return;busy=true;entries.forEach(entry=>paint(entry));prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=true;$('#priority-error').hidden=true;rows.setAttribute('aria-busy','true');$('#priority-status').textContent=_householdText_pantry_priority_js("Reihenfolge wird geladen …");
   try{const [data,core]=await Promise.all([api('/api/v1/pantry/priority?'+new URLSearchParams({...filters,cursor:target})),outdated?api('/api/v1/core/bootstrap'):null]);if(core){generation=core.states.pantry.generation;outdated=false;}active={...filters};cursor=target;following=data.next_cursor;trail=history;entries.clear();rows.replaceChildren();let unknown=false;
    for(const l of data.records){if(!l.priority_date&&!unknown){rows.append(node('h2',_householdText_pantry_priority_js("Ohne Datumsangabe")));unknown=true;}rows.append(row(l,data));}
-   if(!data.records.length)rows.append(node('h2',_householdText_pantry_priority_js("Keine passende Charge")),node('p',_householdText_pantry_priority_js("Keine aktiven Produkte und Lagerorte mit positivem Bestand für diese Auswahl. Filter ändern oder einen Zugang im Bestand buchen.")));prev.hidden=!trail.length;next.hidden=!following;$('#priority-status').textContent=data.records.length+_householdText_pantry_priority_js(" Chargen auf dieser Seite · Stand ")+date(data.today)+(globalThis.HouseholdZone?.suffix(data.timezone,' (',')')??' ('+data.timezone+')')+'.'+(following?_householdText_pantry_priority_js(" Weitere Chargen sind verfügbar."):_householdText_pantry_priority_js(" Ende der Auswahl."));const p=new URLSearchParams(filters);for(const[k,v]of p)if(!v)p.delete(k);window.history.replaceState(null,'',location.pathname+(p.size?'?'+p:''));if(focus)rows.focus();
+   if(!data.records.length)rows.append(node('h2',_householdText_pantry_priority_js("Keine passende Charge")),node('p',_householdText_pantry_priority_js("Keine aktiven Produkte und Lagerorte mit positivem Bestand für diese Auswahl. Filter ändern oder einen Zugang im Bestand buchen.")));prev.hidden=!trail.length;next.hidden=!following;$('#priority-status').textContent=(data.records.length===1?_householdText_pantry_priority_js("1 Charge auf dieser Seite · Stand "):data.records.length+_householdText_pantry_priority_js(" Chargen auf dieser Seite · Stand "))+date(data.today)+(globalThis.HouseholdZone?.suffix(data.timezone,' (',')')??' ('+data.timezone+')')+'.'+(following?_householdText_pantry_priority_js(" Weitere Chargen sind verfügbar."):_householdText_pantry_priority_js(" Ende der Auswahl."));const p=new URLSearchParams(filters);for(const[k,v]of p)if(!v)p.delete(k);window.history.replaceState(null,'',location.pathname+(p.size?'?'+p:''));if(focus)rows.focus();
   }catch(e){const n=$('#priority-error');n.textContent=e.message+_householdText_pantry_priority_js(" Die bisherige Anzeige und Filtereingaben bleiben erhalten. Erneut laden startet die Auswahl neu.");n.hidden=false;n.focus();$('#priority-status').textContent=_householdText_pantry_priority_js("Aktualisierung fehlgeschlagen; die bisherige Anzeige ist möglicherweise veraltet.");prev.hidden=next.hidden=true;}
   finally{busy=false;entries.forEach(entry=>paint(entry));rows.removeAttribute('aria-busy');prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=false;}
  }
@@ -114,6 +114,8 @@ if(typeof document!=='undefined')(()=>{
  const free=entry=>!entry.write&&!entry.locked;
  function measure(quantity,code){
   const shown=qty(quantity);
+  // English has a word of its own for a single piece, and only the whole text tells it from "Stück" for several.
+  if(shown==='1'&&code==='piece')return tr('1 Stück');
   return shown+' '+(code==='portion'&&shown==='1'?tr('Portion'):unit(code));
  }
  function control(text,kind,handler){
@@ -328,35 +330,22 @@ if(typeof document!=='undefined')(()=>{
   const now=measure(lot.stock,lot.unit);
   say(entry,open?tr('Es wurde nichts gebucht. Bestand jetzt: %s.',now):tr('Bestand jetzt: %s.',now),open);
  }
+ // One answer settles the booking or leaves it open, because between two anything may change: who is signed in, the pantry,
+ // the lot. It names the member and the household whose receipts were searched, the lot or that there is none any more, and
+ // the module generation. A 404 settles nothing: a pantry that is switched off gives it to every lot, and a proxy to
+ // everything while the server restarts. Nor does a server of an older release, as after a rollback: it names nobody.
  async function reread(entry){
   entry.reading=true;wait(entry);
-  let current=null,trouble=tr('Bestand konnte nicht geladen werden.');
-  try{
-   // A conflict that names no lot may also come from an older module generation, so both are read again. The lot is gone
-   // only if the server answers otherwise and the pantry is on: while the server restarts, a proxy may say 404 to
-   // everything, and a pantry that is switched off says it to every lot.
-   const missing=error=>{if(error.message==='404')return null;throw error;};
-   // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab. Each of
-   // the two answers names the member it was given to, because that can happen between them as well.
-   const {user:member,household}=document.body.dataset,own=(mine,answer)=>{if(mine)return answer;trouble=tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.');throw Error();};
-   const look=()=>read(view(entry)+'?request_key='+entry.key).then(found=>own(!found.member||found.member===member,found)).catch(missing);
-   const pantry=()=>read('/api/v1/core/bootstrap').then(({user,states})=>own(user.id===member&&user.household_id===household,states.pantry));
-   let [found,state]=await Promise.all([look(),pantry()]),gone=false;
-   if(!found&&state.state==='enabled'){
-    // The pantry may have been switched on between the two answers. So the lot has to be missing once more between two
-    // answers that name the same version: every switch raises it.
-    const {version}=state;found=await look();state=await pantry();
-    gone=!found&&state.state==='enabled'&&state.version===version;
-   }
-   entry.gone=gone;current={...found,generation:state.generation};
-  }catch{entry.gone=false;}
+  const {member,household,lot,receipt,generation:current}=await read(view(entry)+'?request_key='+entry.key).catch(()=>null)||{};
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
   if(entries.get(entry.lot.id)!==entry)return;
-  if(current){generation=current.generation;outdated=false;}
-  // A server of an older release, as after a rollback, says nothing about the receipt. Then the question stays open.
-  if(current?.receipt===undefined){add(entry,trouble);return;}
-  settle(entry,current.lot,current.receipt);
+  // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab.
+  const {dataset}=document.body,mine=member===dataset.user&&household===dataset.household;
+  if(mine){generation=current;outdated=false;}
+  entry.gone=mine&&!lot;
+  if(mine&&lot)settle(entry,lot,receipt);
+  else add(entry,mine||!member?tr('Bestand konnte nicht geladen werden.'):tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.'));
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){

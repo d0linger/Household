@@ -60,7 +60,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
     const day=days[name]=ahead(distance),lot=await create('lots',{product_id:product.id,location_id:location.id,received_on:'2026-10-01',best_before_on:day,notes:labels[name]||'Fall '+name});
     await create('stock_movements',{lot_id:lot.id,quantity_delta:'500',reason:'receive'});lots[name]=lot.id;dates[name]=day.split('-').reverse().join('.');
    }
-   return {product:product.id,name:'Direktverbrauch '+suffix,place:'Kühlschrank '+suffix,lots,days,dates};
+   const eggs=await create('products',{name:'Eier '+suffix,unit_code:'piece'}),pair=await create('lots',{product_id:eggs.id,location_id:location.id,received_on:'2026-10-01',best_before_on:ahead(20),notes:'Zwei Stück'});
+   await create('stock_movements',{lot_id:pair.id,quantity_delta:'2',reason:'receive'});lots.pair=pair.id;
+   return {product:product.id,eggs:eggs.id,name:'Direktverbrauch '+suffix,place:'Kühlschrank '+suffix,lots,days,dates};
   },fixture);
   const list=base+'/m/pantry/priority?product='+direct.product,bookings=[];
   const url=name=>base+'/api/v1/pantry/lots/'+direct.lots[name]+'/consume',sent=name=>bookings.filter(booking=>booking.url===url(name));
@@ -72,7 +74,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const focused=(name,kind)=>control(name,kind).evaluate(node=>node===document.activeElement),serverStock=name=>page.evaluate(async lid=>(await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json())).lot.stock,direct.lots[name]);
   const openList=async()=>{await page.goto(list);await row('offline').waitFor();await page.locator('[name=product][data-reference-state=ready]').waitFor();},afterGuard=()=>page.waitForTimeout(450);
   // The row names its open request when it reads the lot again, so the address may end with that key.
-  const answerOnce=(name,handler)=>page.route(url(name)+'*',handler,{times:1}),loseAnswer=name=>answerOnce(name,async route=>{await route.fetch();await route.abort();}),missing=async name=>{for(let look=0;look<2;look++)await answerOnce(name,refuse(404));},slowAnswer=name=>answerOnce(name,async route=>{const response=await route.fetch();await afterGuard();await route.fulfill({response});});
+  const answerOnce=(name,handler)=>page.route(url(name)+'*',handler,{times:1}),loseAnswer=name=>answerOnce(name,async route=>{await route.fetch();await route.abort();}),slowAnswer=name=>answerOnce(name,async route=>{const response=await route.fetch();await afterGuard();await route.fulfill({response});});
+  // What the server says about a lot that there is none of, and a real answer that is changed on its way.
+  const stranger='00000000-0000-4000-8000-000000000000',missing=name=>answerOnce(name,async route=>route.fulfill({response:await route.fetch({url:route.request().url().replace(direct.lots[name],stranger)})}));
+  const altered=(name,change)=>answerOnce(name,async route=>{const response=await route.fetch();await route.fulfill({response,json:change(await response.json())});});
   // What another member does meanwhile, from the facts they see.
   const elsewhere=(name,detail)=>page.evaluate(async({lid,generation,detail})=>{
    const view=await fetch('/api/v1/pantry/lots/'+lid+'/consume').then(r=>r.json()),{lot}=view,body={generation,action:'consume',mode:'amount',quantity:'',pack_id:'',pack_version:0,lot_version:lot.version,product_version:lot.product_version,location_version:lot.location_version,movement_count:lot.movement_count,balance:lot.stock,...detail};
@@ -142,17 +147,16 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await answerOnce('refused',refuse(403));await press('refused','retry');await says('refused',unclear+' Keine Berechtigung.');
   must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'A refused repeat proves nothing and keeps the choices locked');
   await page.locator('#priority-refresh').click();await says('refused',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('refused','reload'),'A booking that is still open after a refused repeat holds the list as well');
-  // Somebody else has signed in in another tab. That session finds no receipt of this member's request, which proves nothing,
-  // and it may have given only one of the two answers: first the one about the lot, later the one about the pantry.
-  const stranger='00000000-0000-4000-8000-000000000000',foreign=unclear+' Keine Berechtigung. Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.',untouched=async()=>await control('refused','half').isDisabled()&&await focused('refused','reload');
-  await afterGuard();await answerOnce('refused',async route=>{const found=await (await route.fetch()).json();await route.fulfill({json:{...found,receipt:null,member:stranger}});});
-  await press('refused','reload');await says('refused',foreign);must(await untouched(),'Receipts searched for another member do not settle the booking');
+  // Somebody else has signed in in another tab. That session finds no receipt of this member's request, and in another
+  // household not even the lot. Neither says anything about the booking, so it goes on holding the list.
+  for(const [who,change] of [['member',{member:stranger}],['household',{household:stranger,lot:null,generation:999999}]]){
+   await afterGuard();await altered('refused',found=>({...found,receipt:null,...change}));await press('refused','reload');await says('refused',unclear+' Keine Berechtigung. Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.');
+   await page.locator('#priority-refresh').click();await says('refused',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');
+   must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'An answer given to another '+who+' does not settle the booking');
+  }
   await afterGuard();await answerOnce('refused',refuse(500));await press('refused','reload');await says('refused',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');must(await control('refused','half').isDisabled(),'Reading the stock in vain keeps the warning and the lock');
-  const other=await page.evaluate(()=>fetch('/api/v1/core/bootstrap').then(r=>r.json()));other.user.id=stranger;await page.route('**/api/v1/core/bootstrap',route=>route.fulfill({json:other}),{times:1});
-  await afterGuard();await press('refused','reload');await says('refused',foreign);must(await untouched(),'Another member who is signed in by now does not settle the booking');
-  // The pantry is switched on again while the stock is read: the lot is still missing in one answer, and the other says that the pantry is on.
-  await afterGuard();await answerOnce('refused',refuse(404));await press('refused','reload');await says('refused','250 g verbraucht. Bestand jetzt: 250 g.');
-  must(await stock('refused')==='250 g'&&await focused('refused','undo')&&sent('refused').length===2,'The receipt of the open booking comes with the current stock and settles it, also when the lot was missing for a moment');
+  await afterGuard();await press('refused','reload');await says('refused','250 g verbraucht. Bestand jetzt: 250 g.');
+  must(await stock('refused')==='250 g'&&await focused('refused','undo')&&sent('refused').length===2,'The receipt of the open booking comes with the current stock and settles it');
   // The same for an undo: one is stored and only its answer is lost, the next one never arrives.
   const refusedRepeat=async(name,outcome)=>{await says(name,unclear);await afterGuard();await answerOnce(name,refuse(403));await press(name,'retry');await says(name,unclear+' Keine Berechtigung.');await afterGuard();await press(name,'reload');await says(name,outcome);await afterGuard();};
   await afterGuard();await loseAnswer('refused');await press('refused','undo');await refusedRepeat('refused','Rückgängig gemacht. Bestand jetzt: 500 g.');
@@ -169,16 +173,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await reloadList();must(await stock('refused')==='250 g'&&await row('refused').locator('.pantry-quick-outcome').isHidden(),'Once every booking is settled the list loads again');
 
   await loseAnswer('gone');await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await answerOnce('gone',refuse(403));await press('gone','retry');await says('gone',unclear+' Keine Berechtigung.');
-  // While the server restarts, a proxy may say 404 to everything. That says nothing about the lot.
-  await afterGuard();await answerOnce('gone',refuse(404));await page.route('**/api/v1/core/bootstrap',refuse(404),{times:1});await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
-  await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('gone','reload'),'A server that answers nothing does not let an open booking go');
-  // A pantry that is switched off says 404 to every lot, while the server goes on answering.
-  await afterGuard();const off=await page.evaluate(()=>fetch('/api/v1/core/bootstrap').then(r=>r.json()));off.states.pantry.state='disabled';await answerOnce('gone',refuse(404));await page.route('**/api/v1/core/bootstrap',route=>route.fulfill({json:off}),{times:1});await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
-  await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('gone','reload'),'A pantry that is switched off does not let an open booking go');
-  // Switched off and on again between the two looks, its version tells.
-  const on=await page.evaluate(()=>fetch('/api/v1/core/bootstrap').then(r=>r.json())),{version}=on.states.pantry;let looks=0;const switched=route=>{on.states.pantry.version=version+2*looks++;return route.fulfill({json:on});};
-  await afterGuard();await missing('gone');await page.route('**/api/v1/core/bootstrap',switched);await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');await page.unroute('**/api/v1/core/bootstrap',switched);
-  await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(looks===2&&await focused('gone','reload'),'A pantry switched off and on again while the lot is read does not let an open booking go');
+  // A pantry that is switched off says 404 to every lot, and while the server restarts a proxy may say it to everything.
+  await afterGuard();await answerOnce('gone',refuse(404));await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
+  await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('gone','reload'),'A 404 does not let an open booking go');
   await afterGuard();await missing('gone');await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
   await reloadList();must(await stock('gone')==='250 g','A lot that is not found any more does not hold the list for good');
 
@@ -260,8 +257,8 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
   must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day by the server\'s clock and leads a lot past its date to the review');
   await press('late','toggle');must(await says('late',unclear+' Keine Berechtigung.').then(()=>true)&&await control('late','toggle').isHidden()&&await focused('late','reload'),'A date that passes meanwhile does not drop the warning of a refused repeat');
-  // A server of an older release, as after a rollback, sends the lot without a word about the receipt.
-  let said;await answerOnce('late',async route=>{const response=await route.fetch(),{receipt,...json}=await response.json();said=receipt;await route.fulfill({response,json});});
+  // A server of an older release, as after a rollback, sends the lot without a word about the receipt or about whose it looked for.
+  let said;await altered('late',({receipt,member,household,generation,...older})=>{said=receipt;return older;});
   await press('late','reload');await says('late',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');must(said===null&&await control('late','reload').isVisible(),'A server that is silent about the receipt does not settle the booking');
   await afterGuard();await press('late','reload');await says('late','Es wurde nichts gebucht. Bestand jetzt: 500 g.');must(await control('late','toggle').isHidden(),'The booking is still settled there, and a new one is left to the review');
   await press('undone','toggle');must(await says('undone',unclear).then(()=>true)&&await control('undone','toggle').isHidden()&&await focused('undone','retry'),'A date that passes meanwhile does not drop an undo whose outcome is open');
@@ -278,22 +275,28 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(await pastRow.locator('[data-quick=toggle]').isHidden()&&await pastRow.getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await pastRow.getByRole('link',{name:'Charge auswählen und Verbrauch prüfen'}).isVisible(),'A lot past its date offers the reviewed way and the loss, no direct consumption');
   await undated.locator('[data-quick=toggle]').click();must(await undated.locator('[data-quick=all]').innerText()==='Alles, 0,000001 kg'&&await undated.locator('[data-quick=half]').isHidden(),'Half is left out where it is no exact amount');
 
-  const editPage=(from,to)=>page.route(list,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
+  const editPage=(from,to,address=list)=>page.route(address,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
   const openOutdated=async()=>{await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();},outdated=async()=>{await openOutdated();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();};
   await outdated();
   must((await row('all').locator('.pantry-quick-outcome .row-status').innerText()).startsWith('Nicht gespeichert. ')&&await control('all','half').isDisabled(),'A conflict that names no lot asks for the current stock first');
   await press('all','reload');await says('all','Bestand jetzt: 500 g.');await afterGuard();
   await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation');
   // The server's own words ask to load again, so loading the list has to help as well. A reading that began before hangs and carries an older generation.
-  let release;const held=new Promise(resolve=>{release=resolve;}),bootstrap='**/api/v1/core/bootstrap';
-  await outdated();await page.route(bootstrap,async route=>{const response=await route.fetch(),json=await response.json();json.states.pantry.generation=999999;await held;await route.fulfill({response,json});},{times:1});
+  let release;const held=new Promise(resolve=>{release=resolve;});
+  await outdated();await answerOnce('all',async route=>{const response=await route.fetch(),json={...await response.json(),generation:999999};await held;await route.fulfill({response,json});});
   await press('all','reload');await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','Loading the list again after such a conflict brings the current module generation too');
-  const arrived=page.waitForResponse(bootstrap);release();await arrived;await afterGuard();
+  const arrived=page.waitForResponse(response=>response.url().startsWith(url('all')+'?'));release();await arrived;await afterGuard();
   await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','A late answer for a row that is gone does not turn the module generation back');
   // Restored data can miss a lot and carry a new generation at once. What was read about the module counts even without the lot.
   await openOutdated();await answerOnce('gone',route=>route.abort());await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await press('gone','retry');await control('gone','reload').waitFor();
   await afterGuard();await missing('gone');await press('gone','reload');await row('gone').getByText(/Bestand konnte nicht geladen werden\.$/).waitFor();
   await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','A lot that is gone does not keep an outdated module generation on the page');
+
+  // English tells one piece and one batch from several. The page gets the language and its texts here, because the setting
+  // belongs to the account, which other checks use as well.
+  const eggs=base+'/m/pantry/priority?product='+direct.eggs;await page.addInitScript({path:path.join(workspace,'internal/web/static/i18n-catalog.js')});await editPage(/<html lang="de[^"]*"/,'<html lang="en-GB"',eggs);await page.goto(eggs);await row('pair').waitFor();await press('pair','toggle');
+  must(await control('pair','all').innerText()==='All, 2 pieces'&&await control('pair','half').innerText()==='Half, 1 piece'&&(await page.locator('#priority-status').innerText()).startsWith('1 batch on this page · as of '),'In English the choices name one piece and several, and the list one batch');
+  await press('pair','half');await says('pair','1 piece used. Stock afterwards: 1 piece.');must(await stock('pair')==='1 piece'&&await control('pair','half').isHidden()&&await serverStock('pair')==='1.000000','In English the outcome names the piece as well');
 
   await editPage(/data-writable="true"/,'data-writable="false"');await openList();must(await page.locator('[data-quick]').count()===0&&await row('twice').getByRole('link').count()===3,'A reader keeps the links and gets no booking control');
 

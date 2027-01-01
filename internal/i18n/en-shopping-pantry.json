@@ -142,6 +142,8 @@
   ". Wird nicht auf Artikel verteilt.": ". Not distributed across items.",
   "/1.000 Artikel · ": "/1,000 items · ",
   "/10 Listen · ": "/10 lists · ",
+  "1 Charge auf dieser Seite · Stand ": "1 batch on this page · as of ",
+  "1 Stück": "1 piece",
   "1 bis 64 sichtbare ASCII-Zeichen ohne Leerzeichen eingeben.": "Enter 1 to 64 visible ASCII characters without spaces.",
   "1 bis 64 sichtbare ASCII-Zeichen ohne Leerzeichen erforderlich.": "1 to 64 visible ASCII characters without spaces required.",
   "1 bis 64 sichtbare ASCII-Zeichen ohne Leerzeichen. Führende Nullen und Groß-/Kleinschreibung bleiben erhalten; interne Codes sind möglich.": "1 to 64 visible ASCII characters without spaces. Leading zeros and letter case are preserved; internal codes are allowed.",
