@@ -1,6 +1,26 @@
 package store
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// A receipt keeps the hash of its request. The reviewed form sends no mark for a direct booking, so its requests must
+// stay as they were before there was one, or a repeat across an update would count as another request.
+func TestPantryReviewedRequestKeepsItsHash(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		direct bool
+	}{{"reviewed", false}, {"direct", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(PantryStockInput{Action: "consume", Direct: tc.direct})
+			if err != nil || strings.Contains(string(encoded), `"direct"`) != tc.direct {
+				t.Fatal(string(encoded), err)
+			}
+		})
+	}
+}
 
 func TestPantryConsumptionExactReview(t *testing.T) {
 	for _, tc := range []struct {

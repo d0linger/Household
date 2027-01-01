@@ -54,7 +54,7 @@ func (s *Store) MutatePantryStock(ctx context.Context, id auth.Identity, lid, ke
 		return nil, err
 	}
 	hash := sha256.Sum256(encoded)
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", id.HouseholdID+id.UserID+"pantry-stock"+key); err != nil {
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", pantryRequestLock(id, key)); err != nil {
 		return nil, err
 	}
 	var priorHash, prior []byte
@@ -83,6 +83,11 @@ func (s *Store) MutatePantryStock(ctx context.Context, id auth.Identity, lid, ke
 	if in.Action == "consume" {
 		if lot["product_archived"] == true || lot["location_archived"] == true {
 			return nil, Invalid{"Produkt oder Lagerort ist archiviert. Aktive Charge auswählen."}
+		}
+		if in.Direct {
+			if err = pantryDirectDate(ctx, tx, id, lot); err != nil {
+				return nil, err
+			}
 		}
 		pack, err = pantryConsumptionPack(ctx, tx, id, lot, in)
 		if err != nil {
@@ -150,6 +155,27 @@ func (s *Store) MutatePantryStock(ctx context.Context, id auth.Identity, lid, ke
 		return nil, shoppingContention(err)
 	}
 	return result, nil
+}
+
+// pantryRequestLock names the advisory lock a stock request holds from before its receipt is looked up until it ends.
+func pantryRequestLock(id auth.Identity, key string) string {
+	return id.HouseholdID + id.UserID + "pantry-stock" + key
+}
+
+// pantryDirectDate refuses a direct consumption of a lot that is past one of its dates; the reviewed form stays open to
+// it. The household's day is read once the lot is locked, so neither the page's clock nor a wait for the lock decides it.
+// The refusal names that day, which tells the row why it was refused.
+func pantryDirectDate(ctx context.Context, tx pgx.Tx, id auth.Identity, lot Record) error {
+	var today string
+	if err := tx.QueryRow(ctx, "SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text FROM core.households WHERE id=$1", id.HouseholdID).Scan(&today); err != nil {
+		return err
+	}
+	// The priority date is the earliest of the lot's dates.
+	if earliest := String(lot["priority_date"]); earliest == "" || earliest >= today {
+		return nil
+	}
+	lot["today"] = today
+	return PantryStockConflict{Message: "Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.", Current: lot}
 }
 
 func pantryConsumptionPack(ctx context.Context, tx pgx.Tx, id auth.Identity, lot Record, in PantryStockInput) (Record, error) {

@@ -81,7 +81,7 @@ func TestPantryDailyConfigurationBoundaries(t *testing.T) {
 			t.Fatal("direct SQL guard bypass", sql)
 		}
 	}
-	view, err := f.app.Store.PantryConsumptionView(f.ctx, f.identity, store.String(lot["id"]))
+	view, err := f.app.Store.PantryConsumptionView(f.ctx, f.identity, store.String(lot["id"]), "")
 	if err != nil || len(view["packs"].([]any)) != 50 || len(view["barcodes"].([]any)) != 100 {
 		t.Fatal("at-limit review was truncated or rejected", view, err)
 	}

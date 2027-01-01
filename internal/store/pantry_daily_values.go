@@ -21,6 +21,9 @@ type PantryStockInput struct {
 	PackID          string `json:"pack_id"`
 	PackVersion     int64  `json:"pack_version"`
 	MovementID      string `json:"movement_id"`
+	// Direct marks a consumption that the priority list books without the reviewed form. It is left out when false, so a
+	// reviewed request keeps the hash its receipt was stored with.
+	Direct bool `json:"direct,omitempty"`
 }
 
 type PantryStockConflict struct {

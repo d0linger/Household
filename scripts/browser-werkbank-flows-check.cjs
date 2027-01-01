@@ -1116,7 +1116,7 @@ async function checkZoneCopy(page) {
   const household = await page.evaluate(() => fetch('/api/v1/core/today').then(response => response.json()).then(data => String(data.timezone || '')));
   must(/^[A-Za-z]+\/[A-Za-z_]+/.test(household), 'Today names the household zone: ' + household);
   const elsewhere = household === 'America/New_York' ? 'Asia/Tokyo' : 'America/New_York', state = await page.context().storageState();
-  const pages = [['/m/chores/workspace/today', '#chores-context', '^(Fällige Aufgaben|Due chores)'], ['/m/pantry/priority', '#priority-status', '(Chargen auf dieser Seite|on this page)'], ['/m/fuel/overview', '#fuel-overview-status', '(Fahrzeuge|vehicles) · (Stand|As of)']];
+  const pages = [['/m/chores/workspace/today', '#chores-context', '^(Fällige Aufgaben|Due chores)'], ['/m/pantry/priority', '#priority-status', '(Chargen? auf dieser Seite|on this page)'], ['/m/fuel/overview', '#fuel-overview-status', '(Fahrzeuge|vehicles) · (Stand|As of)']];
   for (const [device, named, locale, viewport] of [[household, false, 'de', desktop], [elsewhere, true, 'en', phone]]) {
     const context = await page.context().browser().newContext({viewport, colorScheme: 'light', serviceWorkers: 'block', timezoneId: device, storageState: state});
     await context.route('**/*', route => {
