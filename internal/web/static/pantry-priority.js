@@ -272,8 +272,9 @@ if(typeof document!=='undefined')(()=>{
   fetch(view(entry),{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
    .then(async response=>{let data=null;try{data=await response.json();}catch{}return [response.redirected?401:response.status,data];},()=>[0,null])
    .then(async([status,data])=>{
-    // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as well.
-    const lot=write.unsure&&quick.verdict(write,status,data)==='saved'?await read(view(entry)).then(({lot})=>lot,()=>null):null;
+    // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as
+    // well; where that fails, the receipt has to do.
+    const lot=write.unsure&&quick.verdict(write,status,data)==='saved'?await read(view(entry)).then(({lot})=>lot).catch(()=>null):null;
     answer(entry,write,status,data,lot);
    });
  }

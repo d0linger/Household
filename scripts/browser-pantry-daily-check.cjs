@@ -132,7 +132,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await press('own','toggle');const own=sent('own').length;await page.evaluate(half=>{document.querySelector('#priority-refresh').click();document.querySelector(half).click();},'[data-lot="'+direct.lots.own+'"] [data-quick=half]');
   await afterGuard();must(sent('own').length===own&&await control('own','half').isEnabled(),'A double tap on "Erneut laden" books nothing in another row');
   const leaving=page.waitForEvent('dialog'),left=row('lost').getByRole('link',{name:'Charge bearbeiten'}).click({noWaitAfter:true});const question=await leaving;must(question.type()==='beforeunload','Leaving with an open booking asks first');await question.dismiss();await left;
-  await press('lost','retry');await says('lost','250 g verbraucht. Bestand danach: 250 g.');const [first,second]=sent('lost');
+  // The repeat settles the booking even where the lot cannot be read afterwards.
+  const unread=route=>route.request().method()==='GET'?route.abort():route.fallback();await page.route(url('lost'),unread);
+  await press('lost','retry');await says('lost','250 g verbraucht. Bestand danach: 250 g.');await page.unroute(url('lost'),unread);const [first,second]=sent('lost');
   must(sent('lost').length===2&&first.key===second.key&&first.body===second.body&&await serverStock('lost')==='250.000000','The resend carries the same key and body and is booked once');
 
   await afterGuard();await loseAnswer('refused');await press('refused','half');await says('refused',unclear);await afterGuard();
