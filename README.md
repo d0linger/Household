@@ -66,8 +66,9 @@ data, and Docker Compose runs it. One installation serves one household.
 - **Pantry:** "Use first" lists the batches by the date they should be used. "Use" opens
   the amounts right in the row: "All, 500 g", "Half, 250 g" or your own. The app posts it
   at once, and the same row lets you undo it.
-- **Refuelling:** a single vehicle and its odometer are already selected. Enter two of
-  quantity, unit price and amount, and the app shows the third with its rounding.
+- **Refuelling:** your only vehicle is already selected, and so is its odometer when it is
+  clear which one counts on that date. Enter two of quantity, unit price and amount, and
+  the app shows the third with its rounding.
 - **Review slips:** saving a refuelling, finishing a purchase and finishing cooking first
   list what will be saved. If the connection drops, the slip says "Outcome unclear" and
   lets you repeat the same submission. It is never booked twice.
@@ -416,14 +417,17 @@ This runs your own build of a branch instead of the published image. Set
 another folder name starts a second, empty installation.
 
 ```sh
-docker compose run --rm --no-deps backup backup                 # backup with the old version
-docker compose run --rm --no-deps backup restore-check latest   # and prove that it restores
-docker tag household:local household:previous                   # keep the old image for rollback
-git pull --ff-only
-docker build --target ocr --build-arg HOUSEHOLD_COMMIT=$(git rev-parse HEAD) -t household:local .
+docker compose run --rm --no-deps backup backup &&                 # backup with the old version
+docker compose run --rm --no-deps backup restore-check latest &&   # and prove that it restores
+docker tag household:local household:previous &&                   # keep the old image for rollback
+git pull --ff-only &&
+docker build --target ocr --build-arg HOUSEHOLD_COMMIT=$(git rev-parse HEAD) -t household:local . &&
 docker compose up -d
 docker compose exec app household healthcheck
 ```
+
+The `&&` stops the update at the first command that fails. Without a proven backup and the
+new code, nothing is built and no migration runs.
 
 The first time, take and check the backup before you change `HOUSEHOLD_IMAGE`, and skip
 `docker tag` because there is no `household:local` yet. The database, uploads and

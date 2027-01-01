@@ -4858,6 +4858,11 @@ The branch was merged with `dev` at 9a8fe9f and every statement of the new passa
 
 The screenshots still fit: between 8d224ac and 9a8fe9f only the pantry's priority list, the push settings and the offline shopping copy changed in the interface, and none of them is pictured.
 
+A Gemini review of 667ee08 found nothing. A local CodeRabbit deep review of the same commit found two points, both corrected:
+
+- The commands for updating from a checkout went on after a failed backup or restore check, so migrations could have run without a proven way back. They are now one chain that stops at the first failure. Its shell syntax was checked; the chain itself was not run.
+- The README promised a selected odometer in every case. The app selects one only when it is clear which one counts on that date.
+
 ## Werkbank redesign: round 59, push device removal and the full browser suite (2026-12-30)
 
 CI on 8d224ac (round 58) passed every hosted check: 34 passed, and the CodeRabbit context was skipped, as on every head of #67. The Browser baseline job ran the Werkbank check with 476 checks and 56 axe scans and the flows check with 374 checks and 32 axe scans, the Today conflict step included.
