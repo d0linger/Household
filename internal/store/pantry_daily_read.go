@@ -84,7 +84,7 @@ func (s *Store) PantryLotState(ctx context.Context, id auth.Identity, lid string
 // One statement supplies a consistent bounded review; full history remains in
 // the journal. Operation summaries never load their complete stored responses.
 // A member who got no usable answer names the key of that request: the same
-// statement then brings its stored receipt, or none when nothing was booked.
+// statement then brings its stored receipt, or none when nothing is booked so far.
 // A lot that does not exist is an answer then as well, not an error.
 func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid, requestKey string) (Record, error) {
 	if !value.ValidUUID(lid) {

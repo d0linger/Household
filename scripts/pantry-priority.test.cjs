@@ -97,3 +97,14 @@ test('a refused repeat settles the first send only where the server has looked f
  for(const [facts,verdict] of [[{},'changed'],[{today:'2027-01-11'},'past'],[{existing_reversal_id:saved.movement_id},'reversed']])assert.equal(quick.verdict(repeat,409,{error:'x',current:{...current,...facts}}),verdict,'The lot is read after the receipt was looked for');
  for(const [status,data] of [[401,null],[403,{error:'x'}],[404,{error:'x'}],[409,{error:'x'}],[409,{error:'x',current:null}],[422,{error:'x'}]])assert.equal(quick.verdict(repeat,status,data),'locked',String(status));
 });
+test('without a receipt only a lot that has moved on proves that a request is never booked',()=>{
+ const asked=quick.body(lot(),7,'consume',{mode:'half',quantity:'',pack_id:'',pack_version:0,direct:true});
+ assert.equal(quick.overtaken(asked,lot(),7),false,'The request still fits the lot and may be on its way');
+ assert.equal(quick.overtaken(asked,lot({stock:'250.000000'}),7),false,'The stock alone proves nothing');
+ for(const fact of ['version','product_version','location_version','movement_count']){
+  assert.equal(quick.overtaken(asked,lot({[fact]:lot()[fact]+1}),7),true,fact);
+  assert.equal(quick.overtaken(asked,lot({[fact]:lot()[fact]-1}),7),false,fact+' may still grow to the one that the request names');
+ }
+ assert.equal(quick.overtaken(asked,lot(),8),true,'A newer module generation');
+ assert.equal(quick.overtaken(quick.body(lot(),7,'undo',{movement_id:saved.movement_id}),lot({movement_count:3}),7),true,'The same for an undo');
+});

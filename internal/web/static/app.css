@@ -160,7 +160,7 @@ input:not([type=checkbox]),select,textarea{border-color:var(--control-border)}in
 .pantry-quick-own label{flex:0 1 12rem;margin:0}
 .pantry-quick-own>p{flex:1 1 100%}
 .pantry-quick-outcome{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
-@media(max-width:760px){.pantry-quick-row{grid-template-columns:minmax(0,1fr)}.pantry-quick-row>button{grid-column:1}.pantry-quick-choices>*{flex:1 1 9rem}.pantry-quick-own label{flex:1 1 7rem}.pantry-quick-own>button{flex:1 1 auto}}
+@media(max-width:760px){.pantry-quick-row{grid-template-columns:minmax(0,1fr)}.pantry-quick-row>button{grid-column:1}.pantry-quick-choices>*{flex:1 1 9rem}.pantry-quick-own>label,.pantry-quick-own>button{flex:1 1 100%}}
 /* Ingredient identity and read-only comparison extend the established row UI. */
 .ingredient-comparison-row{padding-block:var(--space-4);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .ingredient-comparison-row h3{margin-top:0}
