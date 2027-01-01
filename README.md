@@ -63,12 +63,14 @@ data, and Docker Compose runs it. One installation serves one household.
 - **Cooking:** the current step is set in large type, with its timer and the
   ingredient checklist. Finishing books nothing in the pantry; stock use is a
   separate review.
+- **Pantry:** "Use first" lists the batches by the date they should be used. "Use" opens
+  the amounts right in the row: "All, 500 g", "Half, 250 g" or your own. The app posts it
+  at once, and the same row lets you undo it.
 - **Refuelling:** a single vehicle and its odometer are already selected. Enter two of
   quantity, unit price and amount, and the app shows the third with its rounding.
-- **Review slips:** saving a refuelling, finishing a purchase, finishing cooking and
-  booking consumption first list what will be saved. If the connection drops, the slip
-  says "Outcome unclear" and lets you repeat the same submission. It is never booked
-  twice.
+- **Review slips:** saving a refuelling, finishing a purchase and finishing cooking first
+  list what will be saved. If the connection drops, the slip says "Outcome unclear" and
+  lets you repeat the same submission. It is never booked twice.
 
 ## Modules
 
@@ -99,9 +101,9 @@ handoff is optional.
 
 - **Navigation:** members order their own module navigation. On phones, swipe the
   bottom rail for more modules and expand the section menu for secondary views.
-- **Appearance:** Warm Midnight and Pink families, each with Light, Dark and System
-  appearance, chosen at the top of the account menu. Settings and security use the dark
-  Midnight Atlas palette; the account menu stays plum/copper. See the
+- **Appearance:** Warm Midnight and Pink families, each with Light, Dark and Automatic
+  appearance, chosen at the top of the account menu. Settings and security always use
+  the dark Midnight Atlas palette; the account menu keeps its plum background. See the
   [design system](DESIGN.md), the [rollout checklist](docs/warm-midnight-rollout.md) and
   the [visual review](docs/visual-fidelity.md).
 - **Logo:** each browser shows one of four marks, picked at random. Installed app icons
@@ -254,7 +256,7 @@ To keep the repository password in a file:
 
 Administrators manage backups in the app under **Settings → Backup**: the health
 of the local and offsite targets, the last restore test, the newest 120 restore
-points and the history of requested and scheduled work. Buttons there *request* work; the
+points and the latest requested and scheduled work. Buttons there *request* work; the
 `backup` service claims each request and checks it again with its own privileges.
 
 - **What a backup file holds:** by default, a PostgreSQL dump, uploaded files, a
@@ -321,8 +323,9 @@ checksum-checked, forward-only and versioned per schema.
 - Read the release notes first and keep the last verified backup until the new
   version runs. To control updates exactly, pin the image by digest:
   `HOUSEHOLD_IMAGE=ghcr.io/d0linger/household@sha256:…`.
-- Update `app` and `backup` together, as the commands above do. They share the locks
-  that keep files and tables in place while a backup copies them.
+- Update `app` and `backup` together, as the commands above do. They share the lock that
+  keeps uploaded files in place while a backup copies them, and an older `backup` beside
+  a migrated database makes backups that fail their restore check.
 - For incompatible maintenance, follow the
   [upgrade and rollback procedure](docs/operations.md#upgrades-and-rollback): take
   a final backup with the old release, verify it, and migrate a restored copy with
@@ -409,7 +412,8 @@ running app.
 
 This runs your own build of a branch instead of the published image. Set
 `HOUSEHOLD_IMAGE=household:local` in `.env` once, then run in the checkout that holds
-`.env`:
+`.env`. Compose names containers and volumes after the folder, so a checkout under
+another folder name starts a second, empty installation.
 
 ```sh
 docker compose run --rm --no-deps backup backup                 # backup with the old version
@@ -421,13 +425,16 @@ docker compose up -d
 docker compose exec app household healthcheck
 ```
 
-The first time, take the backup before you change `HOUSEHOLD_IMAGE`, and skip
+The first time, take and check the backup before you change `HOUSEHOLD_IMAGE`, and skip
 `docker tag` because there is no `household:local` yet. The database, uploads and
-backups live in named volumes and `.env` stays as it is.
+backups live in named volumes and `.env` stays as it is. The last command reports the
+app as unavailable until the migrations and its first self-check are through; repeat it
+after a few seconds.
 
 Migrations run at start, so read [Upgrades](#upgrades) before going back to
-`household:previous`. An open browser keeps the old interface until you accept the
-update it offers or close every Household window.
+`household:previous`. A page that is already open keeps the old interface until you
+reload it. "Load now" in the update notice also renews the parts the browser keeps for
+offline use.
 
 ### CI and releases
 

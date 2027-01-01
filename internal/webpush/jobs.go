@@ -13,6 +13,7 @@ import (
 	"household/internal/value"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type sendClaim struct {
@@ -234,9 +235,16 @@ func (s *Service) finishAttempt(ctx context.Context, claim sendClaim, result out
 	}
 	if result.code == "connection_expired" {
 		// An old HTTP result must never disable a newly registered replacement.
-		if _, err = tx.Exec(ctx, `UPDATE core.push_subscriptions SET disabled_at=coalesce(disabled_at,clock_timestamp())
- WHERE id=$1 AND household_id=$2 AND user_id=$3 AND endpoint_hash=$4 AND encrypted_subscription=$5 AND encryption_format=$6 AND encryption_key_id=$7`, claim.row.id, claim.row.household, claim.row.user, claim.row.hash, claim.row.cipher, claim.row.format, claim.row.keyID); err != nil {
+		var tag pgconn.CommandTag
+		tag, err = tx.Exec(ctx, `UPDATE core.push_subscriptions SET disabled_at=coalesce(disabled_at,clock_timestamp())
+ WHERE id=$1 AND household_id=$2 AND user_id=$3 AND endpoint_hash=$4 AND encrypted_subscription=$5 AND encryption_format=$6 AND encryption_key_id=$7`, claim.row.id, claim.row.household, claim.row.user, claim.row.hash, claim.row.cipher, claim.row.format, claim.row.keyID)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 1 {
+			if err = endDeviceConsent(ctx, tx, claim.row.id, claim.row.household, claim.row.user); err != nil {
+				return err
+			}
 		}
 		return finishJob(ctx, tx, claim, "done", "connection_expired", time.Time{})
 	}

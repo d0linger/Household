@@ -4,11 +4,16 @@ const {resolveBrowserPrivateRoot}=require('./browser-private-root.cjs');
 const root=fs.realpathSync(path.resolve(__dirname,'..'));
 const privateRoot=resolveBrowserPrivateRoot(root,process.env.HOUSEHOLD_BROWSER_PRIVATE_ROOT);
 const components=['browser-check','browser-a11y-check','browser-audit-check','browser-expansion-check','browser-shopping-catalog-check','browser-shopping-reuse-check','browser-shopping-merge-check','browser-pantry-check','browser-shopping-checkout-check','browser-recipe-workspace-check','browser-cooking-check','browser-planning-check','browser-pantry-daily-check','browser-ingredient-pantry-check','browser-cooking-stock-check','browser-pantry-batches-check','browser-pantry-replenishment-check','browser-reservations-check','browser-planning-demand-check','browser-planning-purchases-check','browser-planning-participants-check','browser-planning-suggestions-check','browser-pantry-suggestions-check','browser-recipe-expansion-check','browser-mealplan-extensions-check','browser-expense-editor-check','browser-shopping-repurchase-check','browser-shopping-barcode-check','browser-pantry-waste-check','browser-fuel-overview-check','browser-finance-workspace-check','browser-chores-workspace-check','browser-meters-workspace-check','browser-documents-workspace-check','browser-backup-check','browser-werkbank-check','browser-werkbank-flows-check'];
+// The full suite runs every Werkbank flows section: a selection left over from a focused run must not narrow it.
+// Windows treats environment names case-insensitively, so every spelling is dropped.
+const focused=Object.keys(process.env).filter(key=>key.toUpperCase()==='HOUSEHOLD_WERKBANK_FLOWS');
+const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!focused.includes(key)));
+if(focused.length)console.error('Ignoring HOUSEHOLD_WERKBANK_FLOWS: the full browser suite runs every Werkbank flows section.');
 const privateDirectory=fs.mkdtempSync(path.join(privateRoot,'browser-auth-'));
 let activePassword=process.env.HOUSEHOLD_BROWSER_PASSWORD;
 try{
  for(const component of components){
-  const env={...process.env,HOUSEHOLD_BROWSER_URL:process.env.HOUSEHOLD_BROWSER_URL||process.env.HOUSEHOLD_ORIGIN||'http://localhost:8101'};
+  const env={...inherited,HOUSEHOLD_BROWSER_URL:process.env.HOUSEHOLD_BROWSER_URL||process.env.HOUSEHOLD_ORIGIN||'http://localhost:8101'};
   if(activePassword!==undefined)env.HOUSEHOLD_BROWSER_PASSWORD=activePassword;
   // The final components share one real authenticated session so the full
   // suite stays inside the unchanged production per-account login budget.

@@ -159,5 +159,9 @@
   "seit %s": "since %s",
   "weniger als %s": "less than %s",
   "„%s“ löschen?": "Delete “%s”?",
-  "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item."
+  "„%s“ wurde vielleicht schon hinzugefügt. Die geänderte Eingabe kommt dann als weiterer Artikel dazu.": "“%s” may already have been added. Your changed entry is then added as another item.",
+  "Der gespeicherte Stand ist nicht lesbar und lässt sich nicht prüfen. Gelöscht wird alles, was dieses Gerät für Einkaufslisten gespeichert hat, auch inzwischen gespeicherte Kopien.": "The saved state cannot be read and cannot be checked. Everything this device has saved for shopping lists is deleted, including copies saved in the meantime.",
+  "Der Gerätestand ist nicht lesbar und lässt sich nicht prüfen. Entfernt werden die lokale Gerätefreigabe und die Browserverbindung dieses Geräts, auch eine inzwischen neu angelegte. Eine unbekannte Serverregistrierung kann danach in der Übersicht gesondert deaktiviert werden.": "The device state cannot be read and cannot be checked. The local device approval and this device's browser connection are removed, including one set up again in the meantime. An unknown server registration can then be disabled separately in the overview.",
+  "Der Gerätestand dieses Geräts ist nicht lesbar und lässt sich nicht prüfen. Deaktiviert wird die gewählte Serververbindung in dem Stand, den die Übersicht zeigt; lokal wird nichts entfernt. Listenhinweise in der App bleiben unabhängig davon.": "This device's state cannot be read and cannot be checked. The chosen server connection is disabled in the state the overview shows; nothing is removed locally. In-app list alerts remain independent.",
+  "Eigene Serververbindung deaktiviert. Der lokale Gerätestand hat sich seit der Frage geändert oder war nicht lesbar und bleibt erhalten. Ihn bei Bedarf gesondert entfernen.": "Your server connection was disabled. The local device state changed since the question or could not be read, and it is kept. Remove it separately if needed."
 }
