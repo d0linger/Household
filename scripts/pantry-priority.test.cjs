@@ -44,8 +44,8 @@ test('hours that pass while the device sleeps and its clock is set right are kno
  const hour=36e5,server=Date.parse('2027-01-01T22:00:00Z'),last=lot({best_before_on:'2027-01-01'}),offered=(told,now)=>quick.offers(last,quick.day('2027-01-01','Europe/Vienna',quick.time(told,now)));
  // Three days ahead when the list was read. Four hours later neither clock of the device has moved on.
  const now={clock:server+4*hour,running:5000};
- assert.ok(offered({server,clock:server+72*hour,running:5000},now),'The row still shows its choices');
- assert.equal(offered({server:server+4*hour,...now},now),null,'The answer that a booking waits for ends them');
+ assert.ok(offered({server,clock:server+72*hour,running:5000},now),'The row still shows its choices, and the server has to refuse them');
+ assert.equal(offered({server:server+4*hour,...now},now),null,'The next answer that tells the time ends them');
 });
 test('an own amount is checked against the shown stock before anything is sent',()=>{
  assert.equal(quick.own(' 1,25 ',lot({stock:'3.000000',unit:'l'}),measure,unit),'1.250000');
@@ -89,11 +89,11 @@ test('a first refusal says what the row may do next',()=>{
  assert.equal(quick.verdict(first,409,null),'conflict');
  for(const status of [400,401,403,404,422,429])assert.equal(quick.verdict(first,status,{error:'x',current}),'refused',String(status));
  assert.equal(quick.verdict(first,409,{error:'x',current:{...current,existing_reversal_id:saved.movement_id}}),'reversed');
+ assert.equal(quick.verdict(first,409,{error:'x',current:{...current,today:'2027-01-11'}}),'past','The household day comes only with a refusal that is about the date');
 });
-test('a refused repeat proves nothing about the first send',()=>{
+test('a refused repeat settles the first send only where the server has looked for its receipt',()=>{
  const repeat={unsure:true};
  assert.equal(quick.verdict(repeat,200,saved),'saved','A stored result settles it');
- assert.equal(quick.verdict(repeat,409,{error:'x',current}),'unproven','The answer carries the current stock');
- for(const [status,data] of [[401,null],[403,{error:'x'}],[404,{error:'x'}],[409,{error:'x'}],[422,{error:'x'}]])assert.equal(quick.verdict(repeat,status,data),'locked',String(status));
- assert.equal(quick.verdict(repeat,409,{error:'x',current:{...current,existing_reversal_id:saved.movement_id}}),'reversed');
+ for(const [facts,verdict] of [[{},'changed'],[{today:'2027-01-11'},'past'],[{existing_reversal_id:saved.movement_id},'reversed']])assert.equal(quick.verdict(repeat,409,{error:'x',current:{...current,...facts}}),verdict,'The lot is read after the receipt was looked for');
+ for(const [status,data] of [[401,null],[403,{error:'x'}],[404,{error:'x'}],[409,{error:'x'}],[409,{error:'x',current:null}],[422,{error:'x'}]])assert.equal(quick.verdict(repeat,status,data),'locked',String(status));
 });

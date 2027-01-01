@@ -83,9 +83,14 @@ func (s *Store) PantryLotState(ctx context.Context, id auth.Identity, lid string
 
 // One statement supplies a consistent bounded review; full history remains in
 // the journal. Operation summaries never load their complete stored responses.
-func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid string) (Record, error) {
+// A member who got no usable answer names the key of that request: the same
+// statement then brings its stored receipt, or none when nothing was booked.
+func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid, requestKey string) (Record, error) {
 	if !value.ValidUUID(lid) {
 		return nil, ErrNotFound
+	}
+	if requestKey != "" && !value.ValidUUID(requestKey) {
+		return nil, Invalid{"Gültige Chargen- und Vorgangskennung erforderlich"}
 	}
 	var raw []byte
 	err := s.Pool.QueryRow(ctx, `SELECT jsonb_build_object('lot',`+pantryLotJSON+`,
@@ -100,11 +105,12 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
   (SELECT o.id,o.created_at,jsonb_build_object('id',o.id,'kind',o.kind,'movement_id',o.movement_id,'created_at',o.created_at,
    'quantity',o.snapshot->>'quantity','unit',o.snapshot->>'unit','undone',EXISTS(SELECT 1 FROM pantry.stock_movements r WHERE r.household_id=o.household_id AND r.reverses_movement_id=o.movement_id)) item
    FROM pantry.stock_operations o WHERE o.household_id=l.household_id AND o.lot_id=l.id ORDER BY o.created_at DESC,o.id DESC LIMIT 21) x),'[]'::jsonb),
+ 'receipt',(SELECT o.snapshot FROM pantry.stock_operations o WHERE o.household_id=l.household_id AND o.lot_id=l.id AND o.created_by=$3 AND o.request_key=nullif($4,'')::uuid),
  'batches',coalesce((SELECT jsonb_agg(x.item ORDER BY x.created_at DESC,x.id DESC) FROM
   (SELECT r.id,r.created_at,jsonb_build_object('id',r.id,'kind',r.kind,'created_at',r.created_at,'before',bl.before_quantity::text,
    'counted',bl.counted_quantity::text,'delta',bl.quantity_delta::text,'unit',bl.unit_code) item
    FROM pantry.stock_batch_lines bl JOIN pantry.stock_batch_receipts r ON r.household_id=bl.household_id AND r.id=bl.receipt_id
-   WHERE bl.household_id=l.household_id AND bl.lot_id=l.id ORDER BY r.created_at DESC,r.id DESC LIMIT 20) x),'[]'::jsonb))`+pantryLotFrom, id.HouseholdID, lid).Scan(&raw)
+   WHERE bl.household_id=l.household_id AND bl.lot_id=l.id ORDER BY r.created_at DESC,r.id DESC LIMIT 20) x),'[]'::jsonb))`+pantryLotFrom, id.HouseholdID, lid, id.UserID, requestKey).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

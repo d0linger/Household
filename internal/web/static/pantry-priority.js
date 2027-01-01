@@ -7,8 +7,8 @@ const HouseholdPantryQuick=(()=>{
  const exact=typeof HouseholdPantryValues!=='undefined'?HouseholdPantryValues:typeof require==='function'?require('./pantry-daily.js'):null;
  // What the server's clock should show by now: its time in the last answer and what has passed since it was asked. The
  // device's clock may be wrong from the start or set meanwhile, and its running time may stand still while it sleeps, so
- // the longer of the two counts. Where both happen at once it falls behind, so it decides only what a row shows: a new
- // booking asks the server first. A day that begins too early only leads to the reviewed form.
+ // the longer of the two counts. Where both happen at once it falls behind, so it decides only what a row shows: the
+ // server checks the date of a direct booking itself. A day that begins too early only leads to the reviewed form.
  function time(told,device){return new Date(told?told.server+Math.max(device.clock-told.clock,device.running-told.running):device.clock);}
  // The household's current day: the day the list was read, or a later one by the given time, because a list may stay
  // open overnight.
@@ -44,15 +44,16 @@ const HouseholdPantryQuick=(()=>{
  function body(lot,generation,action,detail){return JSON.stringify({generation,action,lot_version:lot.version,product_version:lot.product_version,location_version:lot.location_version,movement_count:lot.movement_count,balance:lot.stock,...detail});}
  // What an answer proves. No server error proves that nothing was saved: when the database connection ends with the
  // commit, the server reports one for a booking that is stored, and a second booking would count again. `write.unsure`
- // says that an earlier send of the same request got no usable answer: a later refusal then proves nothing about it.
+ // says that an earlier send of the same request got no usable answer. A refusal that brings the lot settles that send as
+ // well, because the server looks for its receipt before it reads the lot. Any other refusal proves nothing about it.
  function verdict(write,status,data){
   const answered=status>=200&&status<300;
   if(answered&&typeof data?.movement_id==='string'&&typeof data.stock_after==='string'&&Number.isSafeInteger(data.movement_count))return 'saved';
   if(answered||status===0||status>=500)return 'unclear';
   const lot=status===409&&data?.current?.id?data.current:null;
-  if(lot?.existing_reversal_id)return 'reversed';
-  if(write.unsure)return lot?'unproven':'locked';
-  return lot?'changed':status===409?'conflict':'refused';
+  // It names the household's day only when that is the reason.
+  if(lot)return lot.existing_reversal_id?'reversed':lot.today?'past':'changed';
+  return write.unsure?'locked':status===409?'conflict':'refused';
  }
  // A lot's label may hold 300 characters. Names of controls and announcements shorten it, as the questions of app.js do.
  function brief(label){
@@ -71,11 +72,10 @@ if(typeof document!=='undefined')(()=>{
  const values=()=>({q:form.elements.q.value.trim(),product:form.elements.product.value});
  // The server's time in the last answer that told it, and the device's clock and running time when it was asked.
  const device=()=>({clock:Date.now(),running:performance.now()});let told=null;
- const stamp=response=>Date.parse(response.headers.get('date'));
  // Rows pause while an answer is on its way, so a connection that stalls has to come to an end. Every answer tells the
  // server's time. The server read it after the question, so time counts from there, however late the page hears of it.
  async function ask(url,options={}){
-  const asked=device(),response=await fetch(url,{...options,headers:{Accept:'application/json',...options.headers},signal:AbortSignal.timeout(20000)}),server=stamp(response);
+  const asked=device(),response=await fetch(url,{...options,headers:{Accept:'application/json',...options.headers},signal:AbortSignal.timeout(20000)}),server=Date.parse(response.headers.get('date'));
   if(server)told={server,...asked};
   return response;
  }
@@ -125,7 +125,7 @@ if(typeof document!=='undefined')(()=>{
   article.dataset.lot=lot.id;
   const review=link(tr('Charge auswählen und Verbrauch prüfen'),'/m/pantry/consume/'+lot.id),edit=link(tr('Charge bearbeiten'),'/m/pantry/lots/'+lot.id);
   if(!writable){actions.append(review,edit);article.append(shown,actions);return article;}
-  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',locked:'',gone:false,reading:false,text:'',failed:false,hint:'',changed:-Infinity,moved:-Infinity};
+  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',locked:'',key:'',gone:false,reading:false,text:'',failed:false,hint:'',changed:-Infinity,moved:-Infinity};
   entry.loss=link(tr('Verlust dieser Charge erfassen'),'/m/pantry/lots/'+lot.id+'/waste');
   buildChoices(entry);buildOutcome(entry);
   actions.append(review,entry.loss,edit);article.classList.add('pantry-quick-row');article.append(shown,entry.toggle,entry.panel,entry.outcome,actions);
@@ -238,12 +238,12 @@ if(typeof document!=='undefined')(()=>{
   entry.lot=lot;entry.facts.replaceWith(shown);entry.facts=shown;
   if(focused)shown.querySelector('a').focus();
  }
+ const overdue=()=>tr('Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
  // The day may have changed since the list was loaded; a lot that is past its date by now is reviewed on its own page.
  function offered(entry){
   const offer=quick.offers(entry.lot,today(entry));
   if(offer)return offer;
-  entry.expanded=false;adopt(entry,entry.lot);
-  refuse(entry,tr('Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.'));
+  entry.expanded=false;adopt(entry,entry.lot);refuse(entry,overdue());
   return null;
  }
  function consume(entry,pressed){
@@ -254,7 +254,7 @@ if(typeof document!=='undefined')(()=>{
   if(pressed===entry.submit){
    try{quantity=quick.own(entry.input.value,entry.lot,measure,unit);}catch(error){problem(entry,error.message);entry.input.focus();announce(entry,error.message);return;}
   }
-  start(entry,pressed,'consume',{mode:pressed===entry.half?'half':'amount',quantity,pack_id:'',pack_version:0});
+  start(entry,pressed,'consume',{mode:pressed===entry.half?'half':'amount',quantity,pack_id:'',pack_version:0,direct:true});
  }
  function follow(entry){
   if(busy||entry.reading||entry.write?.state==='saving')return;
@@ -273,24 +273,11 @@ if(typeof document!=='undefined')(()=>{
   if(!response.ok||response.redirected)throw Error(String(response.status));
   return response.json();
  }
- // Whether a new consumption may be sent. No clock of the device proves how long the list was open: one may stand still
- // while the device sleeps, the other may be set meanwhile. So the server is asked for its time first, while the row is
- // already saving. A refusal tells it as well, and what it means the answer to the booking says. A server error and an
- // answer without the time count as none.
- async function timely(entry){
-  const status=await ask(view(entry),{method:'HEAD'}).then(response=>stamp(response)?response.status:0,()=>0),answered=status>0&&status<500;
-  if(answered&&quick.offers(entry.lot,today(entry)))return true;
-  // Nothing was sent, so nothing is left open.
-  entry.write=null;
-  if(answered)offered(entry);else refuse(entry,tr('Der Server ist gerade nicht erreichbar. Es wurde kein neuer Verbrauch gebucht.'));
-  return false;
- }
  async function send(entry){
   const {write}=entry,csrf=document.querySelector('meta[name="csrf-token"]').content;
   // Without a connection nothing is sent and nothing is booked, as on shopping rows; only an unclear write stays open.
   if(!navigator.onLine&&!write.unsure){entry.write=null;refuse(entry,tr('Offline nicht möglich. Buchen braucht eine Verbindung.'));return;}
   write.state='saving';wait(entry);
-  if(write.action==='consume'&&!write.unsure&&!await timely(entry))return;
   // From here on the row's undo would belong to this booking, not to the one before.
   if(write.action==='consume')entry.undo='';
   let status=0,data=null;
@@ -304,49 +291,55 @@ if(typeof document!=='undefined')(()=>{
  }
  // `lot` is set after a repeat only: the lot as it is now, or null when it could not be read.
  function answer(entry,write,status,data,lot){
-  const verdict=quick.verdict(write,status,data),undo=write.action==='undo';
+  const verdict=quick.verdict(write,status,data);
   if(verdict==='unclear'){write.unsure=true;write.state=verdict;say(entry,'');return;}
   entry.write=null;
-  if(verdict==='saved'){
-   adopt(entry,lot||{...entry.lot,stock:data.stock_after,movement_count:data.movement_count});
-   // A receipt says what was there right after its booking, the lot what is there now.
-   const left=measure(entry.lot.stock,entry.lot.unit),stock=lot?[tr('Bestand jetzt: %s.',left)]:[tr('Bestand danach: %s.',left)];
-   if(lot===null)stock.push(tr('Der aktuelle Bestand konnte nicht geladen werden.'));
-   if(undo){entry.undo='';say(entry,[tr('Rückgängig gemacht.'),...stock].join(' '));return;}
-   entry.undo=data.movement_id;entry.expanded=false;entry.input.value='';
-   say(entry,[tr('%s verbraucht.',measure(data.quantity,data.unit)),...stock].join(' '));
-   return;
-  }
-  if(verdict==='unproven'){compare(entry,write.action,data.current);return;}
-  if(data?.current?.id)adopt(entry,data.current);
+  if(verdict==='saved'){booked(entry,data,lot);return;}
+  if(data?.current?.id){entry.listed=data.current.today||entry.listed;adopt(entry,data.current);}
   const now=measure(entry.lot.stock,entry.lot.unit),reason=(data?.error||(status===401?tr('Anmeldung erforderlich'):tr('Buchung wurde abgelehnt.'))).replace(/[^.!?…]$/,'$&.');
   if(verdict==='reversed'){entry.undo='';say(entry,tr('Dieser Verbrauch ist schon rückgängig gemacht. Bestand jetzt: %s.',now));}
   // For an undo this leaves open whether somebody else has already taken the booking back; the next press tells.
   else if(verdict==='changed')say(entry,tr('Inzwischen geändert. Bestand jetzt: %s. Es wurde nichts gebucht.',now),true);
+  else if(verdict==='past')say(entry,HouseholdPending.label('failed')+' '+overdue(),true);
   else{
-   // Without the current stock the row cannot go on: it is read on request, then the choices open again.
+   // Without the current stock the row cannot go on: it is read on request, with the receipt of this very request, then the
+   // choices open again.
    if(verdict==='locked')entry.locked=write.action;else if(verdict==='conflict'){entry.locked='conflict';outdated=true;}
+   entry.key=write.key;
    say(entry,HouseholdPending.label(verdict==='locked'?'unclear':'failed')+' '+reason,true);
   }
  }
- // Takes over the lot that was read again and says what a person needs to judge it. After a refused repeat the stock
- // before and now is a hint whether the first send was saved. Others may have booked too, so the lot's own page, which
- // lists its bookings, has to settle it.
- function compare(entry,action,lot){
-  const before=measure(entry.lot.stock,entry.lot.unit),now=measure(lot.stock,lot.unit);adopt(entry,lot);
-  if(action==='consume')say(entry,tr('Bestand vorher: %s, jetzt: %s. Prüfe auf der Seite der Charge, ob dein Verbrauch schon gebucht ist, bevor du neu buchst.',before,now),true);
-  else if(action==='undo')say(entry,tr('Bestand vorher: %s, jetzt: %s. Prüfe auf der Seite der Charge, ob dein Verbrauch schon rückgängig gemacht ist.',before,now),true);
-  else say(entry,tr('Bestand jetzt: %s.',now));
+ // A receipt says what was there right after its booking, the lot what is there now.
+ function booked(entry,receipt,lot){
+  adopt(entry,lot||{...entry.lot,stock:receipt.stock_after,movement_count:receipt.movement_count});
+  const left=measure(entry.lot.stock,entry.lot.unit),stock=lot?[tr('Bestand jetzt: %s.',left)]:[tr('Bestand danach: %s.',left)];
+  if(lot===null)stock.push(tr('Der aktuelle Bestand konnte nicht geladen werden.'));
+  if(receipt.kind==='undo'){entry.undo='';say(entry,[tr('Rückgängig gemacht.'),...stock].join(' '));return;}
+  entry.undo=receipt.movement_id;entry.expanded=false;entry.input.value='';
+  say(entry,[tr('%s verbraucht.',measure(receipt.quantity,receipt.unit)),...stock].join(' '));
+ }
+ // The lot was read again, and after a refused repeat the receipt of its request with it, both from the same moment. So the
+ // row says for certain whether that request was booked.
+ function settle(entry,lot,receipt){
+  const open=entry.locked!=='conflict';entry.locked='';
+  if(receipt){booked(entry,receipt,lot);return;}
+  adopt(entry,lot);
+  const now=measure(lot.stock,lot.unit);
+  say(entry,open?tr('Es wurde nichts gebucht. Bestand jetzt: %s.',now):tr('Bestand jetzt: %s.',now),open);
  }
  async function reread(entry){
   entry.reading=true;wait(entry);
-  let current=null;
+  let current=null,trouble=tr('Bestand konnte nicht geladen werden.');
   try{
    // A conflict that names no lot may also come from an older module generation, so both are read again. The lot is gone
    // only if the server answers otherwise and the pantry is on: while the server restarts, a proxy may say 404 to
    // everything, and a pantry that is switched off says it to every lot.
    const missing=error=>{if(error.message==='404')return null;throw error;};
-   const look=()=>read(view(entry)).catch(missing),pantry=()=>read('/api/v1/core/bootstrap').then(({states})=>states.pantry);
+   const look=()=>read(view(entry)+'?request_key='+entry.key).catch(missing),pantry=()=>read('/api/v1/core/bootstrap').then(({user,states})=>{
+    // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab.
+    if(user.id===document.body.dataset.user&&user.household_id===document.body.dataset.household)return states.pantry;
+    trouble=tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.');throw Error();
+   });
    let [found,state]=await Promise.all([look(),pantry()]),gone=false;
    if(!found&&state.state==='enabled'){
     // The pantry may have been switched on between the two answers. So the lot has to be missing once more between two
@@ -354,14 +347,15 @@ if(typeof document!=='undefined')(()=>{
     const {version}=state;found=await look();state=await pantry();
     gone=!found&&state.state==='enabled'&&state.version===version;
    }
-   entry.gone=gone;current={lot:found?.lot,generation:state.generation};
+   entry.gone=gone;current={...found,generation:state.generation};
   }catch{entry.gone=false;}
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
   if(entries.get(entry.lot.id)!==entry)return;
   if(current){generation=current.generation;outdated=false;}
-  if(!current?.lot){add(entry,tr('Bestand konnte nicht geladen werden.'));return;}
-  const action=entry.locked;entry.locked='';compare(entry,action,current.lot);
+  // A server of an older release, as after a rollback, says nothing about the receipt. Then the question stays open.
+  if(current?.receipt===undefined){add(entry,trouble);return;}
+  settle(entry,current.lot,current.receipt);
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){

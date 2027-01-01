@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"household/internal/database"
 	"household/internal/store"
@@ -238,7 +239,7 @@ func TestPantryDailyPriorityDirectConsumption(t *testing.T) {
 		row["stock"], row["movement_count"] = result["stock_after"], result["movement_count"]
 	}
 	choice := func(mode, quantity string) store.Record {
-		return store.Record{"action": "consume", "mode": mode, "quantity": quantity, "pack_id": "", "pack_version": 0}
+		return store.Record{"action": "consume", "mode": mode, "quantity": quantity, "pack_id": "", "pack_version": 0, "direct": true}
 	}
 	key := value.UUID()
 	half := book(key, choice("half", ""))
@@ -253,6 +254,177 @@ func TestPantryDailyPriorityDirectConsumption(t *testing.T) {
 	current, err := f.app.Store.PantryLotState(f.ctx, f.identity, lid)
 	if err != nil || current["stock"] != "1.500000" || store.Int(current["movement_count"]) != 4 {
 		t.Fatal("row and lot disagree", current, err)
+	}
+}
+
+// The list offers a direct booking only for a lot that is not past a date, but its page may have been open for days. So
+// the server decides, by the household's own day. Kiritimati is 25 hours ahead of Pago Pago: the day before its own has
+// always passed there and never yet in Pago Pago.
+func TestPantryDailyDirectConsumptionFollowsTheHouseholdDay(t *testing.T) {
+	f := newIntegrationFixture(t)
+	product, place := pantryFixture(t, f, "direct date")
+	live := func(zone string) time.Time {
+		t.Helper()
+		var today time.Time
+		if err := f.owner.QueryRow(f.ctx, "UPDATE core.households SET timezone=$2 WHERE id=$1 RETURNING (clock_timestamp() AT TIME ZONE timezone)::date", f.identity.HouseholdID, zone).Scan(&today); err != nil {
+			t.Fatal(err)
+		}
+		return today
+	}
+	const ahead, behind = "Pacific/Kiritimati", "Pacific/Pago_Pago"
+	today := live(ahead)
+	date := func(days int) string { return today.AddDate(0, 0, days).Format(time.DateOnly) }
+	for _, tc := range []struct {
+		name  string
+		dates store.Record
+	}{
+		{"use by", store.Record{"use_by_on": date(-1), "best_before_on": date(30)}},
+		{"best before", store.Record{"best_before_on": date(-1)}},
+		{"after opening", store.Record{"best_before_on": date(30), "opened_on": date(-3), "after_open_days": "2", "after_open_source": "user"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := store.Record{"product_id": product["id"], "location_id": place["location_id"], "received_on": "2026-01-01", "notes": "direct " + tc.name}
+			maps.Copy(fields, tc.dates)
+			lot, _ := auditCreate(t, f, "pantry", "lots", fields)
+			lid := store.String(lot["id"])
+			auditCreate(t, f, "pantry", "stock_movements", store.Record{"lot_id": lid, "reason": "receive", "quantity_delta": "9"})
+			book := func(key string, in store.PantryStockInput) (store.Record, error) {
+				return f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, key, value.UUID(), in)
+			}
+			direct := func() store.PantryStockInput {
+				t.Helper()
+				in := pantryStockInput(t, f, lid)
+				in.Direct = true
+				return in
+			}
+			live(ahead)
+			encoded, err := json.Marshal(direct())
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, raw, err := f.request(http.MethodPost, "/api/v1/pantry/lots/"+lid+"/consume", f.token, f.app.Auth.CSRF(f.token, "session"), "application/json", bytes.NewReader(encoded), map[string]string{"Idempotency-Key": value.UUID()})
+			if err != nil || response.StatusCode != 409 {
+				t.Fatal("direct booking past a date", response, string(raw), err)
+			}
+			refusal, err := store.DecodeRecord(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, _ := refusal["current"].(map[string]any)
+			if store.String(current["today"]) < date(0) || current["stock"] != "9.000000" || store.Int(current["movement_count"]) != 1 {
+				t.Fatal("the refusal names neither the household's day nor the untouched lot", string(raw))
+			}
+			reviewed, err := book(value.UUID(), pantryStockInput(t, f, lid))
+			if err != nil || reviewed["stock_after"] != "8.000000" {
+				t.Fatal("the reviewed form is closed as well", reviewed, err)
+			}
+			live(behind)
+			key, in := value.UUID(), direct()
+			booked, err := book(key, in)
+			if err != nil || booked["stock_after"] != "7.000000" {
+				t.Fatal("direct booking on the last day", booked, err)
+			}
+			// The date passes before the answer arrives: the repeat brings the stored booking, a new one is refused, and
+			// taking it back asks for no date.
+			live(ahead)
+			if again, err := book(key, in); err != nil || again["movement_id"] != booked["movement_id"] {
+				t.Fatal("repeat after the date", again, err)
+			}
+			if _, err = book(value.UUID(), direct()); !errors.Is(err, store.ErrConflict) {
+				t.Fatal("new direct booking after the date", err)
+			}
+			undo := pantryStockInput(t, f, lid)
+			undo.Action, undo.MovementID = "undo", store.String(booked["movement_id"])
+			if undone, err := book(value.UUID(), undo); err != nil || undone["stock_after"] != "8.000000" {
+				t.Fatal("undo after the date", undone, err)
+			}
+		})
+	}
+}
+
+// After an answer that got lost, a refused repeat proves nothing. The view then brings the receipt of that very request
+// together with the lot as it is now.
+func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
+	f := newIntegrationFixture(t)
+	product, lot := pantryFixture(t, f, "open request")
+	lid := store.String(lot["id"])
+	auditCreate(t, f, "pantry", "stock_movements", store.Record{"lot_id": lid, "reason": "receive", "quantity_delta": "3"})
+	other, _ := auditCreate(t, f, "pantry", "lots", store.Record{"product_id": product["id"], "location_id": lot["location_id"], "received_on": "2026-01-02", "notes": "other lot"})
+	member := shoppingTestMember(t, f, "pantry-open-request", "editor")
+	view := func(lid, key string, status int) store.Record {
+		t.Helper()
+		response, raw, err := f.request(http.MethodGet, "/api/v1/pantry/lots/"+lid+"/consume?request_key="+key, f.token, "", "", nil, nil)
+		if err != nil || response.StatusCode != status {
+			t.Fatal(response, string(raw), err)
+		}
+		record, err := store.DecodeRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	// What the view says about a request, and the stock it shows beside that.
+	told := func(key string) (map[string]any, string) {
+		t.Helper()
+		record := view(lid, key, 200)
+		receipt, _ := record["receipt"].(map[string]any)
+		current, _ := record["lot"].(map[string]any)
+		if _, named := record["receipt"]; !named {
+			t.Fatal("the view is silent about the request", record)
+		}
+		return receipt, store.String(current["stock"])
+	}
+	key, undoKey, memberKey := value.UUID(), value.UUID(), value.UUID()
+	if receipt, stock := told(key); receipt != nil || stock != "3.000000" {
+		t.Fatal("a request that never arrived has a receipt", receipt, stock)
+	}
+	in := pantryStockInput(t, f, lid)
+	in.Mode, in.Quantity, in.Direct = "half", "", true
+	booked, err := f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, key, value.UUID(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.app.Store.MutatePantryStock(f.ctx, member, lid, memberKey, value.UUID(), pantryStockInput(t, f, lid)); err != nil {
+		t.Fatal(err)
+	}
+	receipt, stock := told(key)
+	if receipt["kind"] != "consume" || receipt["movement_id"] != booked["movement_id"] || receipt["quantity"] != "1.500000" || receipt["stock_after"] != "1.500000" || stock != "0.500000" {
+		t.Fatal("the receipt or the stock of now is missing", receipt, stock)
+	}
+	if receipt, _ = told(memberKey); receipt != nil {
+		t.Fatal("another member's request disclosed", receipt)
+	}
+	if receipt, _ = told(""); receipt != nil {
+		t.Fatal("receipt without a request", receipt)
+	}
+	if record := view(store.String(other["id"]), key, 200); record["receipt"] != nil {
+		t.Fatal("receipt on another lot", record["receipt"])
+	}
+	view(lid, "1", 422)
+	// The case that leaves a booking open: the pantry is switched off before the repeat, and on again later.
+	module := func(enabled bool) {
+		t.Helper()
+		if err := f.app.Store.SetModule(f.ctx, f.identity, "pantry", enabled, f.app.Store.States()["pantry"].Version, value.UUID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	module(false)
+	if _, err = f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, key, value.UUID(), in); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("repeat while the pantry is off", err)
+	}
+	view(lid, key, 404)
+	module(true)
+	if receipt, stock = told(key); receipt["movement_id"] != booked["movement_id"] || stock != "0.500000" {
+		t.Fatal("receipt lost with the switch", receipt, stock)
+	}
+	undo := pantryStockInput(t, f, lid)
+	undo.Action, undo.MovementID = "undo", store.String(booked["movement_id"])
+	undone, err := f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, undoKey, value.UUID(), undo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt, stock = told(undoKey); receipt["kind"] != "undo" || receipt["movement_id"] != undone["movement_id"] || stock != "2.000000" {
+		t.Fatal("receipt of an undo", receipt, stock)
 	}
 }
 
@@ -354,7 +526,7 @@ func TestPantryDailyDurableConsumptionAndUndo(t *testing.T) {
 	if _, err = f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, value.UUID(), value.UUID(), undo); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("second undo accepted", err)
 	}
-	view, err := f.app.Store.PantryConsumptionView(f.ctx, f.identity, lid)
+	view, err := f.app.Store.PantryConsumptionView(f.ctx, f.identity, lid, "")
 	if err != nil || len(view["packs"].([]any)) != 1 || len(view["barcodes"].([]any)) != 1 || len(view["operations"].([]any)) != 3 {
 		t.Fatal("bounded review bundle", view, err)
 	}
@@ -405,7 +577,7 @@ func TestPantryDailyConcurrentReviewedConsumption(t *testing.T) {
 	}
 	foreign := f.identity
 	foreign.HouseholdID = value.UUID()
-	if _, err = f.app.Store.PantryConsumptionView(f.ctx, foreign, lid); !errors.Is(err, store.ErrNotFound) {
+	if _, err = f.app.Store.PantryConsumptionView(f.ctx, foreign, lid, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("foreign stock review disclosed", err)
 	}
 }
