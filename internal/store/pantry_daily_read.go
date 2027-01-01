@@ -96,7 +96,8 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
 	var q pantryQuerier = s.Pool
 	if requestKey != "" {
 		// The server may still be working on that request. Its lock is waited for, so the statement below finds whatever it
-		// has stored: read committed takes that statement's snapshot after the wait.
+		// has stored: read committed takes that statement's snapshot after the wait. A request that asks for its lock only
+		// later is not found; the page keeps it open as long as it fits the lot.
 		tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			return nil, err

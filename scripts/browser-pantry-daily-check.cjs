@@ -303,18 +303,23 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await undated.locator('[data-quick=toggle]').click();must(await undated.locator('[data-quick=all]').innerText()==='Alles, 0,000001 kg'&&await undated.locator('[data-quick=half]').isHidden(),'Half is left out where it is no exact amount');
 
   const editPage=(from,to,address=list)=>page.route(address,async route=>{const response=await route.fetch(),body=await response.text();if(!from.test(body))throw Error('The list page lacks '+from);await route.fulfill({response,body:body.replace(from,to)});},{times:1});
-  const openOutdated=async()=>{await editPage(/data-generation="\d+"/,'data-generation="999999"');await openList();},outdated=async()=>{await openOutdated();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();};
+  const openOutdated=async()=>{await editPage(/data-generation="\d+"/,'data-generation="0"');await openList();},outdated=async()=>{await openOutdated();await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();};
   await outdated();
   must((await row('all').locator('.pantry-quick-outcome .row-status').innerText()).startsWith('Nicht gespeichert. ')&&await control('all','half').isDisabled(),'A conflict that names no lot asks for the current stock first');
   await press('all','reload');await says('all','Bestand jetzt: 500 g.');await afterGuard();
   await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','Reading the stock again also brings the current module generation');
   // The server's own words ask to load again, so loading the list has to help as well. A reading that began before hangs and carries an older generation.
   let release;const held=new Promise(resolve=>{release=resolve;});
-  await outdated();await answerOnce('all',async route=>{const response=await route.fetch(),json={...await response.json(),generation:999999};await held;await route.fulfill({response,json});});
+  await outdated();await answerOnce('all',async route=>{const response=await route.fetch(),json={...await response.json(),generation:0};await held;await route.fulfill({response,json});});
   await press('all','reload');await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','Loading the list again after such a conflict brings the current module generation too');
-  const arrived=page.waitForResponse(response=>response.url().startsWith(url('all')+'?'));release();await arrived;await afterGuard();
-  await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','A late answer for a row that is gone does not turn the module generation back');
-  // Restored data can miss a lot and carry a new generation at once. What was read about the module counts even without the lot.
+  const spoken=()=>page.locator('#priority-booking-status').textContent(),silent=await spoken(),arrived=page.waitForResponse(response=>response.url().startsWith(url('all')+'?'));release();await arrived;await afterGuard();
+  must(await spoken()===silent&&await says('all','125 g verbraucht. Bestand danach: 125 g.').then(()=>true),'A late answer for a row that is gone says nothing');
+  await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 250 g.');must(await serverStock('all')==='250.000000','The list goes on booking after it');
+  // Two rows may ask at the same time, and the older answer may arrive last.
+  await afterGuard();await answerOnce('all',refuse(409));await press('all','toggle');await press('all','half');await control('all','reload').waitFor();await afterGuard();
+  await altered('all',found=>({...found,generation:0}));await press('all','reload');await says('all','Bestand jetzt: 250 g.');await afterGuard();await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');
+  must(await serverStock('all')==='125.000000','An answer with an older module generation does not turn it back');await afterGuard();await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 250 g.');
+  // A purge removes a lot and raises the generation at once. What was read about the module counts even without the lot.
   await openOutdated();await answerOnce('gone',route=>route.abort());await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await press('gone','retry');await control('gone','reload').waitFor();
   await afterGuard();await missing('gone');await press('gone','reload');await row('gone').getByText(/Bestand konnte nicht geladen werden\.$/).waitFor();
   await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','A lot that is gone does not keep an outdated module generation on the page');

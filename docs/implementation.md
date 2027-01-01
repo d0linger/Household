@@ -5399,6 +5399,10 @@ Package 1 of the plan that followed the redesign mockup of 2026-12-25. The owner
   - The button for an own amount did not name it, although DESIGN.md promises the exact amount on the button. It now does, as soon as the field holds an amount that can be booked. Beside each other the field and the button then jumped between one line and two while an amount was typed, measured at 360 px; on phones each now has a line of its own.
   - When somebody else had taken the booking back before its outcome was known here, the row named the consumption and offered an undo that the server would have refused. It now says that the consumption is already taken back. The answer lists the lot's latest 20 operations; for an older one the refused undo tells, as before.
   - Not changed: an open booking is kept by the open page alone, as on the reviewed form and as `docs/pantry-daily.md` says. Once the page is lost, the lot's page and its journal tell what was saved.
+- **Three points of a tenth local CodeRabbit deep review, of 6ec7839 against 4205610: one fixed, two questions answered.**
+  - Two rows may read their lots at the same time. When the older answer arrived last, it turned the page's module generation back, and the next booking was refused until its row had read the stock again. The generation now only grows, as it does on the server.
+  - A request that asks for its lock only after the lookup is the case above: the row keeps it.
+  - A stored booking cannot be hidden by a conflict that brings the lot, because the server looks for the receipt first, under the lock of that request.
 
 DESIGN.md ("Direct consumption") and `docs/pantry-daily.md` hold the binding description.
 

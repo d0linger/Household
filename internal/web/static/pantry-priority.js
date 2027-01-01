@@ -95,7 +95,7 @@ if(typeof document!=='undefined')(()=>{
   return data;
  }
  async function load(filters,target,history,focus=false){if(busy||heldBack())return;busy=true;entries.forEach(entry=>paint(entry));prev.disabled=next.disabled=refresh.disabled=form.querySelector('button.primary').disabled=true;$('#priority-error').hidden=true;rows.setAttribute('aria-busy','true');$('#priority-status').textContent=_householdText_pantry_priority_js("Reihenfolge wird geladen …");
-  try{const [data,core]=await Promise.all([api('/api/v1/pantry/priority?'+new URLSearchParams({...filters,cursor:target})),outdated?api('/api/v1/core/bootstrap'):null]);if(core){generation=core.states.pantry.generation;outdated=false;}active={...filters};cursor=target;following=data.next_cursor;trail=history;entries.clear();rows.replaceChildren();let unknown=false;
+  try{const [data,core]=await Promise.all([api('/api/v1/pantry/priority?'+new URLSearchParams({...filters,cursor:target})),outdated?api('/api/v1/core/bootstrap'):null]);if(core){renew(core.states.pantry.generation);outdated=false;}active={...filters};cursor=target;following=data.next_cursor;trail=history;entries.clear();rows.replaceChildren();let unknown=false;
    for(const l of data.records){if(!l.priority_date&&!unknown){rows.append(node('h2',_householdText_pantry_priority_js("Ohne Datumsangabe")));unknown=true;}rows.append(row(l,data));}
    if(!data.records.length)rows.append(node('h2',_householdText_pantry_priority_js("Keine passende Charge")),node('p',_householdText_pantry_priority_js("Keine aktiven Produkte und Lagerorte mit positivem Bestand für diese Auswahl. Filter ändern oder einen Zugang im Bestand buchen.")));prev.hidden=!trail.length;next.hidden=!following;$('#priority-status').textContent=(data.records.length===1?_householdText_pantry_priority_js("1 Charge auf dieser Seite · Stand "):data.records.length+_householdText_pantry_priority_js(" Chargen auf dieser Seite · Stand "))+date(data.today)+(globalThis.HouseholdZone?.suffix(data.timezone,' (',')')??' ('+data.timezone+')')+'.'+(following?_householdText_pantry_priority_js(" Weitere Chargen sind verfügbar."):_householdText_pantry_priority_js(" Ende der Auswahl."));const p=new URLSearchParams(filters);for(const[k,v]of p)if(!v)p.delete(k);window.history.replaceState(null,'',location.pathname+(p.size?'?'+p:''));if(focus)rows.focus();
   }catch(e){const n=$('#priority-error');n.textContent=e.message+_householdText_pantry_priority_js(" Die bisherige Anzeige und Filtereingaben bleiben erhalten. Erneut laden startet die Auswahl neu.");n.hidden=false;n.focus();$('#priority-status').textContent=_householdText_pantry_priority_js("Aktualisierung fehlgeschlagen; die bisherige Anzeige ist möglicherweise veraltet.");prev.hidden=next.hidden=true;}
@@ -114,6 +114,8 @@ if(typeof document!=='undefined')(()=>{
  const writable=root.dataset.writable==='true',live=$('#priority-booking-status'),entries=new Map();
  // A conflict that names no lot may come from an older module generation; the next load of the list then reads it too.
  let generation=Number(root.dataset.generation),outdated=false;
+ // It only grows, and answers may arrive in another order than they were given, so an older one changes nothing.
+ function renew(current){if(current>generation){generation=current;outdated=false;}}
  const today=entry=>quick.day(entry.listed,entry.zone,quick.time(told,device()));
  // A row keeps its one write, with the identical request, until it is settled. Its state is 'saving'; 'unclear' without a
  // usable answer; 'locked' when a repeat was refused without settling it; 'missing' when the server has no receipt so far,
@@ -374,7 +376,7 @@ if(typeof document!=='undefined')(()=>{
   if(entries.get(entry.lot.id)!==entry)return;
   // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab.
   const {dataset}=document.body,mine=member===dataset.user&&household===dataset.household;
-  if(mine){generation=current;outdated=false;}
+  if(mine)renew(current);
   entry.gone=mine&&!lot;
   if(mine&&lot)settle(entry,found);
   else add(entry,mine||!member?tr('Bestand konnte nicht geladen werden.'):tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.'));
