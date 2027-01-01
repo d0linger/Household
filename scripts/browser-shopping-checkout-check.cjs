@@ -6,6 +6,7 @@ const base=process.env.HOUSEHOLD_BROWSER_URL||'http://localhost:8101',origin=new
 if(!['localhost','127.0.0.1'].includes(origin.hostname)||origin.port!=='8101'||origin.pathname!=='/')throw Error('Requires isolated Household review server8101');
 const output=path.resolve('outputs/checkout-review'),report={checks:[],screenshots:[],accessibility:[],errors:[],externalRequests:[]};
 const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);};
+const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(expected),name+(JSON.stringify(actual)===JSON.stringify(expected)?'':': '+JSON.stringify(actual)));
 (async()=>{
  await fs.mkdir(output,{recursive:true});
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined)});
@@ -17,85 +18,178 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await login(process.env.HOUSEHOLD_BROWSER_PASSWORD||'Browser review only 1234');
   if(new URL(page.url()).pathname==='/change-password'){await page.locator('[name=current]').fill(process.env.HOUSEHOLD_BROWSER_PASSWORD||'Browser review only 1234');await page.locator('[name=next]').fill('Browser review only 1234');await Promise.all([page.waitForURL('**/login'),page.getByRole('button',{name:'Passwort speichern'}).click()]);await login('Browser review only 1234');}
   await require('./browser-locale-helper.cjs').setBrowserLocale(page);
-  const fixture=await page.evaluate(async()=>{
-   const bootstrap=await fetch('/api/v1/core/bootstrap').then(r=>r.json()),csrf=document.querySelector('meta[name="csrf-token"]').content;
-   const headers={'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()};
-   const create=async(mid,entity,data)=>{const response=await fetch('/api/v1/m/'+mid+'/'+entity,{method:'POST',headers:{...headers,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({data,generation:bootstrap.states[mid].generation})});if(!response.ok)throw Error(await response.text());return response.json();};
-   const store=await create('shopping','stores',{name:'Markt am Samstag'}),p=await create('shopping','products',{name:'Haferflocken',brand:'Erntehof',pack_quantity:'750',pack_unit:'g'});
-   const list=await create('shopping','lists',{name:'Einkauf mit Belegabgleich '+Date.now(),store_id:store.id});
-   await create('shopping','price_observations',{product_id:p.id,store_id:store.id,observed_on:'2026-01-01',quantity:'1',unit_code:'piece',price_minor:'3.00'});
-   const bulk=await create('shopping','items',{list_id:list.id,name:'Haferflocken für das gemeinsame Frühstück mit einer ausführlichen Produktbezeichnung',quantity:'2',unit_code:'piece',product_id:p.id});
-   const service=await create('shopping','items',{list_id:list.id,name:'Geschenkverpackung',quantity:'1',unit_code:'piece'});
-   await create('shopping','items',{list_id:list.id,name:'Erdbeeren nicht verfügbar',availability:'unavailable'});
-   for(const item of [bulk,service]){const response=await fetch('/api/v1/m/shopping/items/'+item.id+'/actions/check',{method:'POST',headers:{...headers,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({data:{checked:true},version:item.version,generation:bootstrap.states.shopping.generation})});if(!response.ok)throw Error(await response.text());}
-   const product=await create('pantry','products',{name:'Haferflocken im Vorrat',unit_code:'g'}),location=await create('pantry','locations',{name:'Abschlusstest Regal '+Date.now()});
+  // Writes of the fixture go through the same public interface as the pages.
+  const api=(path,{method='POST',body}={})=>page.evaluate(async({path,method,body})=>{
+   const response=await fetch(path,method==='GET'?undefined:{method,headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});
+   if(!response.ok)throw Error(path+' '+await response.text());return response.json();
+  },{path,method,body});
+  const {states}=await api('/api/v1/core/bootstrap',{method:'GET'}),generation=states.shopping.generation,pantryGeneration=states.pantry.generation;
+  const create=(module,entity,data)=>api('/api/v1/m/'+module+'/'+entity,{body:{data,generation:states[module].generation}});
+  const check=(item,checked=true)=>api('/api/v1/m/shopping/items/'+item.id+'/actions/check',{body:{data:{checked},version:item.version,generation}});
+  const comparison=list=>api('/api/v1/shopping/lists/'+list.id+'/checkout',{method:'GET'});
+  // Every run has its own names: a suggestion comes from earlier purchases, and the next run must not find this one's.
+  const run=Date.now()%1000000,name=text=>text+' '+run;
+  const store=await create('shopping','stores',{name:'Markt am Samstag'}),packed=await create('shopping','products',{name:'Haferflocken',brand:'Erntehof',pack_quantity:'750',pack_unit:'g'});
+  await create('shopping','price_observations',{product_id:packed.id,store_id:store.id,observed_on:'2026-01-01',quantity:'1',unit_code:'piece',price_minor:'3.00'});
+  const product=await create('pantry','products',{name:name('Haferflocken im Vorrat'),unit_code:'g'}),location=await create('pantry','locations',{name:name('Regal')});
+  const milk=await create('pantry','products',{name:name('Vollmilch im Vorrat'),unit_code:'ml'}),fruit=await create('pantry','products',{name:name('Bananen im Vorrat'),unit_code:'piece',integer_quantities:true}),fridge=await create('pantry','locations',{name:name('Kühlschrank')});
+  // The earlier purchase the suggestions come from.
+  const before=await create('shopping','lists',{name:name('Wocheneinkauf davor')}),earlier={};
+  for(const [key,data] of Object.entries({milk:{name:name('Vollmilch'),quantity:'1',unit_code:'l'},fruit:{name:name('Bananen'),quantity:'6',unit_code:'piece'},napkins:{name:name('Servietten'),quantity:'1',unit_code:'piece'}}))earlier[key]=await check(await create('shopping','items',{list_id:before.id,...data}));
+  {const source=await comparison(before),line=(key,more)=>({item_id:earlier[key].id,decision:'store',unit:'piece',price:'',product_id:'',location_id:'',best_before:'',use_by:'',product_version:0,location_version:0,...more});
+   const lines={[earlier.milk.id]:line('milk',{quantity:'1',unit:'l',product_id:milk.id,product_version:milk.version,location_id:fridge.id,location_version:fridge.version,best_before:source.today}),
+    [earlier.fruit.id]:line('fruit',{quantity:'6',product_id:fruit.id,product_version:fruit.version,location_id:fridge.id,location_version:fridge.version}),[earlier.napkins.id]:line('napkins',{decision:'no_stock',quantity:'1'})};
+   await api('/api/v1/shopping/lists/'+before.id+'/checkout',{body:{generation,pantry_generation:pantryGeneration,fingerprint:source.fingerprint,receipt_id:'',receipt_total:'',received_on:source.today,lines:source.items.map(item=>lines[item.id])}});}
+  const list=await create('shopping','lists',{name:name('Einkauf mit Belegabgleich'),store_id:store.id}),item=data=>create('shopping','items',{list_id:list.id,...data});
+  const bulk=await check(await item({name:name('Haferflocken für das gemeinsame Frühstück mit einer ausführlichen Produktbezeichnung'),quantity:'2',unit_code:'piece',product_id:packed.id,sort_order:1}));
+  const service=await check(await item({name:name('Geschenkverpackung'),quantity:'1',unit_code:'piece',sort_order:2}));
+  const missing=await item({name:name('Erdbeeren'),availability:'unavailable',sort_order:3});
+  const known=await check(await item({name:name('Vollmilch'),quantity:'2',unit_code:'l',sort_order:4})),loose=await check(await item({name:name('Bananen'),sort_order:5})),napkins=await check(await item({name:name('Servietten'),quantity:'3',unit_code:'piece',sort_order:6}));
+  const coffee=await item({name:name('Kaffee'),quantity:'500',unit_code:'g',sort_order:7});
+  const receipt=await page.evaluate(async({list,generation})=>{
    const canvas=document.createElement('canvas');canvas.width=10;canvas.height=10;canvas.getContext('2d').fillRect(0,0,10,10);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
-   const upload=new FormData();upload.set('file',blob,'Kassenbeleg.png');upload.set('generation',String(bootstrap.states.shopping.generation));upload.set('csrf',csrf);upload.set('capture','false');
+   const upload=new FormData();upload.set('file',blob,'Kassenbeleg.png');upload.set('generation',String(generation));upload.set('csrf',document.querySelector('meta[name="csrf-token"]').content);upload.set('capture','false');
    const uploaded=await fetch('/api/v1/m/shopping/lists/'+list.id+'/attachments',{method:'POST',body:upload});if(!uploaded.ok)throw Error('Receipt upload failed');
-   const receipts=await fetch('/api/v1/m/shopping/lists/'+list.id+'/attachments').then(r=>r.json());
-   return{list,bulk,service,product,location,receipt:receipts[0],generation:bootstrap.states.shopping.generation};
-  });
-  const checkoutURL=base+'/m/shopping/lists/'+fixture.list.id+'/checkout';
-  await page.goto(base+'/m/shopping/lists/'+fixture.list.id);
-  await page.locator('.shopping-menu>summary').click();await page.locator('.shopping-menu-panel').getByRole('link',{name:'Einkauf abschließen',exact:true}).click();await page.locator('#checkout-editor:not([hidden])').waitFor();
-  must(page.url()===checkoutURL,'The list links to its authenticated checkout');
-  async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name);}
-  let failureTested=false,captured=false;
-  async function reviewAll(){
-   for(let n=0;n<3;n++){
-    const name=await page.locator('#checkout-name').innerText();
-    must(await page.locator('#checkout-name').evaluate(el=>el===document.activeElement),'Position '+(n+1)+' receives keyboard focus');
-    must(!/[.,]000000/.test(await page.locator('#checkout-plan').innerText()),'Position '+(n+1)+' shows planned and pack quantities without six-decimal tails');
-    if(name===fixture.bulk.name){
-     if(failureTested)must(await page.locator('[name=quantity]').inputValue()==='1.500007','Named conflict review retains the actual purchase quantity');
-     await page.locator('[name=decision]').selectOption('store');await page.locator('[name=quantity]').fill('1.500007');await page.locator('[name=unit]').selectOption('kg');await page.locator('[name=price]').fill('6.00');
-     await page.locator('[name=product_id][data-reference-state=ready]').selectOption(fixture.product.id);await page.locator('[name=location_id][data-reference-state=ready]').selectOption(fixture.location.id);await page.locator('[name=best_before]').fill('2027-01-02');
-     if(!captured){await capture('checkout-position-desktop');captured=true;}
-     if(!failureTested){await page.route('**/api/v1/m/pantry/products/'+fixture.product.id,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Prüfverbindung unterbrochen'})}));await page.locator('#checkout-next').click();await page.locator('#checkout-line-error').getByText('Prüfverbindung unterbrochen',{exact:true}).waitFor();must(await page.locator('[name=quantity]').inputValue()==='1.500007','Failed product validation preserves exact quantity');must(await page.locator('#checkout-line-error').evaluate(el=>el===document.activeElement),'Validation failure receives focus');await page.unroute('**/api/v1/m/pantry/products/'+fixture.product.id);failureTested=true;}
-    }else if(name===fixture.service.name){await page.locator('[name=decision]').selectOption('no_stock');await page.locator('[name=quantity]').fill('1');await page.locator('[name=unit]').selectOption('piece');await page.locator('[name=price]').fill('2.00');}
-    else {must(await page.locator('[name=decision] option').allTextContents().then(options=>!options.some(x=>x==='In den Vorrat einlagern')),'Unavailable position cannot be stored');await page.locator('[name=decision]').selectOption('skip');}
-    await page.locator('#checkout-next').click();
-    if(n<2)await page.waitForFunction(old=>document.querySelector('#checkout-name').textContent!==old,name);else await page.locator('#checkout-review:not([hidden])').waitFor();
-   }
-  }
-  await reviewAll();
+   return (await fetch('/api/v1/m/shopping/lists/'+list.id+'/attachments').then(r=>r.json()))[0];
+  },{list,generation});
+
+  const checkoutURL=list=>base+'/m/shopping/lists/'+list.id+'/checkout',editor=page.locator('#checkout-editor:not([hidden])'),next=page.locator('#checkout-next'),form=page.locator('#checkout-line'),message=page.locator('#checkout-message'),slip=page.locator('#checkout-review:not([hidden])');
+  const row=item=>page.locator('[data-item="'+item.id+'"]'),answer=(item,text)=>row(item).getByRole('group').getByRole('button',{name:text,exact:true}),change=item=>row(item).getByRole('button',{name:'Ändern: '+item.name,exact:true});
+  const focused=locator=>locator.evaluate(el=>el===document.activeElement),pressed=item=>row(item).locator('.checkout-choice [aria-pressed=true]').allTextContents();
+  const group=async name=>page.locator('[data-group='+name+'] .checkout-row').evaluateAll(rows=>rows.map(row=>row.dataset.item));
+  // For 400 ms after something moved the list ignores a tap. A person is slower than this script.
+  const calm=()=>page.waitForTimeout(450);
+  // A tick is confirmed once the quiet read after it has arrived as well.
+  const ticked=async action=>{const read=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='GET');await action();await read;await calm();};
+  async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name+(result.violations.length?': '+JSON.stringify(result.violations.map(v=>[v.id,v.nodes.map(n=>n.target)])):''));}
+
+  await page.goto(base+'/m/shopping/lists/'+list.id);
+  await page.locator('.shopping-menu>summary').click();await page.locator('.shopping-menu-panel').getByRole('link',{name:'Einkauf abschließen',exact:true}).click();await editor.waitFor();
+  must(page.url()===checkoutURL(list),'The list links to its authenticated checkout');
+  same([await group('open'),await group('filled'),await group('skipped')],[[bulk.id,service.id,loose.id],[known.id,napkins.id],[missing.id,coffee.id]],'What is missing stands first, then what is filled in, then what was not bought, each in the order of the list');
+  await capture('checkout-list-desktop');
+
+  same([await page.locator('#checkout-open-count').innerText(),await next.innerText(),await next.evaluate(el=>el.classList.contains('primary'))],['Noch 3 offen','Zur nächsten offenen Angabe (noch 3)',false],'The page says how much is missing and leads there first');
+  same([await row(missing).getByRole('button').count(),await row(coffee).getByRole('button').allTextContents()],[0,['Doch gekauft']],'An item that is not available offers nothing, one that is not checked off can still have been bought');
+
+  // What earlier purchases fill in, and what they only offer.
+  const milkText=await row(known).innerText();
+  must(milkText.includes('2 l')&&milkText.includes('In den Vorrat: '+milk.name+', '+fridge.name)&&milkText.includes('Am gleichen Namen erkannt'),'A typed item with the same name takes over its destination, and the row says why: '+milkText);
+  must(!/[.,]0{6}/.test(await editor.innerText()),'No amount shows a six-decimal tail');
+  const milkDate=row(known).getByLabel('Mindesthaltbar bis: '+known.name,{exact:true});
+  same([await milkDate.inputValue(),await row(known).getByLabel('Zu verbrauchen bis: '+known.name,{exact:true}).isVisible(),await row(napkins).locator('input:visible').count()],['',false,0],'The date the last purchase had is asked for and never filled in');
+  must((await row(napkins).innerText()).includes('Nur gekauft'),'An earlier purchase without the pantry stays one');
+  await milkDate.fill('2027-01-20');must(await focused(milkDate)&&(await row(known).innerText()).includes('2 l'),'A date entered in the closed row keeps the field and its focus');
+
+  // An amount the list does not name is asked for in the row, and the last one is one press away.
+  await next.click();must((await focused(answer(bulk,'In den Vorrat'))),'The way on leads to the first open answer');
+  const lastAmount=row(loose).getByRole('button',{name:'6 Stück wie zuletzt: '+loose.name,exact:true}),looseAmount=row(loose).getByLabel('Menge: '+loose.name,{exact:true});
+  await looseAmount.fill('1,5');must((await row(loose).innerText()).includes('Menge prüfen')&&(await next.innerText()).includes('noch 3'),'An amount the pantry product cannot take stays open');
+  await looseAmount.fill('6,0');same([await looseAmount.inputValue(),(await row(loose).innerText()).includes('6 Stück')],['6,0',true],'The field keeps what is typed in it, and the row says how it was read');
+  await looseAmount.fill('');must((await row(loose).innerText()).includes('Menge fehlt'),'A cleared amount is missing again');
+  await lastAmount.click();
+  same([await looseAmount.inputValue(),(await row(loose).innerText()).includes('6 Stück'),await next.innerText()],['6',true,'Zur nächsten offenen Angabe (noch 2)'],'One press takes over the last amount');
+  await calm();
+
+  // Bought without the pantry: one press, and the row stays where it is.
+  const place=await row(service).boundingBox();await answer(service,'Nur gekauft').click();
+  same([await pressed(service),await focused(answer(service,'Nur gekauft')),await group('open'),Math.abs((await row(service).boundingBox()).y-place.y)<1],[['Nur gekauft'],true,[bulk.id,service.id,loose.id],true],'An answer is marked, keeps the focus and moves no row');
+  await calm();
+
+  // Into the pantry: the form opens in the row and asks for what is missing.
+  await answer(bulk,'In den Vorrat').click();await form.waitFor();
+  same([await row(bulk).locator('#checkout-line').count(),await focused(answer(bulk,'In den Vorrat')),await change(bulk).getAttribute('aria-expanded')],[1,true,'true'],'The form opens in the row of the item and leaves the focus on the answer');
+  same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=unit]').inputValue(),await form.locator('[name=unit] option').allTextContents()],['1500','g',['Stück','g','kg','ml','l']],'Two packs of 750 g are offered as their content');
+  const plan=await page.locator('#checkout-plan').innerText();must(plan.includes('Geplant: 2 Stück')&&plan.includes('750 g')&&!/[.,]0{6}/.test(plan),'The form names what was planned without six-decimal tails: '+plan);
+  await calm();await page.locator('#checkout-done').click();
+  same([await page.locator('#checkout-line-error').innerText(),await form.isVisible()],['Bitte ein Vorratsprodukt auswählen.',true],'"Fertig" names what is missing');
+  await form.locator('[name=product_id][data-reference-state=ready]').selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);
+  await page.waitForFunction(()=>document.querySelector('#checkout-line [name=unit]').options.length===2);
+  await form.locator('[name=quantity]').fill('1.500007');await form.locator('[name=unit]').selectOption('kg');await form.locator('[name=price]').fill('6.00');await form.locator('[name=best_before]').fill('2027-01-02');
+  must((await page.locator('#checkout-base').innerText()).includes('1500,007 g'),'The base amount of the pantry product is shown exactly while typing');
+  await capture('checkout-position-desktop');
+  await form.locator('[name=quantity]').fill('1.500');must((await page.locator('#checkout-wrong').innerText()).includes('1500 kg oder 1,5 kg')&&await form.locator('[name=quantity]').getAttribute('aria-invalid')==='true','An amount that could be read two ways is asked about');
+  await form.locator('[name=quantity]').fill('1.500007');await page.locator('#checkout-done').click();
+  same([await form.isVisible(),await focused(answer(bulk,'In den Vorrat')),(await row(bulk).innerText()).includes(product.name+', '+location.name+', haltbar bis 02.01.2027')],[false,true,true],'"Fertig" closes the form, returns the focus and leaves the row with its destination and date');
+  await calm();await change(bulk).click();same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=price]').inputValue()],['1,500007','6.00'],'An opened form shows what was entered');
+  await calm();await change(bulk).click();must(!await form.isVisible(),'"Ändern" closes the form as well');await calm();
+
+  // "Nicht gekauft" and "Doch gekauft" are ticks of the list itself.
+  const listItem=item=>api('/api/v1/m/shopping/items/'+item.id,{method:'GET'});
+  await change(napkins).click();await calm();await ticked(()=>answer(napkins,'Nicht gekauft').click());
+  same([(await listItem(napkins)).checked_at??null,await row(napkins).getByRole('button').allTextContents(),await group('filled'),await page.locator('#checkout-changes').isVisible(),await focused(row(napkins).getByRole('button'))],[null,['Doch gekauft'],[known.id,napkins.id],false,true],'"Nicht gekauft" takes the tick off the list, and the own change is no news');
+  await ticked(()=>row(napkins).getByRole('button').click());
+  must((await listItem(napkins)).checked_at&&(await row(napkins).innerText()).includes('Nur gekauft'),'"Doch gekauft" checks it off again with the earlier decision');
+  // The answer gets lost after the list has changed. The repeat carries the same key and body.
+  const lost=[];await page.route('**/api/v1/m/shopping/items/*/actions/check',async route=>{lost.push(route.request());await route.fetch();await route.fulfill({status:504,contentType:'application/json',body:'{"error":"Gateway Timeout"}'});},{times:1});
+  await row(coffee).getByRole('button').click();await row(coffee).getByText('Nicht bestätigt. Vielleicht schon gespeichert.',{exact:true}).waitFor();await calm();
+  must((await next.innerText()).includes('(noch 1)'),'A tick without an answer counts as open');await next.click();
+  must(await focused(row(coffee).getByRole('button',{name:'Erneut senden: '+coffee.name,exact:true})),'The way on leads to its repeat');
+  const again=page.waitForRequest(request=>request.url().endsWith(coffee.id+'/actions/check'));await ticked(()=>row(coffee).getByRole('button',{name:/^Erneut senden/}).click());
+  {const repeat=await again;must(repeat.headers()['idempotency-key']===lost[0].headers()['idempotency-key']&&repeat.postData()===lost[0].postData(),'The repeat sends the same key and body');}
+  same([await row(coffee).locator('.checkout-first').innerText(),await pressed(coffee),await row(coffee).locator('.row-status').isVisible()],['Bitte wählen',[],false],'An item that was bought after all is asked about like the others');
+  await answer(coffee,'Nur gekauft').click();await calm();
+  // A refusal says why, and the list decides what holds.
+  await page.route('**/api/v1/m/shopping/items/*/actions/check',route=>route.fulfill({status:409,contentType:'application/json',body:'{"error":"Der Eintrag wurde zwischenzeitlich geändert."}'}),{times:1});
+  await ticked(()=>answer(coffee,'Nicht gekauft').click());
+  same([(await row(coffee).locator('.row-status').innerText()),await pressed(coffee)],['Der Eintrag wurde zwischenzeitlich geändert.',['Nur gekauft']],'A refused tick names the reason and keeps the answer');
+  await context.setOffline(true);await answer(coffee,'Nicht gekauft').click();must((await row(coffee).locator('.row-status').innerText()).startsWith('Offline nicht möglich.'),'Offline nothing is sent');await context.setOffline(false);await calm();
+
+  // The check before the review slip.
+  same([await next.innerText(),await next.evaluate(el=>el.classList.contains('primary')),await page.locator('#checkout-open-count').innerText()],['Weiter zum Prüfzettel',true,'Alles ergänzt'],'With everything answered the way on is the review slip');
+  await page.route('**/api/v1/m/pantry/products/'+product.id,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Prüfverbindung unterbrochen'})}));await next.click();await page.locator('#checkout-line-error').getByText('Prüfverbindung unterbrochen',{exact:true}).waitFor();
+  must(await form.locator('[name=quantity]').inputValue()==='1,500007'&&await row(bulk).locator('#checkout-line').count()===1,'Failed product validation opens its item and preserves the exact quantity');must(await focused(page.locator('#checkout-line-error')),'Validation failure receives focus');await page.unroute('**/api/v1/m/pantry/products/'+product.id);
+  const toSlip=async()=>{await calm();await next.click();await slip.waitFor();};
+  const reviewed=page.locator('[name=reviewed]');
+  await toSlip();same([await focused(slip),await message.innerText(),await reviewed.isChecked()],[true,'Bitte alles prüfen und unten bestätigen.',false],'The review slip receives keyboard focus, and the line on top says what to do');
   const planLines=(await page.locator('#checkout-lines').innerText()).split('\n').filter(line=>line.startsWith('Plan: '));
-  must(planLines.length>0&&planLines.every(line=>!/[.,]0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
-  must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500,007 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('ausdrücklich ausgelassen')),'Review distinguishes exact stock, non-stock goods and skipped goods');
-  await page.locator('[name=receipt_id]').selectOption(fixture.receipt.id);await page.locator('[name=receipt_total]').fill('8.50');
-  must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('0,50 €')&&text.includes('1 Positionen ohne Schätzung')),'Receipt difference stays explicit and unknown estimates remain unknown');
+  must(planLines.length===7&&planLines.every(line=>!/[.,]0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
+  must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500,007 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('Nicht gekauft.')),'Review distinguishes exact stock, non-stock goods and skipped goods');
+  same(await page.locator('#checkout-lines h3').allTextContents(),[bulk,service,known,loose,napkins,coffee,missing].map(item=>item.name),'The slip names what was bought first, in the order of the list');
+  await page.locator('[name=receipt_id]').selectOption(receipt.id);await page.locator('[name=receipt_total]').fill('8.50');
+  must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('Belegsumme: 8,50 €')&&text.includes('5 gekaufte Positionen ohne Preis')),'Unknown prices stay unknown');
+  await page.locator('#checkout-edit').click();await editor.waitFor();same([await focused(editor),await message.innerText()],[true,'Ändere, was nicht stimmt. Danach geht es weiter zum Prüfzettel.'],'The way back leads to the list');
+  for(const [item,price] of [[service,'2.00'],[known,'0'],[loose,'0'],[napkins,'0'],[coffee,'0']]){await calm();await change(item).click();await form.locator('[name=price]').fill(price);await calm();await page.locator('#checkout-done').click();}
+  await toSlip();
+  must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('0,50 €')&&text.includes('5 Positionen ohne Schätzung')),'Receipt difference stays explicit and unknown estimates remain unknown');
   await page.setViewportSize({width:390,height:844});await page.evaluate(()=>document.documentElement.dataset.theme='dark');await capture('checkout-review-mobile-dark');
   must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Mobile checkout has no horizontal page overflow');
-  await page.evaluate(async fixture=>{const response=await fetch('/api/v1/m/shopping/items/'+fixture.bulk.id,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({data:{quantity:'3'},version:2,generation:fixture.generation})});if(!response.ok)throw Error(await response.text());},fixture);
-  await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();await page.locator('#checkout-message').getByText(/Liste, Produkt oder Preis wurde geändert/).waitFor();
-  must(await page.locator('[name=receipt_total]').inputValue()==='8.50'&&await page.locator('#checkout-review').isVisible(),'A stale source preserves the complete review and receipt draft');
-  await page.locator('#checkout-refresh').click();await page.locator('#checkout-editor:not([hidden])').waitFor();
-  must(await page.locator('#checkout-changes').innerText().then(text=>text.includes(fixture.bulk.name)&&text.includes('Geplante Menge: 2 Stück → 3 Stück')),'Refresh names the changed item and both reviewed quantities');
-  await capture('checkout-conflict-mobile-dark');
-  await reviewAll();
-  must(await page.locator('[name=receipt_id]').inputValue()===fixture.receipt.id,'Refreshing the comparison preserves the selected authorized receipt');
-  must(await page.locator('#checkout-review').evaluate(el=>el.classList.contains('review-slip'))&&await page.locator('#checkout-lines').evaluate(el=>el.classList.contains('slip-rows')),'The final check is a review slip');
+  // Somebody else changes the list while the slip is open.
+  await page.evaluate(async({bulk,generation})=>{const response=await fetch('/api/v1/m/shopping/items/'+bulk.id,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({data:{quantity:'3'},version:2,generation})});if(!response.ok)throw Error(await response.text());},{bulk,generation});
+  const confirm=async()=>{await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();};
+  await confirm();await message.getByText(/Liste, Produkt oder Preis wurde geändert/).waitFor();
+  must(await page.locator('[name=receipt_total]').inputValue()==='8.50'&&await slip.isVisible(),'A stale source preserves the complete review and receipt draft');
+  // The way back through the list reads the comparison again by itself and shows the change before the next slip.
+  await page.locator('#checkout-edit').click();await editor.waitFor();await calm();await next.click();await page.locator('#checkout-changes:not([hidden])').waitFor();
+  must(await focused(page.locator('#checkout-changes'))&&await page.locator('#checkout-changes').innerText().then(text=>text.includes(bulk.name)&&text.includes('Geplante Menge: 2 Stück → 3 Stück'))&&await editor.isVisible(),'The next review first names the changed item and both reviewed quantities');
+  await toSlip();await page.locator('#checkout-refresh').click();await editor.waitFor();
+  must(!await page.locator('#checkout-changes').isVisible(),'A comparison without changes names none');
+  same([await group('open'),await group('filled'),await group('skipped')],[[],[bulk.id,service.id,known.id,loose.id,napkins.id,coffee.id],[missing.id]],'A reload the member asks for sorts the items anew and keeps every entry');
+  await change(bulk).click();must(await form.locator('[name=quantity]').inputValue()==='1,500007','Named conflict review retains the actual purchase quantity');await capture('checkout-conflict-mobile-dark');
+  await toSlip();
+  must(await page.locator('[name=receipt_id]').inputValue()===receipt.id,'Refreshing the comparison preserves the selected authorized receipt');must(!await reviewed.isChecked(),'A new slip has to be confirmed anew');
+  must(await slip.evaluate(el=>el.classList.contains('review-slip'))&&await page.locator('#checkout-lines').evaluate(el=>el.classList.contains('slip-rows')),'The final check is a review slip');
   // Found by review (CodeRabbit's architecture review of #68, round 51): a refused repeat says nothing about the first
   // submission, whose write permission and module generation are checked before the saved answer is looked up. The
   // review stays locked until the current checkout is read, and a read that finds it still open releases the review.
   let neverKey='';const neverOnce=route=>{if(route.request().method()==='POST'&&!neverKey){neverKey=route.request().headers()['idempotency-key'];return route.abort('failed');}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',neverOnce);
-  await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();const neverSlip=page.locator('#checkout-review .slip-unclear');await neverSlip.waitFor();await page.unroute('**/api/v1/shopping/lists/*/checkout',neverOnce);
+  await confirm();const neverSlip=page.locator('#checkout-review .slip-unclear');await neverSlip.waitFor();await page.unroute('**/api/v1/shopping/lists/*/checkout',neverOnce);
   let refusedKey='';const refuseOnce=route=>{if(route.request().method()==='POST'&&!refusedKey){refusedKey=route.request().headers()['idempotency-key'];return route.fulfill({status:403,contentType:'application/json',body:'{"error":"Keine Berechtigung."}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',refuseOnce);
   const refused=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===403);await neverSlip.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await refused;
   await page.waitForFunction(()=>!document.querySelector('#checkout-review .slip-unclear'));await page.unroute('**/api/v1/shopping/lists/*/checkout',refuseOnce);
-  must(refusedKey===neverKey&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isEnabled()&&!await page.locator('#checkout-completed').isVisible()&&(await page.locator('#checkout-message').innerText()).includes('Lade den aktuellen Vergleich'),'A refused repeat keeps the review locked and asks for the current checkout to be loaded');
+  must(refusedKey===neverKey&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isEnabled()&&!await page.locator('#checkout-completed').isVisible()&&(await message.innerText()).includes('Lade den aktuellen Vergleich'),'A refused repeat keeps the review locked and asks for the current checkout to be loaded');
   // Found by review (local CodeRabbit, round 52): a reload that cannot finish, here because its receipt list fails, keeps
   // the review locked and the reload available.
   let failReceipts=true;const receiptsOnce=route=>{if(route.request().method()==='GET'&&failReceipts){failReceipts=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Belege vorübergehend nicht verfügbar."}'});}return route.continue();};await page.route('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
   const receiptsFailed=page.waitForResponse(response=>response.url().endsWith('/attachments')&&response.status()===503);await page.locator('#checkout-refresh').click();await receiptsFailed;await page.waitForFunction(()=>!document.querySelector('#checkout-refresh').disabled);
   await page.unroute('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
-  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&(await page.locator('#checkout-message').innerText()).includes('Belege vorübergehend nicht verfügbar'),'A reload that cannot finish keeps the review locked and the reload available');
-  await page.locator('#checkout-refresh').click();await page.locator('#checkout-editor:not([hidden])').waitFor();
+  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&(await message.innerText()).includes('Belege vorübergehend nicht verfügbar'),'A reload that cannot finish keeps the review locked and the reload available');
+  await page.locator('#checkout-refresh').click();await editor.waitFor();
   must(!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isEnabled()&&await page.locator('#checkout-edit').isEnabled(),'Reading the current checkout, still open, releases the review');
-  await reviewAll();
+  await toSlip();
   let lostKey='',lostBody='';await page.route('**/api/v1/shopping/lists/*/checkout',async route=>{if(route.request().method()!=='POST')return route.continue();lostKey=route.request().headers()['idempotency-key'];lostBody=route.request().postData();const actual=await route.fetch();if(!actual.ok())throw Error('Checkout request itself failed: '+actual.status());await route.fulfill({status:504,contentType:'application/json',body:'{"error":"Gateway Timeout"}'});},{times:1});
-  await page.locator('[name=reviewed]').check();await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).click();const unclear=page.locator('#checkout-review .slip-unclear');await unclear.waitFor();
-  must((await unclear.innerText()).includes('Ergebnis unklar')&&await unclear.evaluate(el=>el===document.activeElement),'An unclear answer shows "Ergebnis unklar" in the slip and takes focus');
+  await confirm();const unclear=page.locator('#checkout-review .slip-unclear');await unclear.waitFor();
+  must((await unclear.innerText()).includes('Ergebnis unklar')&&await focused(unclear),'An unclear answer shows "Ergebnis unklar" in the slip and takes focus');
   must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&await page.locator('#checkout-refresh').isDisabled(),'The reviewed form stays locked until the outcome is known');
   must(await page.evaluate(()=>innerWidth>760||[...document.querySelectorAll('#checkout-confirm-form>.actions>button')].every(button=>button.getBoundingClientRect().height<=64)),'Stacked slip actions keep their natural height on phones');
   await capture('checkout-unclear-mobile-dark');
@@ -110,30 +204,114 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   let emptyKey='',answerEmpty=true;const emptyOnce=route=>{if(route.request().method()==='POST'&&answerEmpty){answerEmpty=false;emptyKey=route.request().headers()['idempotency-key'];return route.fulfill({status:200,contentType:'application/json',body:'{}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',emptyOnce);
   const emptied=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===200);await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await emptied;
   await page.waitForFunction(()=>document.querySelector('#checkout-review .slip-unclear button')?.getAttribute('aria-busy')!=='true');
-  must(emptyKey===lostKey&&await unclear.count()===1&&await page.locator('#checkout-review').isVisible()&&!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A success answer that cannot be shown keeps the unclear slip, the visible review and the locked form');
+  must(emptyKey===lostKey&&await unclear.count()===1&&await slip.isVisible()&&!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled(),'A success answer that cannot be shown keeps the unclear slip, the visible review and the locked form');
   await page.unroute('**/api/v1/shopping/lists/*/checkout',emptyOnce);
-  const repeated=page.waitForRequest(request=>request.url().endsWith('/checkout')&&request.method()==='POST');await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();const again=await repeated;
-  must(lostKey&&again.headers()['idempotency-key']===lostKey&&again.postData()===lostBody,'The repeat sends the same idempotency key and byte-identical body');await page.locator('#checkout-completed:not([hidden])').waitFor();
-  must(await page.locator('#checkout-completed').evaluate(el=>el===document.activeElement),'Completed checkout receives keyboard focus');
+  const repeated=page.waitForRequest(request=>request.url().endsWith('/checkout')&&request.method()==='POST');await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();
+  {const again=await repeated;must(lostKey&&again.headers()['idempotency-key']===lostKey&&again.postData()===lostBody,'The repeat sends the same idempotency key and byte-identical body');}await page.locator('#checkout-completed:not([hidden])').waitFor();
+  must(await focused(page.locator('#checkout-completed')),'Completed checkout receives keyboard focus');
   must(await page.getByRole('link',{name:'Beleg öffnen: Kassenbeleg.png',exact:true}).count()===1,'Completed checkout links the uploaded receipt');
-  const snapshot=await page.evaluate(async fixture=>{const c=await fetch('/api/v1/shopping/lists/'+fixture.list.id+'/checkout').then(r=>r.json());const lots=await fetch('/api/v1/pantry/products/'+fixture.product.id+'/lots').then(r=>r.json());return{c:c.completed,lots};},fixture);
-  must(snapshot.lots.records.length===1&&snapshot.lots.records[0].stock==='1500.007000','A real checkout creates one exact inventory lot');
-  must(snapshot.c.snapshot.unallocated_minor==='50'&&snapshot.c.snapshot.source.items.find(x=>x.id===fixture.bulk.id).quantity==='3.000000','Completion preserves the reviewed plan and unallocated receipt amount');
+  const snapshot=(await comparison(list)).completed.snapshot,lots=async product=>(await api('/api/v1/pantry/products/'+product.id+'/lots',{method:'GET'})).records.map(lot=>[lot.stock,lot.best_before_on??'']).sort();
+  same([await lots(product),await lots(milk),await lots(fruit)],[[['1500.007000','2027-01-02']],[['1000.000000',(await comparison(before)).completed.snapshot.received_on],['2000.000000','2027-01-20']],[['6.000000',''],['6.000000','']]],'A real checkout creates one exact inventory lot for each stored item');
+  must(snapshot.unallocated_minor==='50'&&snapshot.source.items.find(x=>x.id===bulk.id).quantity==='3.000000','Completion preserves the reviewed plan and unallocated receipt amount');
+  same([bulk,service,missing,known,loose,napkins,coffee].map(item=>snapshot.lines.find(line=>line.item_id===item.id).decision),['store','no_stock','skip','store','store','no_stock','no_stock'],'Every item is completed with the decision the list showed');
   await capture('checkout-completed-mobile-dark');await page.reload();await page.locator('#checkout-completed:not([hidden])').waitFor();
   must(!await page.locator('#checkout-review').isVisible(),'Reload opens immutable completion without another submission form');
-  const emptyFixture=await page.evaluate(async()=>{
-   const bootstrap=await fetch('/api/v1/core/bootstrap').then(r=>r.json()),csrf=document.querySelector('meta[name="csrf-token"]').content;
-   const create=async(entity,data)=>{const response=await fetch('/api/v1/m/shopping/'+entity,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({data,generation:bootstrap.states.shopping.generation})});if(!response.ok)throw Error(await response.text());return response.json();};
-   const list=await create('lists',{name:'Parallel geleerte Abschlussliste'}),item=await create('items',{list_id:list.id,name:'Entfernter Entwurf'});return{list,item,generation:bootstrap.states.shopping.generation};
-  });
-  async function remove(item){await page.evaluate(async({item,generation})=>{const response=await fetch('/api/v1/m/shopping/items/'+item.id,{method:'DELETE',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({data:{},version:item.version,generation})});if(!response.ok)throw Error(await response.text());},{item,generation:emptyFixture.generation});}
-  await page.goto(base+'/m/shopping/lists/'+emptyFixture.list.id+'/checkout');await page.locator('#checkout-editor:not([hidden])').waitFor();await remove(emptyFixture.item);await page.locator('#checkout-refresh').click();await page.locator('#checkout-message').getByText(/keine Positionen mehr/).waitFor();
-  must(!await page.locator('#checkout-editor').isVisible()&&!await page.locator('#checkout-review').isVisible()&&!await page.locator('#checkout-next').isVisible(),'Empty refresh closes stale position editor and actions');
-  const second=await page.evaluate(async fixture=>{const response=await fetch('/api/v1/m/shopping/items',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({data:{list_id:fixture.list.id,name:'Vor Abschluss entfernt'},generation:fixture.generation})});if(!response.ok)throw Error(await response.text());return response.json();},emptyFixture);
-  await page.locator('#checkout-refresh').click();await page.locator('#checkout-editor:not([hidden])').waitFor();await page.locator('[name=decision]').selectOption('skip');await page.locator('#checkout-next').click();await page.locator('#checkout-review:not([hidden])').waitFor();await remove(second);await page.locator('#checkout-refresh').click();await page.locator('#checkout-message').getByText(/keine Positionen mehr/).waitFor();
+
+  // On a phone, with items nothing is known about: one press answers them all, and the list stays usable while others change it.
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light';});
+  const quick=await create('shopping','lists',{name:name('Schneller Einkauf')}),add=data=>create('shopping','items',{list_id:quick.id,...data});
+  const nails=await check(await add({name:name('Nägel'),quantity:'1',unit_code:'piece',sort_order:1})),soap=await check(await add({name:name('Seife'),quantity:'2',unit_code:'piece',sort_order:2})),twine=await check(await add({name:name('Schnur'),sort_order:3})),paint=await add({name:name('Farbe'),quantity:'1',unit_code:'piece',sort_order:4});
+  await page.goto(checkoutURL(quick));await editor.waitFor();
+  same([await message.innerText(),await group('open'),await group('skipped')],['Ergänze, was noch fehlt. Beim nächsten Einkauf sind diese Artikel schon ausgefüllt.',[nails.id,soap.id,twine.id],[paint.id]],'A first purchase asks for everything that was bought');
+  await capture('checkout-list-mobile');
+  must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'The list has no horizontal overflow on a phone');
+  must(await editor.evaluate(editor=>[...editor.querySelectorAll('button,input,select')].filter(el=>el.getClientRects().length).every(el=>{const box=el.getBoundingClientRect();return box.height>=44&&box.width>=44;})),'Every control of the list is at least 44 px');
+  // It leaves an answer that was already given alone.
+  const patch=(item,data)=>api('/api/v1/m/shopping/items/'+item.id,{method:'PATCH',body:{data,version:item.version,generation}}),remove=item=>api('/api/v1/m/shopping/items/'+item.id,{method:'DELETE',body:{data:{},version:item.version,generation}}),changes=page.locator('#checkout-changes');
+  let spare=await check(await add({name:name('Kleber'),quantity:'1',unit_code:'piece',sort_order:6}));await page.locator('#checkout-refresh').click();await row(spare).waitFor();must((await changes.innerText()).includes('Neu hinzugefügt: '+spare.name),'Refresh names a new item');
+  spare=await patch(spare,{quantity:'3'});await page.locator('#checkout-refresh').click();await changes.getByText('Geplante Menge: 1 Stück → 3 Stück',{exact:true}).waitFor();must((await changes.innerText()).includes(spare.name)&&!(await changes.innerText()).includes('Neu hinzugefügt'),'Refresh names the changed item and both reviewed quantities');await calm();
+  await answer(spare,'In den Vorrat').click();await calm();await page.getByRole('button',{name:'Alle nur gekauft',exact:true}).click();same([await pressed(spare),await form.isVisible()],[['In den Vorrat'],false],'"Alle nur gekauft" keeps an answer that was given before');
+  await remove(spare);
+  same([await pressed(nails),await pressed(soap),await pressed(twine),await focused(page.locator('#checkout-open-title')),await page.locator('#checkout-live').textContent(),await page.locator('#checkout-all-bought').isVisible(),await next.innerText()],[['Nur gekauft'],['Nur gekauft'],['Nur gekauft'],true,'3 Artikel als „Nur gekauft“ eingetragen.',false,'Zur nächsten offenen Angabe (noch 2)'],'"Alle nur gekauft" answers every open item and still asks for the amount the list did not name');
+  await calm();await next.click();must(await focused(row(twine).getByLabel('Menge: '+twine.name,{exact:true})),'The missing amount is asked for in the row');await row(twine).getByLabel('Menge: '+twine.name,{exact:true}).fill('5');
+  // Two quick taps: the row stays where it is, and what the first tap moved or opened ignores the second.
+  await calm();
+  same(await answer(nails,'In den Vorrat').evaluate(button=>{
+   const row=button.closest('[data-item]'),top=row.getBoundingClientRect().top,box=button.getBoundingClientRect();button.click();
+   const under=document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)?.closest('button');row.querySelector('[data-answer=no_stock]').click();
+   return [under===button,row.querySelector('[aria-pressed=true]').textContent,document.querySelectorAll('.checkout-slot #checkout-line').length,Math.abs(row.getBoundingClientRect().top-top)<1];
+  }),[true,'In den Vorrat',1,true],'A tap right after the form opened is ignored, and the pressed row keeps its place');
+  await capture('checkout-position-mobile');
+  await calm();await answer(nails,'Nur gekauft').click();same([await form.isVisible(),await pressed(nails)],[false,['Nur gekauft']],'A form the answer opened closes with the other answer');
+  // A held Enter key opens the form once and does not flicker.
+  await calm();await change(nails).focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');must(await form.isVisible(),'A held Enter key presses once');await calm();await page.locator('#checkout-done').click();await calm();
+
+  // Others rename, add and remove items. An own tick reads the list again without moving or losing anything.
+  await patch(soap,{quantity:'4'});const added=await check(await add({name:name('Kerzen'),quantity:'1',unit_code:'piece',sort_order:0}));
+  await remove(paint);
+  await page.setViewportSize({width:390,height:600});const top=item=>row(item).evaluate(el=>el.getBoundingClientRect().top);await row(twine).evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-200,behavior:'instant'}));
+  const steadyAt=await top(twine);await ticked(()=>answer(twine,'Nicht gekauft').click());
+  same([await group('open'),await group('skipped'),Math.abs(await top(twine)-steadyAt)<2],[[nails.id,soap.id,twine.id,added.id],[],true],'The quiet read adds and removes items and keeps the others, and the row, in place');
+  {const text=await page.locator('#checkout-changes').innerText();must(text.includes('Neu hinzugefügt: '+added.name)&&text.includes('Entfernt: '+paint.name)&&text.includes('Geplante Menge: 2 Stück → 4 Stück')&&!text.includes(twine.name),'The changes name what others did, not the own tick: '+text);}
+  await page.setViewportSize({width:390,height:844});must((await row(soap).innerText()).includes('4 Stück'),'An amount nobody typed follows the list');
+  // Even the item the focus is in can be removed by somebody else while an own tick is under way.
+  await page.setViewportSize({width:390,height:600});const ink=await check(await add({name:name('Tinte'),sort_order:5}));await ticked(()=>answer(twine,'Nur gekauft').click());
+  await remove(ink);await row(soap).evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-120,behavior:'instant'}));const soapAt=await top(soap);
+  await ticked(()=>page.evaluate(([pressed,held])=>{document.querySelector('[data-item="'+pressed+'"] [data-answer=skip]').click();document.querySelector('[data-item="'+held+'"] [data-answer=store]').focus({preventScroll:true});},[twine.id,ink.id]));
+  same([await row(ink).count(),await focused(page.locator('#checkout-editor')),Math.abs(await top(soap)-soapAt)<2],[0,true,true],'An item that disappears with the focus hands it to the list and moves nothing');await page.setViewportSize({width:390,height:844});
+  await next.click();must(await focused(answer(added,'In den Vorrat')),'A new item is open and comes first on the way on');await answer(added,'Nur gekauft').click();await calm();
+  await next.click();await page.waitForFunction(()=>document.activeElement.id==='checkout-changes');must((await message.innerText()).includes('Die Liste wurde inzwischen geändert')&&await editor.isVisible(),'Changes by others are shown once before the slip');
+  await toSlip();
+  // A refusal makes the next slip read the list again. An answer pressed during that read replaces it and keeps the focus.
+  const refuseConfirm=route=>route.request().method()==='POST'?route.fulfill({status:409,contentType:'application/json',body:'{"error":"Liste, Produkt oder Preis wurde geändert."}'}):route.continue();await page.route('**/api/v1/shopping/lists/*/checkout',refuseConfirm);
+  await page.locator('[name=receipt_id]').selectOption('none');await confirm();await message.getByText(/Produkt oder Preis wurde geändert/).waitFor();await page.unroute('**/api/v1/shopping/lists/*/checkout',refuseConfirm);await page.locator('#checkout-edit').click();await calm();
+  let held=0;const slowly=async route=>{if(route.request().method()==='GET'&&!held++)await new Promise(resolve=>setTimeout(resolve,800));await route.continue().catch(()=>{});};await page.route('**/api/v1/shopping/lists/*/checkout',slowly);
+  await next.click();await change(nails).click();await calm();await ticked(()=>answer(nails,'Nicht gekauft').click());same([held,await slip.isVisible(),await pressed(nails),await focused(answer(nails,'Nicht gekauft'))],[2,false,['Nicht gekauft'],true],'An answer during the read before the slip replaces that read and keeps the focus');
+  await page.unroute('**/api/v1/shopping/lists/*/checkout',slowly);
+  // An answer on an item that was not bought checks it off and counts at once.
+  await ticked(()=>answer(nails,'In den Vorrat').click());same([await pressed(nails),await form.isVisible()],[['In den Vorrat'],true],'"In den Vorrat" on an item that was not bought checks it off, is kept and asks for what is missing');
+  await answer(nails,'Nur gekauft').click();await toSlip();
+  // Leaving asks first while something is entered.
+  let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();};page.once('dialog',leave);await page.evaluate(()=>{location.href='/today';});await page.waitForTimeout(300);must(asked===1&&page.url()===checkoutURL(quick),'Leaving the page with unsaved entries asks first');
+
+  // What the server cannot say is said plainly. The answers below are made up in the browser, nothing is written.
+  const pretend=async(change,html=text=>text)=>{
+   const answerOnce=async route=>{const response=await route.fetch(),body=await response.json();change(body);await route.fulfill({response,body:JSON.stringify(body)});},pageOnce=async route=>{const response=await route.fetch();await route.fulfill({response,body:html(await response.text())});};
+   await page.route('**/api/v1/shopping/lists/*/checkout',answerOnce);await page.route('**/m/shopping/lists/*/checkout',pageOnce);
+   await page.goto(checkoutURL(quick));await page.waitForFunction(()=>!document.querySelector('#checkout-refresh').disabled&&!document.querySelector('#checkout-message').textContent.includes('geladen …'));
+   return async()=>{await page.unroute('**/api/v1/shopping/lists/*/checkout',answerOnce);await page.unroute('**/m/shopping/lists/*/checkout',pageOnce);};
+  };
+  let stop=await pretend(body=>{body.suggestions_unavailable=true;});must((await message.innerText()).startsWith('Vorschläge aus früheren Einkäufen sind gerade nicht verfügbar.')&&await editor.isVisible(),'Without suggestions the purchase can still be finished');await stop();
+  const invented=body=>{body.suggestions={[nails.id]:{source:'name',decision:'store',last_on:'2026-12-20',quantity:'1.000000',unit:'piece',best_before:false,use_by:false,product:{id:product.id,name:product.name,unit_code:'piece',integer_quantities:false,version:1},location:{id:location.id,name:location.name,version:1}}};};
+  stop=await pretend(body=>{invented(body);body.pantry_generation+=1;});same([await message.innerText(),await group('filled'),await pressed(nails)],['Der Modulstand hat sich geändert. Seite neu öffnen.',[],[]],'Suggestions from another state of the pantry module are left out');await stop();
+  stop=await pretend(body=>{invented(body);Object.assign(body.suggestions[nails.id],{source:'plan',decision:''});delete body.suggestions[nails.id].location;});same([await group('filled'),await pressed(nails)],[[],[]],'The meal plan names a product but decides nothing');await calm();await answer(nails,'In den Vorrat').click();
+  must((await row(nails).innerText()).includes('Aus dem Essensplan')&&await form.isVisible()&&await form.locator('[name=product_id]').inputValue()===product.id&&await form.locator('[name=location_id]').inputValue()==='','Its product is marked and filled in once the item goes into the pantry, and the missing place is asked for');await stop();
+  stop=await pretend(body=>{body.pantry_generation=0;body.suggestions={};},text=>text.replace(/data-pantry-generation="[^"]*"/,'data-pantry-generation=""').replace('data-pantry-enabled="true"','data-pantry-enabled="false"'));
+  same([await group('open'),await group('filled'),(await row(nails).innerText()).includes('Nur gekauft')],[[],[added.id,nails.id,soap.id],true],'Without the pantry module only the amount matters');await calm();await change(nails).click();same(await row(nails).getByRole('group').getByRole('button').allTextContents(),['Nur gekauft','Nicht gekauft'],'Without the pantry module nothing can be stored');await stop();
+  stop=await pretend(()=>{},text=>text.replace('data-can-write="true"','data-can-write="false"'));same([await message.innerText(),await editor.isVisible()],['Zum Abschließen ist eine Schreibberechtigung erforderlich.',false],'A reader sees no controls');await stop();
+  // The longest list the server allows.
+  const size=500;stop=await pretend(body=>{const sample=body.items.find(item=>item.id===nails.id);body.items=Array.from({length:size},(_,n)=>({...sample,id:'00000000-0000-4000-8000-'+String(n).padStart(12,'0'),name:'Artikel '+(n+1)}));body.order=body.items.map(item=>item.id);body.suggestions={};});
+  const large=await page.evaluate(async()=>{const start=performance.now();document.querySelector('#checkout-all-bought').click();await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve)));const all=performance.now()-start,one=performance.now();await new Promise(resolve=>setTimeout(resolve,450));const pressAt=performance.now();document.querySelector('.checkout-row:nth-child(250) [data-answer=store]').click();await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve)));return {rows:document.querySelectorAll('.checkout-row').length,all,press:performance.now()-pressAt};});
+  report.large=large;must(large.rows===size&&large.all<4000&&large.press<1000,'A list of 500 items answers quickly: '+JSON.stringify(large));await stop();
+
+  // A list that others emptied closes the list and the slip.
+  const drained=await create('shopping','lists',{name:name('Parallel geleerte Abschlussliste')}),lone=await create('shopping','items',{list_id:drained.id,name:name('Entfernter Entwurf')});
+  await page.goto(checkoutURL(drained));await editor.waitFor();await remove(lone);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
+  must(!await page.locator('#checkout-editor').isVisible()&&!await page.locator('#checkout-review').isVisible()&&!await next.isVisible(),'Empty refresh closes the stale list and its actions');
+  const second=await create('shopping','items',{list_id:drained.id,name:name('Vor Abschluss entfernt')});await page.locator('#checkout-refresh').click();await editor.waitFor();await toSlip();await remove(second);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
   must(!await page.locator('#checkout-review').isVisible()&&!await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).isVisible(),'Empty refresh closes stale final confirmation and leaves the list return link');
   must(await page.getByRole('link',{name:'Zur Liste',exact:true}).isVisible(),'Empty review keeps a usable route back to the list');
-  must(!report.errors.length,'No checkout JavaScript errors');must(!report.externalRequests.length,'No external checkout requests');report.passed=true;
+
+  // The same list in English, with its own number format.
+  await page.goto(checkoutURL(quick));await require('./browser-locale-helper.cjs').setBrowserLocale(page,'en');await editor.waitFor();
+  same([await message.innerText(),await page.locator('#checkout-open-title').innerText(),await answer(nails,'Purchased only').count(),await next.innerText()],['Add what is still missing. Next time these items will already be filled in.','Please complete',1,'To the next missing entry (3 left)'],'The page speaks English');
+  // A wrong entry is named at once, also while the product is still missing, and shows nowhere as an amount.
+  await answer(nails,'To the pantry').click();await form.locator('[name=quantity]').fill('1,500');await form.locator('[name=price]').fill('1.234');await calm();await page.locator('#checkout-wrong').evaluate(el=>el.scrollIntoView({block:'center'}));
+  const both=await page.locator('#checkout-wrong').innerText(),facts=await row(nails).locator('.checkout-name').innerText();must(both.includes('“1,500” can mean 1500 pieces or 1.5 pieces')&&both.includes('decimal places')&&facts===nails.name,'English asks about a comma that may group thousands, and the price says what is wrong: '+both+' | '+facts);
+  await row(nails).getByRole('button',{name:'Change: '+nails.name,exact:true}).click();await calm();await row(nails).getByRole('button',{name:'Change: '+nails.name,exact:true}).click();same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=price]').inputValue()],['1,500','1.234'],'An opened form shows a wrong entry as it was typed');await calm();
+  await page.evaluate(()=>scrollTo(0,0));must(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'The English list has no horizontal overflow on a phone');
+  await require('./browser-locale-helper.cjs').setBrowserLocale(page);
+  must(!report.errors.length,'No checkout JavaScript errors: '+report.errors.join(' '));must(!report.externalRequests.length,'No external checkout requests');report.passed=true;
  }catch(error){report.passed=false;report.failure=String(error);throw error;}
  finally{await fs.writeFile(path.join(output,'browser-report.json'),JSON.stringify(report,null,2));await browser.close();}
  console.log(JSON.stringify({checks:report.checks.length,accessibility:report.accessibility.length,screenshots:report.screenshots.length}));

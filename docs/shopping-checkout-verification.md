@@ -1,5 +1,7 @@
 # Shopping checkout verification — 2026-10-24
 
+> This is the record of 24 October 2026. Since 1 January 2027 the page shows all items in one list instead of one position at a time. The rules are in the [checkout contract](shopping-checkout.md) and in DESIGN.md ("Finishing a purchase"), the evidence for the new page in [implementation.md](implementation.md).
+
 This documentation pass covers **SH11, SH12 and SH20**. It compares the [checkout contract](shopping-checkout.md), [DESIGN.md](../DESIGN.md), the checkout template, browser script, shared CSS, HTTP handler and store transaction with existing execution evidence. The existing Household design remains authoritative. The future recipe package is outside this review.
 
 | Area | Checked implementation and interface evidence |
