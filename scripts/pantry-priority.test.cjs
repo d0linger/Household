@@ -30,6 +30,16 @@ test('a list left open overnight follows the household day, and an earlier devic
  assert.equal(quick.day('2026-12-31',zone,new Date('2026-12-01T12:00:00Z')),'2026-12-31');
  assert.equal(quick.day('2026-12-31','No/Zone',new Date('2027-01-05T12:00:00Z')),'2026-12-31','Without a usable zone the day of the list stays');
 });
+test('the time follows the server, whatever the device does to its own clock',()=>{
+ const hour=36e5,day=24*hour,server=Date.parse('2026-12-31T12:00:00Z'),told=(wrong=0)=>({server,clock:server+wrong,running:5000}),after=(passed,{wrong=0,set=0,slept=0}={})=>({clock:server+wrong+set+passed,running:5000+passed-slept});
+ const passed=(from,now)=>quick.time(from,now).getTime()-server;
+ assert.equal(passed(told(),after(day)),day);
+ for(const wrong of [-3*day,3*day])assert.equal(passed(told(wrong),after(day,{wrong})),day,'A clock that is wrong all the time');
+ assert.equal(passed(told(3*day),after(day,{wrong:3*day,set:-3*day})),day,'A clock that was ahead and is set right meanwhile');
+ assert.equal(passed(told(),after(day,{slept:20*hour})),day,'Running time that stands still while the device sleeps');
+ assert.ok(passed(told(-3*day),after(day,{wrong:-3*day,set:3*day}))>=day,'A clock set forward never turns the day back');
+ assert.equal(quick.time(null,after(day)).getTime(),server+day,'Without an answer that tells the time the device has to do');
+});
 test('an own amount is checked against the shown stock before anything is sent',()=>{
  assert.equal(quick.own(' 1,25 ',lot({stock:'3.000000',unit:'l'}),measure,unit),'1.250000');
  assert.equal(quick.own('500',lot(),measure,unit),'500.000000');

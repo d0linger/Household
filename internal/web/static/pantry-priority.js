@@ -5,12 +5,16 @@ const HouseholdPantryQuick=(()=>{
  const tr=_householdText_pantry_priority_js;
  // Exact amounts come from pantry-daily.js, which the page loads first. Without it the rows keep their links only.
  const exact=typeof HouseholdPantryValues!=='undefined'?HouseholdPantryValues:typeof require==='function'?require('./pantry-daily.js'):null;
- // The household's current day: the day the list was read, or a later one by the clock given, because a list may stay
+ // What the server's clock shows by now: its time in the last answer and what has passed since. The device's clock may be
+ // wrong from the start or set meanwhile, and its running time may stand still while it sleeps, so the longer of the two
+ // counts. A day that begins too early only leads to the reviewed form.
+ function time(told,device){return new Date(told?told.server+Math.max(device.clock-told.clock,device.running-told.running):device.clock);}
+ // The household's current day: the day the list was read, or a later one by the given time, because a list may stay
  // open overnight.
- function day(listed,zone,now=new Date()){
+ function day(listed,zone,now){
   const part={};
   try{for(const {type,value} of new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now))part[type]=value;}catch{return listed;}
-  const device=part.year+'-'+part.month+'-'+part.day;return device>listed?device:listed;
+  const reached=part.year+'-'+part.month+'-'+part.day;return reached>listed?reached:listed;
  }
  // Past any of its dates: such a lot keeps the reviewed way.
  function past(lot,today){return [lot.use_by_on,lot.opening_hint_on,lot.best_before_on].some(date=>Boolean(date)&&String(date).slice(0,10)<today);}
@@ -56,7 +60,7 @@ const HouseholdPantryQuick=(()=>{
   const start=letters.slice(0,58).join(''),cut=start.lastIndexOf(' ');
   return (cut>20?start.slice(0,cut):letters.slice(0,57).join(''))+'…';
  }
- return {day,past,offers,own,body,verdict,brief};
+ return {time,day,past,offers,own,body,verdict,brief};
 })();
 if(typeof module!=='undefined')module.exports=HouseholdPantryQuick;
 if(typeof document!=='undefined')(()=>{
@@ -64,13 +68,13 @@ if(typeof document!=='undefined')(()=>{
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},link=(text,url)=>{const a=node('a',text);a.href=url;a.className='text-action';return a;},unit=v=>v==='piece'?_householdText_pantry_priority_js("Stück"):v==='portion'?_householdText_pantry_priority_js("Portionen"):v,qty=v=>String(v).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.', globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','),date=v=>(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(v).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(v).slice(0,10).split('-').reverse().join('.'));
  let active={q:'',product:''},cursor='',following='',trail=[],busy=false;const params=new URLSearchParams(location.search);form.elements.q.value=params.get('q')||'';const initialProduct=params.get('product')||'';
  const values=()=>({q:form.elements.q.value.trim(),product:form.elements.product.value});
- // How far the server's clock is ahead of the device's, which may be wrong. Every answer tells it.
- let ahead=0;
+ // The server's time in the last answer that told it, and the device's clock and running time at that moment.
+ const device=()=>({clock:Date.now(),running:performance.now()});let told=null;
  // The rows pause while the list loads, so a connection that stalls has to come to an end.
  async function api(url){
   const failed=_householdText_pantry_priority_js("Daten konnten nicht geladen werden.");
   const [r,data]=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)}).then(async r=>[r,await r.json()]).catch(()=>{throw Error(failed);});
-  const told=Date.parse(r.headers.get('date'));if(told)ahead=told-Date.now();
+  const server=Date.parse(r.headers.get('date'));if(server)told={server,...device()};
   if(!r.ok)throw Error(data.error||failed);
   return data;
  }
@@ -94,7 +98,7 @@ if(typeof document!=='undefined')(()=>{
  const writable=root.dataset.writable==='true',live=$('#priority-booking-status'),entries=new Map();
  // A conflict that names no lot may come from an older module generation; the next load of the list then reads it too.
  let generation=Number(root.dataset.generation),outdated=false;
- const today=entry=>quick.day(entry.listed,entry.zone,new Date(Date.now()+ahead));
+ const today=entry=>quick.day(entry.listed,entry.zone,quick.time(told,device()));
  // Saving, unclear, or unclear and then refused on the repeat: the outcome is open, so neither the row nor the list may
  // move on. A lot that is not found any more cannot be settled here and would hold the list for good.
  const unsettled=entry=>Boolean(entry.write)||['consume','undo'].includes(entry.locked)&&!entry.gone;
@@ -272,22 +276,24 @@ if(typeof document!=='undefined')(()=>{
   fetch(view(entry),{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
    .then(async response=>{let data=null;try{data=await response.json();}catch{}return [response.redirected?401:response.status,data];},()=>[0,null])
    .then(async([status,data])=>{
-    // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as
-    // well; where that fails, the receipt has to do.
-    const lot=write.unsure&&quick.verdict(write,status,data)==='saved'?await read(view(entry)).then(({lot})=>lot).catch(()=>null):null;
-    answer(entry,write,status,data,lot);
+    // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as well.
+    const repeated=write.unsure&&quick.verdict(write,status,data)==='saved';
+    answer(entry,write,status,data,repeated?await read(view(entry)).then(({lot})=>lot).catch(()=>null):undefined);
    });
  }
+ // `lot` is set after a repeat only: the lot as it is now, or null when it could not be read.
  function answer(entry,write,status,data,lot){
   const verdict=quick.verdict(write,status,data),undo=write.action==='undo';
   if(verdict==='unclear'){write.unsure=true;write.state=verdict;say(entry,'');return;}
   entry.write=null;
   if(verdict==='saved'){
    adopt(entry,lot||{...entry.lot,stock:data.stock_after,movement_count:data.movement_count});
-   const after=measure(entry.lot.stock,entry.lot.unit);
-   if(undo){entry.undo='';say(entry,tr('Rückgängig gemacht. Bestand danach: %s.',after));return;}
+   // A receipt says what was there right after its booking, the lot what is there now.
+   const left=measure(entry.lot.stock,entry.lot.unit),stock=lot?[tr('Bestand jetzt: %s.',left)]:[tr('Bestand danach: %s.',left)];
+   if(lot===null)stock.push(tr('Der aktuelle Bestand konnte nicht geladen werden.'));
+   if(undo){entry.undo='';say(entry,[tr('Rückgängig gemacht.'),...stock].join(' '));return;}
    entry.undo=data.movement_id;entry.expanded=false;entry.input.value='';
-   say(entry,tr('%s verbraucht. Bestand danach: %s.',measure(data.quantity,data.unit),after));
+   say(entry,[tr('%s verbraucht.',measure(data.quantity,data.unit)),...stock].join(' '));
    return;
   }
   if(verdict==='unproven'){compare(entry,write.action,data.current);return;}
@@ -315,10 +321,11 @@ if(typeof document!=='undefined')(()=>{
   let current=null;
   try{
    // A conflict that names no lot may also come from an older module generation, so both are read again. The lot is gone
-   // only if the server answers otherwise: while it restarts, a proxy may say 404 to everything.
+   // only if the server answers otherwise and the pantry is on: while the server restarts, a proxy may say 404 to
+   // everything, and a pantry that is switched off says it to every lot.
    const missing=error=>{if(error.message==='404')return null;throw error;};
    const [found,bootstrap]=await Promise.all([read(view(entry)).catch(missing),read('/api/v1/core/bootstrap')]);
-   entry.gone=!found;current={lot:found?.lot,generation:bootstrap.states.pantry.generation};
+   entry.gone=!found&&bootstrap.states.pantry.state==='enabled';current={lot:found?.lot,generation:bootstrap.states.pantry.generation};
   }catch{entry.gone=false;}
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.
