@@ -92,8 +92,22 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
 	if requestKey != "" && !value.ValidUUID(requestKey) {
 		return nil, Invalid{"Gültige Chargen- und Vorgangskennung erforderlich"}
 	}
+	var q pantryQuerier = s.Pool
+	if requestKey != "" {
+		// The server may still be working on that request. Its lock is waited for, so the statement below finds whatever it
+		// has stored: read committed takes that statement's snapshot after the wait.
+		tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer rollback(tx)
+		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))", pantryRequestLock(id, requestKey)); err != nil {
+			return nil, err
+		}
+		q = tx
+	}
 	var raw []byte
-	err := s.Pool.QueryRow(ctx, `SELECT jsonb_build_object('lot',`+pantryLotJSON+`,
+	err := q.QueryRow(ctx, `SELECT jsonb_build_object('lot',`+pantryLotJSON+`,
  'legacy_barcode',left(p.barcode,300),'legacy_barcode_copied',EXISTS(SELECT 1 FROM pantry.barcodes bc WHERE bc.household_id=p.household_id AND bc.product_id=p.id AND bc.code=btrim(p.barcode)),
  'packs',coalesce((SELECT jsonb_agg(x.item ORDER BY x.created_at,x.id) FROM
   (SELECT c.id,c.created_at,jsonb_build_object('id',c.id,'version',c.version,'label',c.label,'quantity',c.quantity::text,'unit',c.unit_code,'disabled',c.disabled) item
@@ -130,6 +144,10 @@ func (s *Store) PantryConsumptionView(ctx context.Context, id auth.Identity, lid
 	}
 	if err = pantryDates(lot); err != nil {
 		return nil, err
+	}
+	if requestKey != "" {
+		// Only this member's receipts were searched. The page compares that with the member it was made for.
+		result["member"] = id.UserID
 	}
 	operations := result["operations"].([]any)
 	result["more_operations"] = len(operations) > 20

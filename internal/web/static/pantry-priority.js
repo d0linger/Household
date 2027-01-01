@@ -45,7 +45,8 @@ const HouseholdPantryQuick=(()=>{
  // What an answer proves. No server error proves that nothing was saved: when the database connection ends with the
  // commit, the server reports one for a booking that is stored, and a second booking would count again. `write.unsure`
  // says that an earlier send of the same request got no usable answer. A refusal that brings the lot settles that send as
- // well, because the server looks for its receipt before it reads the lot. Any other refusal proves nothing about it.
+ // well, because the server looks for its receipt before it reads the lot, and for the right member: the page's token
+ // belongs to the session, so another one's is refused earlier. Any other refusal proves nothing about it.
  function verdict(write,status,data){
   const answered=status>=200&&status<300;
   if(answered&&typeof data?.movement_id==='string'&&typeof data.stock_after==='string'&&Number.isSafeInteger(data.movement_count))return 'saved';
@@ -335,11 +336,11 @@ if(typeof document!=='undefined')(()=>{
    // only if the server answers otherwise and the pantry is on: while the server restarts, a proxy may say 404 to
    // everything, and a pantry that is switched off says it to every lot.
    const missing=error=>{if(error.message==='404')return null;throw error;};
-   const look=()=>read(view(entry)+'?request_key='+entry.key).catch(missing),pantry=()=>read('/api/v1/core/bootstrap').then(({user,states})=>{
-    // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab.
-    if(user.id===document.body.dataset.user&&user.household_id===document.body.dataset.household)return states.pantry;
-    trouble=tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.');throw Error();
-   });
+   // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab. Each of
+   // the two answers names the member it was given to, because that can happen between them as well.
+   const {user:member,household}=document.body.dataset,own=(mine,answer)=>{if(mine)return answer;trouble=tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.');throw Error();};
+   const look=()=>read(view(entry)+'?request_key='+entry.key).then(found=>own(!found.member||found.member===member,found)).catch(missing);
+   const pantry=()=>read('/api/v1/core/bootstrap').then(({user,states})=>own(user.id===member&&user.household_id===household,states.pantry));
    let [found,state]=await Promise.all([look(),pantry()]),gone=false;
    if(!found&&state.state==='enabled'){
     // The pantry may have been switched on between the two answers. So the lot has to be missing once more between two

@@ -54,7 +54,7 @@ func (s *Store) MutatePantryStock(ctx context.Context, id auth.Identity, lid, ke
 		return nil, err
 	}
 	hash := sha256.Sum256(encoded)
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", id.HouseholdID+id.UserID+"pantry-stock"+key); err != nil {
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", pantryRequestLock(id, key)); err != nil {
 		return nil, err
 	}
 	var priorHash, prior []byte
@@ -155,6 +155,11 @@ func (s *Store) MutatePantryStock(ctx context.Context, id auth.Identity, lid, ke
 		return nil, shoppingContention(err)
 	}
 	return result, nil
+}
+
+// pantryRequestLock names the advisory lock a stock request holds from before its receipt is looked up until it ends.
+func pantryRequestLock(id auth.Identity, key string) string {
+	return id.HouseholdID + id.UserID + "pantry-stock" + key
 }
 
 // pantryDirectDate refuses a direct consumption of a lot that is past one of its dates; the reviewed form stays open to

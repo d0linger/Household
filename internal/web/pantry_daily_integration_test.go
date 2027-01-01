@@ -351,9 +351,9 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	auditCreate(t, f, "pantry", "stock_movements", store.Record{"lot_id": lid, "reason": "receive", "quantity_delta": "3"})
 	other, _ := auditCreate(t, f, "pantry", "lots", store.Record{"product_id": product["id"], "location_id": lot["location_id"], "received_on": "2026-01-02", "notes": "other lot"})
 	member := shoppingTestMember(t, f, "pantry-open-request", "editor")
-	view := func(lid, key string, status int) store.Record {
+	view := func(session, lid, key string, status int) store.Record {
 		t.Helper()
-		response, raw, err := f.request(http.MethodGet, "/api/v1/pantry/lots/"+lid+"/consume?request_key="+key, f.token, "", "", nil, nil)
+		response, raw, err := f.request(http.MethodGet, "/api/v1/pantry/lots/"+lid+"/consume?request_key="+key, session, "", "", nil, nil)
 		if err != nil || response.StatusCode != status {
 			t.Fatal(response, string(raw), err)
 		}
@@ -366,11 +366,11 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	// What the view says about a request, and the stock it shows beside that.
 	told := func(key string) (map[string]any, string) {
 		t.Helper()
-		record := view(lid, key, 200)
+		record := view(f.token, lid, key, 200)
 		receipt, _ := record["receipt"].(map[string]any)
 		current, _ := record["lot"].(map[string]any)
-		if _, named := record["receipt"]; !named {
-			t.Fatal("the view is silent about the request", record)
+		if _, named := record["receipt"]; !named || key != "" && record["member"] != f.identity.UserID {
+			t.Fatal("the view is silent about the request or about whose it was looked for", record)
 		}
 		return receipt, store.String(current["stock"])
 	}
@@ -394,13 +394,32 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	if receipt, _ = told(memberKey); receipt != nil {
 		t.Fatal("another member's request disclosed", receipt)
 	}
+	// Once that member has signed in in the same browser, the page cannot send its request in their name, where no receipt
+	// would be found: its token belongs to the session before.
+	token, _, err := f.app.Auth.Login(f.ctx, "pantry-open-request", integrationPassword, "", "127.0.0.1", "open-request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, raw, err := f.request(http.MethodPost, "/api/v1/pantry/lots/"+lid+"/consume", token, f.app.Auth.CSRF(f.token, "session"), "application/json", bytes.NewReader(encoded), map[string]string{"Idempotency-Key": key})
+	if err != nil || response.StatusCode != http.StatusForbidden {
+		t.Fatal("another member's session accepts this page's token", response, string(raw), err)
+	}
+	// Asked in that session, the view finds no receipt either. It names the member whose receipts it has searched, so the
+	// page does not take that for "not booked".
+	if record := view(token, lid, key, 200); record["receipt"] != nil || record["member"] != member.UserID {
+		t.Fatal("another member's answer passes for this member's", record)
+	}
 	if receipt, _ = told(""); receipt != nil {
 		t.Fatal("receipt without a request", receipt)
 	}
-	if record := view(store.String(other["id"]), key, 200); record["receipt"] != nil {
+	if record := view(f.token, store.String(other["id"]), key, 200); record["receipt"] != nil {
 		t.Fatal("receipt on another lot", record["receipt"])
 	}
-	view(lid, "1", 422)
+	view(f.token, lid, "1", 422)
 	// The case that leaves a booking open: the pantry is switched off before the repeat, and on again later.
 	module := func(enabled bool) {
 		t.Helper()
@@ -412,7 +431,7 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	if _, err = f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, key, value.UUID(), in); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("repeat while the pantry is off", err)
 	}
-	view(lid, key, 404)
+	view(f.token, lid, key, 404)
 	module(true)
 	if receipt, stock = told(key); receipt["movement_id"] != booked["movement_id"] || stock != "0.500000" {
 		t.Fatal("receipt lost with the switch", receipt, stock)
@@ -425,6 +444,41 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	}
 	if receipt, stock = told(undoKey); receipt["kind"] != "undo" || receipt["movement_id"] != undone["movement_id"] || stock != "2.000000" {
 		t.Fatal("receipt of an undo", receipt, stock)
+	}
+	// The server is still storing the request while its receipt is asked for. The view waits for it, because "no receipt"
+	// would be wrong a moment later.
+	slowKey, slow := value.UUID(), pantryStockInput(t, f, lid)
+	holdCommits(t, f, "pantry.stock_operations", "NEW.request_key='"+slowKey+"'", "false")
+	release, stored, seen := heldCommit(t, f), make(chan error, 1), make(chan store.Record, 1)
+	go func() {
+		_, err := f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, slowKey, value.UUID(), slow)
+		stored <- err
+	}()
+	waitForCommitHold(t, f)
+	go func() {
+		record, err := f.app.Store.PantryConsumptionView(f.ctx, f.identity, lid, slowKey)
+		seen <- store.Record{"view": record, "error": err}
+	}()
+	for waiting := false; !waiting; time.Sleep(20 * time.Millisecond) {
+		select {
+		case early := <-seen:
+			t.Fatal("the view did not wait for the request", early)
+		default:
+		}
+		if err = f.owner.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND NOT granted)").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release()
+	if err = <-stored; err != nil {
+		t.Fatal(err)
+	}
+	answer := <-seen
+	late, _ := answer["view"].(store.Record)
+	receipt, _ = late["receipt"].(map[string]any)
+	current, _ := late["lot"].(map[string]any)
+	if answer["error"] != nil || receipt["kind"] != "consume" || receipt["stock_after"] != "1.000000" || current["stock"] != "1.000000" {
+		t.Fatal("the receipt that was stored meanwhile is missing", answer)
 	}
 }
 

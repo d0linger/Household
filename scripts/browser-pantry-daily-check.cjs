@@ -142,10 +142,14 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await answerOnce('refused',refuse(403));await press('refused','retry');await says('refused',unclear+' Keine Berechtigung.');
   must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'A refused repeat proves nothing and keeps the choices locked');
   await page.locator('#priority-refresh').click();await says('refused',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('refused','reload'),'A booking that is still open after a refused repeat holds the list as well');
+  // Somebody else has signed in in another tab. That session finds no receipt of this member's request, which proves nothing,
+  // and it may have given only one of the two answers: first the one about the lot, later the one about the pantry.
+  const stranger='00000000-0000-4000-8000-000000000000',foreign=unclear+' Keine Berechtigung. Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.',untouched=async()=>await control('refused','half').isDisabled()&&await focused('refused','reload');
+  await afterGuard();await answerOnce('refused',async route=>{const found=await (await route.fetch()).json();await route.fulfill({json:{...found,receipt:null,member:stranger}});});
+  await press('refused','reload');await says('refused',foreign);must(await untouched(),'Receipts searched for another member do not settle the booking');
   await afterGuard();await answerOnce('refused',refuse(500));await press('refused','reload');await says('refused',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');must(await control('refused','half').isDisabled(),'Reading the stock in vain keeps the warning and the lock');
-  // Somebody else has signed in in another tab. That session finds no receipt of this member's request, which proves nothing.
-  const other=await page.evaluate(()=>fetch('/api/v1/core/bootstrap').then(r=>r.json()));other.user.id='00000000-0000-4000-8000-000000000000';await page.route('**/api/v1/core/bootstrap',route=>route.fulfill({json:other}),{times:1});
-  await afterGuard();await press('refused','reload');await says('refused',unclear+' Keine Berechtigung. Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.');must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'Another member who is signed in by now does not settle the booking');
+  const other=await page.evaluate(()=>fetch('/api/v1/core/bootstrap').then(r=>r.json()));other.user.id=stranger;await page.route('**/api/v1/core/bootstrap',route=>route.fulfill({json:other}),{times:1});
+  await afterGuard();await press('refused','reload');await says('refused',foreign);must(await untouched(),'Another member who is signed in by now does not settle the booking');
   // The pantry is switched on again while the stock is read: the lot is still missing in one answer, and the other says that the pantry is on.
   await afterGuard();await answerOnce('refused',refuse(404));await press('refused','reload');await says('refused','250 g verbraucht. Bestand jetzt: 250 g.');
   must(await stock('refused')==='250 g'&&await focused('refused','undo')&&sent('refused').length===2,'The receipt of the open booking comes with the current stock and settles it, also when the lot was missing for a moment');
