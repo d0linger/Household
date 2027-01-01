@@ -46,8 +46,9 @@ const HouseholdPantryQuick=(()=>{
  // commit, the server reports one for a booking that is stored, and a second booking would count again. `write.unsure`
  // says that an earlier send of the same request got no usable answer. A refusal that brings the lot settles that send as
  // well, because the server looks for its receipt before it reads the lot, and for the right member: the page's token
- // belongs to the session, so another one's is refused earlier. That send is not booked later either, because the reason
- // for the refusal stays. Any other refusal proves nothing about it.
+ // belongs to the session, so another one's is refused earlier. That send is not booked later either: a lot that has
+ // changed never fits it again, and a date that has passed stays past, unless somebody sets the household's time zone or
+ // the server's clock back meanwhile. Any other refusal proves nothing about it.
  function verdict(write,status,data){
   const answered=status>=200&&status<300;
   if(answered&&typeof data?.movement_id==='string'&&typeof data.stock_after==='string'&&Number.isSafeInteger(data.movement_count))return 'saved';
