@@ -103,6 +103,8 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const plan=await page.locator('#checkout-plan').innerText();must(plan.includes('Geplant: 2 Stück')&&plan.includes('750 g')&&!/[.,]0{6}/.test(plan),'The form names what was planned without six-decimal tails: '+plan);
   await calm();await page.locator('#checkout-done').click();
   same([await page.locator('#checkout-line-error').innerText(),await form.isVisible()],['Bitte ein Vorratsprodukt auswählen.',true],'"Fertig" names what is missing');
+  await calm();await form.locator('[name=quantity]').fill('1.500');await change(bulk).click();await calm();await change(bulk).click();
+  same([await form.locator('[name=quantity]').inputValue(),(await page.locator('#checkout-wrong').innerText()).includes('1500 g oder 1,5 g')],['1.500',true],'An opened form shows an amount it asks about as it was typed, also while the product is missing');await calm();
   await form.locator('[name=product_id][data-reference-state=ready]').selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);
   await page.waitForFunction(()=>document.querySelector('#checkout-line [name=unit]').options.length===2);
   await form.locator('[name=quantity]').fill('1.500007');await form.locator('[name=unit]').selectOption('kg');await form.locator('[name=price]').fill('6.00');await form.locator('[name=best_before]').fill('2027-01-02');

@@ -277,8 +277,15 @@ func TestShoppingCheckoutSuggestionsFollowAnActiveMealPlanNeed(t *testing.T) {
 		got.Product == nil || got.Product.ID != line.ProductID || got.Location == nil || got.Location.ID != line.LocationID {
 		t.Fatalf("the planned product was not suggested: %+v", got)
 	}
-	// Each of these leaves the need without a say. The fixture sets the state
-	// itself; reaching it through the planner is covered by the planning tests.
+	// The last purchase under this name was not stored. The plan still decides.
+	name := guidedPreview(t, f, f.identity, list)["items"].([]store.Record)[0]["name"]
+	guidedPurchase(t, f, "2026-02-01", guidedLine{store.Record{"name": name}, store.CheckoutLine{Decision: "no_stock", Quantity: "2", Unit: "piece"}})
+	if again, found := suggestion(); !found || !reflect.DeepEqual(again, got) {
+		t.Fatalf("an earlier purchase overruled the plan: %+v", again)
+	}
+	// Each of these leaves the need without a say, and that purchase decides. The
+	// fixture sets the state itself; reaching it through the planner is covered by
+	// the planning tests.
 	if _, err := f.owner.Exec(f.ctx, "ALTER TABLE core.planning_purchase_requirements DISABLE TRIGGER USER"); err != nil {
 		t.Fatal(err)
 	}
@@ -290,8 +297,8 @@ func TestShoppingCheckoutSuggestionsFollowAnActiveMealPlanNeed(t *testing.T) {
 		if _, err := f.owner.Exec(f.ctx, "UPDATE core.planning_purchase_requirements SET "+change.apply+" WHERE id=$1", ids[0]); err != nil {
 			t.Fatal(change.name, err)
 		}
-		if s, found := suggestion(); found {
-			t.Errorf("%s: still suggested %+v", change.name, s)
+		if s, found := suggestion(); !found || s.Source != "name" || s.Decision != "no_stock" {
+			t.Errorf("%s: suggested %+v", change.name, s)
 		}
 		if _, err := f.owner.Exec(f.ctx, "UPDATE core.planning_purchase_requirements SET "+change.undo+" WHERE id=$1", ids[0]); err != nil {
 			t.Fatal(change.name, err)
@@ -305,8 +312,10 @@ func TestShoppingCheckoutSuggestionsFollowAnActiveMealPlanNeed(t *testing.T) {
 func TestShoppingCheckoutOrderMatchesTheListPage(t *testing.T) {
 	f := newIntegrationFixture(t)
 	shop, _ := auditCreate(t, f, "shopping", "stores", store.Record{"name": "Market"})
-	for name, order := range map[string]string{"Dairy": "1", "Bakery": "2"} {
-		auditCreate(t, f, "shopping", "aisles", store.Record{"store_id": shop["id"], "name": name, "sort_order": order})
+	other, _ := auditCreate(t, f, "shopping", "stores", store.Record{"name": "Another market with the same aisles"})
+	for _, aisle := range []store.Record{{"store_id": shop["id"], "name": "Dairy", "sort_order": "1"}, {"store_id": shop["id"], "name": "Bakery", "sort_order": "2"},
+		{"store_id": other["id"], "name": "Dairy", "sort_order": "4"}, {"store_id": other["id"], "name": "Bakery", "sort_order": "3"}} {
+		auditCreate(t, f, "shopping", "aisles", aisle)
 	}
 	list, _ := auditCreate(t, f, "shopping", "lists", store.Record{"name": "Ordered", "store_id": shop["id"]})
 	for _, item := range []store.Record{{"name": "Zucchini", "group_name": "Vegetables"}, {"name": "Apples", "group_name": "Fruit"}, {"name": "Rolls", "group_name": "bakery"},
