@@ -5,9 +5,10 @@ const HouseholdPantryQuick=(()=>{
  const tr=_householdText_pantry_priority_js;
  // Exact amounts come from pantry-daily.js, which the page loads first. Without it the rows keep their links only.
  const exact=typeof HouseholdPantryValues!=='undefined'?HouseholdPantryValues:typeof require==='function'?require('./pantry-daily.js'):null;
- // What the server's clock shows by now: its time in the last answer and what has passed since. The device's clock may be
- // wrong from the start or set meanwhile, and its running time may stand still while it sleeps, so the longer of the two
- // counts. A day that begins too early only leads to the reviewed form.
+ // What the server's clock should show by now: its time in the last answer and what has passed since it was asked. The
+ // device's clock may be wrong from the start or set meanwhile, and its running time may stand still while it sleeps, so
+ // the longer of the two counts. Where both happen at once it falls behind, so it decides only what a row shows: a new
+ // booking asks the server first. A day that begins too early only leads to the reviewed form.
  function time(told,device){return new Date(told?told.server+Math.max(device.clock-told.clock,device.running-told.running):device.clock);}
  // The household's current day: the day the list was read, or a later one by the given time, because a list may stay
  // open overnight.
@@ -68,13 +69,18 @@ if(typeof document!=='undefined')(()=>{
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;},link=(text,url)=>{const a=node('a',text);a.href=url;a.className='text-action';return a;},unit=v=>v==='piece'?_householdText_pantry_priority_js("Stück"):v==='portion'?_householdText_pantry_priority_js("Portionen"):v,qty=v=>String(v).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace('.', globalThis.HouseholdI18n?.language() === 'en' ? '.' : ','),date=v=>(globalThis.HouseholdI18n?.language()==='en'?HouseholdI18n.date(String(v).slice(0,10)+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(v).slice(0,10).split('-').reverse().join('.'));
  let active={q:'',product:''},cursor='',following='',trail=[],busy=false;const params=new URLSearchParams(location.search);form.elements.q.value=params.get('q')||'';const initialProduct=params.get('product')||'';
  const values=()=>({q:form.elements.q.value.trim(),product:form.elements.product.value});
- // The server's time in the last answer that told it, and the device's clock and running time at that moment.
+ // The server's time in the last answer that told it, and the device's clock and running time when it was asked.
  const device=()=>({clock:Date.now(),running:performance.now()});let told=null;
- // The rows pause while the list loads, so a connection that stalls has to come to an end.
+ // Rows pause while an answer is on its way, so a connection that stalls has to come to an end. Every answer tells the
+ // server's time. The server read it after the question, so time counts from there, however late the page hears of it.
+ async function ask(url,options={}){
+  const asked=device(),response=await fetch(url,{...options,headers:{Accept:'application/json',...options.headers},signal:AbortSignal.timeout(20000)}),server=Date.parse(response.headers.get('date'));
+  if(server)told={server,...asked};
+  return response;
+ }
  async function api(url){
   const failed=_householdText_pantry_priority_js("Daten konnten nicht geladen werden.");
-  const [r,data]=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)}).then(async r=>[r,await r.json()]).catch(()=>{throw Error(failed);});
-  const server=Date.parse(r.headers.get('date'));if(server)told={server,...device()};
+  const [r,data]=await ask(url).then(async r=>[r,await r.json()]).catch(()=>{throw Error(failed);});
   if(!r.ok)throw Error(data.error||failed);
   return data;
  }
@@ -252,34 +258,47 @@ if(typeof document!=='undefined')(()=>{
  function follow(entry){
   if(busy||entry.reading||entry.write?.state==='saving')return;
   if(entry.locked)void reread(entry);
-  else if(entry.write){entry.write.pressed=entry.next;send(entry);}
+  else if(entry.write){entry.write.pressed=entry.next;void send(entry);}
   else if(entry.undo)start(entry,entry.next,'undo',{movement_id:entry.undo});
  }
  function start(entry,pressed,action,detail){
   problem(entry,'');
   entry.write={action,pressed,key:crypto.randomUUID(),body:quick.body(entry.lot,generation,action,detail),state:'saving',unsure:false};
-  send(entry);
+  void send(entry);
  }
  const view=({lot})=>'/api/v1/pantry/lots/'+lot.id+'/consume';
  async function read(url){
-  const response=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
+  const response=await ask(url);
   if(!response.ok||response.redirected)throw Error(String(response.status));
   return response.json();
  }
- function send(entry){
+ // Whether a new consumption may be sent. No clock of the device proves how long the list was open: one may stand still
+ // while the device sleeps, the other may be set meanwhile. So the server is asked for its time first, while the row is
+ // already saving. Any answer but a server error tells it, and what a refusal means the answer to the booking says.
+ async function timely(entry){
+  const status=await ask(view(entry),{method:'HEAD'}).then(response=>response.status,()=>0),answered=status>0&&status<500;
+  if(answered&&quick.offers(entry.lot,today(entry)))return true;
+  // Nothing was sent, so nothing is left open.
+  entry.write=null;
+  if(answered)offered(entry);else refuse(entry,tr('Der Server ist gerade nicht erreichbar. Es wurde kein neuer Verbrauch gebucht.'));
+  return false;
+ }
+ async function send(entry){
   const {write}=entry,csrf=document.querySelector('meta[name="csrf-token"]').content;
   // Without a connection nothing is sent and nothing is booked, as on shopping rows; only an unclear write stays open.
   if(!navigator.onLine&&!write.unsure){entry.write=null;refuse(entry,tr('Offline nicht möglich. Buchen braucht eine Verbindung.'));return;}
+  write.state='saving';wait(entry);
+  if(write.action==='consume'&&!write.unsure&&!await timely(entry))return;
   // From here on the row's undo would belong to this booking, not to the one before.
   if(write.action==='consume')entry.undo='';
-  write.state='saving';wait(entry);
-  fetch(view(entry),{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body,signal:AbortSignal.timeout(20000)})
-   .then(async response=>{let data=null;try{data=await response.json();}catch{}return [response.redirected?401:response.status,data];},()=>[0,null])
-   .then(async([status,data])=>{
-    // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as well.
-    const repeated=write.unsure&&quick.verdict(write,status,data)==='saved';
-    answer(entry,write,status,data,repeated?await read(view(entry)).then(({lot})=>lot).catch(()=>null):undefined);
-   });
+  let status=0,data=null;
+  try{
+   const response=await ask(view(entry),{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,'Idempotency-Key':write.key},body:write.body});
+   status=response.redirected?401:response.status;data=await response.json();
+  }catch{}
+  // The receipt of a repeat holds the stock of its own time. Somebody may have booked since, so the lot is read as well.
+  const repeated=write.unsure&&quick.verdict(write,status,data)==='saved';
+  answer(entry,write,status,data,repeated?await read(view(entry)).then(({lot})=>lot).catch(()=>null):undefined);
  }
  // `lot` is set after a repeat only: the lot as it is now, or null when it could not be read.
  function answer(entry,write,status,data,lot){
@@ -308,12 +327,13 @@ if(typeof document!=='undefined')(()=>{
    say(entry,HouseholdPending.label(verdict==='locked'?'unclear':'failed')+' '+reason,true);
   }
  }
- // Takes over the lot that was read again and says what a person needs to judge it. After a refused repeat only the
- // stock before and now can show whether the first send was saved.
+ // Takes over the lot that was read again and says what a person needs to judge it. After a refused repeat the stock
+ // before and now is a hint whether the first send was saved. Others may have booked too, so the lot's own page, which
+ // lists its bookings, has to settle it.
  function compare(entry,action,lot){
   const before=measure(entry.lot.stock,entry.lot.unit),now=measure(lot.stock,lot.unit);adopt(entry,lot);
-  if(action==='consume')say(entry,tr('Bestand vorher: %s, jetzt: %s. Prüfe, ob dein Verbrauch schon abgezogen ist, bevor du neu buchst.',before,now),true);
-  else if(action==='undo')say(entry,tr('Bestand vorher: %s, jetzt: %s. Prüfe, ob dein Verbrauch schon rückgängig gemacht ist.',before,now),true);
+  if(action==='consume')say(entry,tr('Bestand vorher: %s, jetzt: %s. Prüfe auf der Seite der Charge, ob dein Verbrauch schon gebucht ist, bevor du neu buchst.',before,now),true);
+  else if(action==='undo')say(entry,tr('Bestand vorher: %s, jetzt: %s. Prüfe auf der Seite der Charge, ob dein Verbrauch schon rückgängig gemacht ist.',before,now),true);
   else say(entry,tr('Bestand jetzt: %s.',now));
  }
  async function reread(entry){
@@ -324,8 +344,15 @@ if(typeof document!=='undefined')(()=>{
    // only if the server answers otherwise and the pantry is on: while the server restarts, a proxy may say 404 to
    // everything, and a pantry that is switched off says it to every lot.
    const missing=error=>{if(error.message==='404')return null;throw error;};
-   const [found,bootstrap]=await Promise.all([read(view(entry)).catch(missing),read('/api/v1/core/bootstrap')]);
-   entry.gone=!found&&bootstrap.states.pantry.state==='enabled';current={lot:found?.lot,generation:bootstrap.states.pantry.generation};
+   const look=()=>read(view(entry)).catch(missing),pantry=()=>read('/api/v1/core/bootstrap').then(({states})=>states.pantry);
+   let [found,state]=await Promise.all([look(),pantry()]),gone=false;
+   if(!found&&state.state==='enabled'){
+    // The pantry may have been switched on between the two answers. So the lot has to be missing once more between two
+    // answers that name the same version: every switch raises it.
+    const {version}=state;found=await look();state=await pantry();
+    gone=!found&&state.state==='enabled'&&state.version===version;
+   }
+   entry.gone=gone;current={lot:found?.lot,generation:state.generation};
   }catch{entry.gone=false;}
   entry.reading=false;
   // The list may have been loaded again meanwhile. Then this row is gone, and a late answer must not change the page.

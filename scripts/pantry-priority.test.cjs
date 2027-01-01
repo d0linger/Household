@@ -40,6 +40,13 @@ test('the time follows the server, whatever the device does to its own clock',()
  assert.ok(passed(told(-3*day),after(day,{wrong:-3*day,set:3*day}))>=day,'A clock set forward never turns the day back');
  assert.equal(quick.time(null,after(day)).getTime(),server+day,'Without an answer that tells the time the device has to do');
 });
+test('hours that pass while the device sleeps and its clock is set right are known to the server only',()=>{
+ const hour=36e5,server=Date.parse('2027-01-01T22:00:00Z'),last=lot({best_before_on:'2027-01-01'}),offered=(told,now)=>quick.offers(last,quick.day('2027-01-01','Europe/Vienna',quick.time(told,now)));
+ // Three days ahead when the list was read. Four hours later neither clock of the device has moved on.
+ const now={clock:server+4*hour,running:5000};
+ assert.ok(offered({server,clock:server+72*hour,running:5000},now),'The row still shows its choices');
+ assert.equal(offered({server:server+4*hour,...now},now),null,'The answer that a booking waits for ends them');
+});
 test('an own amount is checked against the shown stock before anything is sent',()=>{
  assert.equal(quick.own(' 1,25 ',lot({stock:'3.000000',unit:'l'}),measure,unit),'1.250000');
  assert.equal(quick.own('500',lot(),measure,unit),'500.000000');
