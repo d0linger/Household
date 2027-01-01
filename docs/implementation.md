@@ -4860,8 +4860,17 @@ The screenshots still fit: between 8d224ac and 9a8fe9f only the pantry's priorit
 
 A Gemini review of 667ee08 found nothing. A local CodeRabbit deep review of the same commit found two points, both corrected:
 
-- The commands for updating from a checkout went on after a failed backup or restore check, so migrations could have run without a proven way back. They are now one chain that stops at the first failure. Its shell syntax was checked; the chain itself was not run.
+- The commands for updating from a checkout went on after a failed backup or restore check, so migrations could have run without a proven way back. Now each step needs the one before it.
 - The README promised a selected odometer in every case. The app selects one only when it is clear which one counts on that date.
+
+CodeRabbit's review of pull request 74, at e8fe22a, found five more points in the same commands, all fixed by writing them in two steps that are the same the first and every other time:
+
+- Incompatible upgrades are pointed out before the commands, because the app keeps running after the backup.
+- The first time, backup and trial restore use the old image, and only then `HOUSEHOLD_IMAGE` changes.
+- The image that runs now is kept under a tag with the time, also the first time, so a second attempt cannot replace it.
+- The health check runs only after a successful start.
+
+The shell syntax of both steps was checked, and the command that keeps the image was run on a disposable container. The two steps as a whole were not run.
 
 ## Werkbank redesign: round 59, push device removal and the full browser suite (2026-12-30)
 

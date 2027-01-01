@@ -411,34 +411,44 @@ running app.
 
 ### Update a local installation from a checkout
 
-This runs your own build of a branch instead of the published image. Set
-`HOUSEHOLD_IMAGE=household:local` in `.env` once, then run in the checkout that holds
-`.env`. Compose names containers and volumes after the folder, so a checkout under
-another folder name starts a second, empty installation.
+This runs your own build of a branch instead of the published image. Run everything in the
+checkout that holds `.env`. Compose names containers and volumes after the folder, so a
+checkout under another folder name starts a second, empty installation.
+
+Read [Upgrades](#upgrades) first. If the new version needs incompatible maintenance, follow
+the procedure named there instead: here the app keeps running after the backup, and a
+restore would lose what is saved meanwhile.
+
+Back up with the version that runs now, prove that the backup restores, and keep the image
+for a rollback:
 
 ```sh
-docker compose run --rm --no-deps backup backup &&                 # backup with the old version
-docker compose run --rm --no-deps backup restore-check latest &&   # and prove that it restores
-docker tag household:local household:previous &&                   # keep the old image for rollback
+docker compose run --rm --no-deps backup backup &&
+docker compose run --rm --no-deps backup restore-check latest &&
+docker tag "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")" \
+  "household:before-$(date +%Y%m%d-%H%M)"
+```
+
+Go on only if all of that succeeded. The first time, now set
+`HOUSEHOLD_IMAGE=household:local` in `.env`. Then build and start:
+
+```sh
 git pull --ff-only &&
 docker build --target ocr --build-arg HOUSEHOLD_COMMIT=$(git rev-parse HEAD) -t household:local . &&
-docker compose up -d
+docker compose up -d &&
 docker compose exec app household healthcheck
 ```
 
-The `&&` stops the update at the first command that fails. Without a proven backup and the
-new code, nothing is built and no migration runs.
-
-The first time, take and check the backup before you change `HOUSEHOLD_IMAGE`, and skip
-`docker tag` because there is no `household:local` yet. The database, uploads and
-backups live in named volumes and `.env` stays as it is. The last command reports the
-app as unavailable until the migrations and its first self-check are through; repeat it
+Each `&&` stops at the first command that fails. The database, uploads and backups live in
+named volumes, and nothing else in `.env` changes. The health check reports the app as
+unavailable until the migrations and its first self-check are through; repeat it on its own
 after a few seconds.
 
-Migrations run at start, so read [Upgrades](#upgrades) before going back to
-`household:previous`. A page that is already open keeps the old interface until you
-reload it. "Load now" in the update notice also renews the parts the browser keeps for
-offline use.
+To go back, set `HOUSEHOLD_IMAGE` to the tag from before your first attempt;
+`docker image ls household` lists them. Migrations run at start, and an older image may not
+accept the newer database: see [Upgrades](#upgrades). A page that is already open keeps the
+old interface until you reload it. "Load now" in the update notice also renews the parts the
+browser keeps for offline use.
 
 ### CI and releases
 
