@@ -71,10 +71,11 @@ if(typeof document!=='undefined')(()=>{
  const values=()=>({q:form.elements.q.value.trim(),product:form.elements.product.value});
  // The server's time in the last answer that told it, and the device's clock and running time when it was asked.
  const device=()=>({clock:Date.now(),running:performance.now()});let told=null;
+ const stamp=response=>Date.parse(response.headers.get('date'));
  // Rows pause while an answer is on its way, so a connection that stalls has to come to an end. Every answer tells the
  // server's time. The server read it after the question, so time counts from there, however late the page hears of it.
  async function ask(url,options={}){
-  const asked=device(),response=await fetch(url,{...options,headers:{Accept:'application/json',...options.headers},signal:AbortSignal.timeout(20000)}),server=Date.parse(response.headers.get('date'));
+  const asked=device(),response=await fetch(url,{...options,headers:{Accept:'application/json',...options.headers},signal:AbortSignal.timeout(20000)}),server=stamp(response);
   if(server)told={server,...asked};
   return response;
  }
@@ -171,7 +172,7 @@ if(typeof document!=='undefined')(()=>{
  const who=({lot})=>[lot.product_name,quick.brief(batch(lot)),lot.location,lot.priority_date&&due(lot)+' '+date(lot.priority_date)].filter(Boolean).join(', ');
  function label(target,text,entry){target.setAttribute('aria-label',text+': '+who(entry));}
  function problem(entry,text){
-  // A message that goes while a person types moves only what is below, so the corrected amount can be booked at once.
+  // A message that goes while a person types moves only what is below, so that does not hold back the corrected amount.
   if(text)shift(entry);else if(!entry.problem.hidden)nudge(entry);
   entry.problem.textContent=text;entry.problem.hidden=!text;
   if(text)entry.input.setAttribute('aria-invalid','true');else entry.input.removeAttribute('aria-invalid');
@@ -274,9 +275,10 @@ if(typeof document!=='undefined')(()=>{
  }
  // Whether a new consumption may be sent. No clock of the device proves how long the list was open: one may stand still
  // while the device sleeps, the other may be set meanwhile. So the server is asked for its time first, while the row is
- // already saving. Any answer but a server error tells it, and what a refusal means the answer to the booking says.
+ // already saving. A refusal tells it as well, and what it means the answer to the booking says. A server error and an
+ // answer without the time count as none.
  async function timely(entry){
-  const status=await ask(view(entry),{method:'HEAD'}).then(response=>response.status,()=>0),answered=status>0&&status<500;
+  const status=await ask(view(entry),{method:'HEAD'}).then(response=>stamp(response)?response.status:0,()=>0),answered=status>0&&status<500;
   if(answered&&quick.offers(entry.lot,today(entry)))return true;
   // Nothing was sent, so nothing is left open.
   entry.write=null;

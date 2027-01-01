@@ -62,9 +62,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    }
    return {product:product.id,name:'Direktverbrauch '+suffix,place:'Kühlschrank '+suffix,lots,dates};
   },fixture);
-  const list=base+'/m/pantry/priority?product='+direct.product,bookings=[];
-  const url=name=>base+'/api/v1/pantry/lots/'+direct.lots[name]+'/consume',sent=name=>bookings.filter(booking=>booking.url===url(name));
+  const list=base+'/m/pantry/priority?product='+direct.product,bookings=[],questions=[];
+  const url=name=>base+'/api/v1/pantry/lots/'+direct.lots[name]+'/consume',sent=name=>bookings.filter(booking=>booking.url===url(name)),asked=name=>questions.filter(question=>question===url(name)).length;
   page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/consume'))bookings.push({url:request.url(),key:request.headers()['idempotency-key'],body:request.postData()});});
+  page.on('request',request=>{if(request.method()==='HEAD')questions.push(request.url());});
   const row=name=>page.locator('[data-lot="'+direct.lots[name]+'"]'),control=(name,kind)=>row(name).locator('[data-quick='+kind+']');
   // A row that has just opened or closed ignores the next tap for a moment, like one that has just shown an outcome.
   const press=async(name,kind)=>{await control(name,kind).click();if(kind==='toggle')await afterGuard();};
@@ -79,7 +80,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    if(detail.action==='undo')body.movement_id=view.operations.find(operation=>operation.kind==='consume').movement_id;
    const r=await fetch('/api/v1/pantry/lots/'+lid+'/consume',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());
   },{lid:direct.lots[name],generation:fixture.generation,detail});
-  const unclear='Nicht bestätigt. Vielleicht schon gespeichert.',refuse=status=>route=>route.fulfill({status,contentType:'application/json',body:'{"error":"Keine Berechtigung"}'});
+  const unclear='Nicht bestätigt. Vielleicht schon gespeichert.',refuse=(status,headers={})=>route=>route.fulfill({status,headers,contentType:'application/json',body:'{"error":"Keine Berechtigung"}'}),withTime=()=>({date:new Date().toUTCString()});
   const reloadList=async()=>{await page.locator('[data-lot]').evaluateAll(nodes=>nodes.forEach(node=>{node.dataset.seen='';}));await page.locator('#priority-refresh').click();await page.locator('[data-lot="'+direct.lots.offline+'"]:not([data-seen])').waitFor();};
   const inRow=(name,selector)=>'[data-lot="'+direct.lots[name]+'"] '+selector,undoOf=name=>inRow(name,'[data-quick=undo]');
   // A tap that was already on its way when `sign` comes up, or when it goes, so sooner than any person could aim again.
@@ -214,8 +215,14 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   const away='Der Server ist gerade nicht erreichbar. Es wurde kein neuer Verbrauch gebucht.',known=sent('all').length;await answerOnce('all',route=>route.abort(),true);await press('all','half');await says('all','250 g verbraucht. Bestand danach: 250 g. '+away);
   must(sent('all').length===known&&await control('all','half').isEnabled()&&await control('all','undo').isEnabled(),'A server that cannot be reached is asked before anything is sent, so no booking stays open and the last one can be taken back');
   await afterGuard();await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 500 g.');
-  await afterGuard();await answerOnce('all',refuse(503),true);await press('all','half');await says('all',away);must(sent('all').length===known+1&&await control('all','half').isEnabled()&&await serverStock('all')==='500.000000','A server error keeps a new booking back as well');
-  await afterGuard();await answerOnce('all',refuse(403),true);await answerOnce('all',refuse(403));await press('all','half');await says('all','Nicht gespeichert. Keine Berechtigung.');must(sent('all').length===known+2,'A refusal tells the time too, and the answer to the booking names the reason');
+  await afterGuard();await answerOnce('all',refuse(503,withTime()),true);await press('all','half');await says('all',away);must(sent('all').length===known+1&&await control('all','half').isEnabled()&&await serverStock('all')==='500.000000','A server error keeps a new booking back as well');
+  const askedBefore=asked('all');await afterGuard();await answerOnce('all',refuse(403),true);await press('all','half');await says('all',away);must(asked('all')===askedBefore+1&&sent('all').length===known+1,'So does an answer that does not tell the time');
+  await afterGuard();await answerOnce('all',refuse(403,withTime()),true);await answerOnce('all',refuse(403));await press('all','half');await says('all','Nicht gespeichert. Keine Berechtigung.');must(sent('all').length===known+2,'A refusal tells the time too, and the answer to the booking names the reason');
+  // The row is saving from the press on, so a second press long after the first neither asks nor books again.
+  let answerTime;const timeIsDue=new Promise(resolve=>{answerTime=resolve;});await afterGuard();await answerOnce('all',async route=>{const response=await route.fetch();await timeIsDue;await route.fulfill({response});},true);
+  await press('all','half');await afterGuard();await page.keyboard.press('Enter');answerTime();await says('all','250 g verbraucht. Bestand danach: 250 g.');
+  must(asked('all')===askedBefore+3&&sent('all').length===known+3&&await serverStock('all')==='250.000000','A row that asks for the time is saving already, so another press on it sends nothing more');
+  await afterGuard();await press('all','undo');await says('all','Rückgängig gemacht. Bestand danach: 500 g.');
 
   // The device's clock is three days behind when the list is loaded, and is set back three more while the days pass. What
   // the page reads as the server's time passes with them. While the device sleeps only the server's time passes, and while
