@@ -419,36 +419,43 @@ Read [Upgrades](#upgrades) first. If the new version needs incompatible maintena
 the procedure named there instead: here the app keeps running after the backup, and a
 restore would lose what is saved meanwhile.
 
-Back up with the version that runs now, prove that the backup restores, and keep the image
-for a rollback:
+First keep the image that runs now under a tag of its own, back up with it and prove that
+the backup restores:
 
 ```sh
-docker compose run --rm --no-deps backup backup &&
-docker compose run --rm --no-deps backup restore-check latest &&
-docker tag "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")" \
-  "household:before-$(date +%Y%m%d-%H%M)"
+running=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)") &&
+before=household:before-$(date +%Y%m%d)-$(printf %.12s "${running#sha256:}") &&
+docker tag "$running" "$before" &&
+HOUSEHOLD_IMAGE=$before docker compose run --rm --no-deps backup backup &&
+HOUSEHOLD_IMAGE=$before docker compose run --rm --no-deps backup restore-check latest &&
+echo "Way back: $before"
 ```
 
-Go on only if all of that succeeded. The first time, now set
-`HOUSEHOLD_IMAGE=household:local` in `.env`. Then build and start:
+Go on only if the last line appears. Set `HOUSEHOLD_IMAGE=household:local` in `.env`, then
+build and start:
 
 ```sh
+docker compose config --images | grep -x household:local &&
 git pull --ff-only &&
 docker build --target ocr --build-arg HOUSEHOLD_COMMIT=$(git rev-parse HEAD) -t household:local . &&
 docker compose up -d &&
 docker compose exec app household healthcheck
 ```
 
-Each `&&` stops at the first command that fails. The database, uploads and backups live in
-named volumes, and nothing else in `.env` changes. The health check reports the app as
-unavailable until the migrations and its first self-check are through; repeat it on its own
-after a few seconds.
+Each `&&` stops at the first command that fails. The first line of the second step fails when
+Compose would start another image, because `.env` names one or a `HOUSEHOLD_IMAGE` exported
+in your shell overrides it. The health check reports the app as unavailable until the
+migrations and its first self-check are through; repeat it on its own after a few seconds.
 
-To go back, set `HOUSEHOLD_IMAGE` to the tag from before your first attempt;
-`docker image ls household` lists them. Migrations run at start, and an older image may not
-accept the newer database: see [Upgrades](#upgrades). A page that is already open keeps the
-old interface until you reload it. "Load now" in the update notice also renews the parts the
-browser keeps for offline use.
+Database, uploads and backups live in named volumes, and nothing else in `.env` changes. You
+can repeat both steps after a failed attempt: the first one always uses the image that runs at
+that moment, and the tag contains its ID, so it never ends up on another image.
+
+To go back, set `HOUSEHOLD_IMAGE` in `.env` to the tag from before your first attempt
+(`docker image ls household` lists them) and run `docker compose up -d`. Migrations run at
+start, and an older image may not accept the newer database: see [Upgrades](#upgrades). A page
+that is already open keeps the old interface until you reload it. "Load now" in the update
+notice also renews the parts the browser keeps for offline use.
 
 ### CI and releases
 

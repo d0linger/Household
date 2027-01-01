@@ -4850,7 +4850,7 @@ Checks:
 The branch was merged with `dev` at 9a8fe9f and every statement of the new passages was compared with the code there. Corrections:
 
 - The list "Use first" posts consumption directly and has no review slip. It has its own entry under "Day to day", and the review slips now name only refuelling, purchase and cooking.
-- The third brightness mode is called "Automatic" in the app, not "System", and the account menu is copper in one of the two colour families only.
+- The third brightness mode is called "Automatic" in the app, not "System", and the account menu has the same plum background in both colour families; only its selection is copper in one of them.
 - The backup page lists the newest jobs, not their whole history.
 - `app` and `backup` share the lock for uploaded files, not for tables. The stronger reason to update both together is now named: a backup records the schema versions its own image knows.
 - A reload already shows the new interface. Only an open page and the parts kept for offline use wait.
@@ -4863,14 +4863,21 @@ A Gemini review of 667ee08 found nothing. A local CodeRabbit deep review of the 
 - The commands for updating from a checkout went on after a failed backup or restore check, so migrations could have run without a proven way back. Now each step needs the one before it.
 - The README promised a selected odometer in every case. The app selects one only when it is clear which one counts on that date.
 
-CodeRabbit's review of pull request 74, at e8fe22a, found five more points in the same commands, all fixed by writing them in two steps that are the same the first and every other time:
+CodeRabbit's review of pull request 74, at e8fe22a, found five more points in the same commands, all fixed by writing them in two steps:
 
 - Incompatible upgrades are pointed out before the commands, because the app keeps running after the backup.
 - The first time, backup and trial restore use the old image, and only then `HOUSEHOLD_IMAGE` changes.
-- The image that runs now is kept under a tag with the time, also the first time, so a second attempt cannot replace it.
+- The image that runs now is kept under a tag of its own, also the first time.
 - The health check runs only after a successful start.
 
-The shell syntax of both steps was checked, and the command that keeps the image was run on a disposable container. The two steps as a whole were not run.
+Its second review, at f7a4f69, was about repeating the steps and going back, and found five points:
+
+- The tag had only the time to the minute, so a quick second attempt could still replace it. It now holds the day and the image ID and never ends up on another image.
+- A repeated backup used the image named in `.env`, which may be missing or newer than the one that runs. The image is now tagged first, and backup and trial restore use that tag.
+- After going back, the next update would have built a new image and started the old one. `HOUSEHOLD_IMAGE` is now set at every update, and the second step stops first if Compose would start another image. That also covers the fifth point, a variable exported in the shell.
+- Going back needs `docker compose up -d` after the change in `.env`.
+
+Both steps were then run, taken from the README, against a disposable Compose project with stand-in images: the first update, a repeated first step, a build that was not started, a forgotten `.env`, an exported variable and the way back. Only the image names, `git pull` and the build command were replaced. They were not run as a whole against a Household installation.
 
 ## Werkbank redesign: round 59, push device removal and the full browser suite (2026-12-30)
 
