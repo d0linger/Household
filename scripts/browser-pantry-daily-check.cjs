@@ -105,7 +105,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await capture('direct-open-desktop');
   await press('twice','half');await says('twice','250 g verbraucht. Bestand danach: 250 g.');
   must(sent('twice').length===1&&await stock('twice')==='250 g'&&await control('twice','half').isHidden(),'Two touches book half of the stock without a review slip');
-  must(await focused('twice','undo')&&await page.locator('#priority-booking-status').textContent()==='250 g verbraucht. Bestand danach: 250 g. '+identity('twice','Fall twice'),'After the booking the focus is on its undo and the live region says the outcome and the lot');
+  must(await focused('twice','undo')&&await control('twice','undo').getAttribute('aria-label')==='Rückgängig: '+identity('twice','Fall twice')&&await page.locator('#priority-booking-status').textContent()==='250 g verbraucht. Bestand danach: 250 g. '+identity('twice','Fall twice'),'After the booking the focus is on its undo and the live region says the outcome and the lot');
   await afterGuard();await press('twice','undo');await says('twice','Rückgängig gemacht. Bestand danach: 500 g.');
   must(sent('twice').length===2&&await stock('twice')==='500 g'&&await focused('twice','toggle')&&await serverStock('twice')==='500.000000','One more touch takes the booking back in the same row');
   await afterGuard();await press('twice','toggle');
@@ -200,12 +200,13 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await afterGuard();must(sent('refused').length===settledBefore,'A message above the list keeps a tap on its way from booking');
   await reloadList();must(await stock('refused')==='250 g'&&await row('refused').locator('.pantry-quick-outcome').isHidden(),'Once every booking is settled the list loads again');
 
-  await loseAnswer('gone');await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await answerOnce('gone',refuse(403));await press('gone','retry');await says('gone',unclear+' Keine Berechtigung.');
+  const noLot='Diese Charge gibt es nicht mehr. Bitte die Liste neu laden.';
+  await press('gone','toggle');await press('gone','half');await says('gone','250 g verbraucht. Bestand danach: 250 g.');await loseAnswer('gone');await afterGuard();await press('gone','undo');await says('gone',unclear);await afterGuard();await answerOnce('gone',refuse(403));await press('gone','retry');await says('gone',unclear+' Keine Berechtigung.');
   // A pantry that is switched off says 404 to every lot, and while the server restarts a proxy may say it to everything.
   await afterGuard();await answerOnce('gone',refuse(404));await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
   await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('gone','reload'),'A 404 does not let an open booking go');
-  await afterGuard();await missing('gone');await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
-  await reloadList();must(await stock('gone')==='250 g','A lot that is not found any more does not hold the list for good');
+  await afterGuard();await missing('gone');await press('gone','reload');await says('gone',noLot);must(await row('gone').locator('button:visible').count()===0&&await row('gone').evaluate(node=>node.contains(document.activeElement)),'A lot that does not exist any more settles its booking, and its row offers nothing');
+  await reloadList();must(await stock('gone')==='500 g','Such a lot does not hold the list for good');
 
   // The answer closes its row, and the rows below move up under a finger that is already on its way.
   await press('lost','toggle');await press('refused','toggle');const aimed=sent('refused').length;await slowAnswer('lost');await tapWith(undoOf('lost'),'refused','half');await press('lost','half');await tapped();await says('lost','125 g verbraucht. Bestand danach: 125 g.');
@@ -329,7 +330,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await afterGuard();await press('returned','retry');await says('returned','250 g verbraucht. Bestand jetzt: 250 g.');
   // A purge removes a lot and raises the generation at once. What was read about the module counts even without the lot.
   await openOutdated();await answerOnce('gone',route=>route.abort());await press('gone','toggle');await press('gone','half');await says('gone',unclear);await afterGuard();await press('gone','retry');await control('gone','reload').waitFor();
-  await afterGuard();await missing('gone');await press('gone','reload');await row('gone').getByText(/Bestand konnte nicht geladen werden\.$/).waitFor();
+  await afterGuard();await missing('gone');await press('gone','reload');await says('gone',noLot);
   await reloadList();await press('all','toggle');await press('all','half');await says('all','125 g verbraucht. Bestand danach: 125 g.');must(await serverStock('all')==='125.000000','A lot that is gone does not keep an outdated module generation on the page');
 
   // English tells one piece and one batch from several. The page gets the language and its texts here, because the setting

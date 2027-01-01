@@ -120,9 +120,8 @@ if(typeof document!=='undefined')(()=>{
  // A row keeps its one write, with the identical request, until it is settled. Its state is 'saving'; 'unclear' without a
  // usable answer; 'locked' when a repeat was refused without settling it; 'missing' when the server has no receipt so far,
  // but may still get the request. In 'conflict' only the first send was refused, so nothing is open, but the row needs the
- // current stock. While the outcome is open the list may not move on. A lot that is not found any more cannot be settled
- // here and would hold the list for good.
- const unsettled=({write,gone})=>Boolean(write)&&write.state!=='conflict'&&!gone;
+ // current stock. While the outcome is open the list may not move on.
+ const unsettled=({write})=>Boolean(write)&&write.state!=='conflict';
  // The row may check its dates and book again only when no earlier booking is left to settle.
  const free=entry=>!entry.write;
  function measure(quantity,code){
@@ -141,7 +140,7 @@ if(typeof document!=='undefined')(()=>{
   article.dataset.lot=lot.id;
   const review=link(tr('Charge auswählen und Verbrauch prüfen'),'/m/pantry/consume/'+lot.id),edit=link(tr('Charge bearbeiten'),'/m/pantry/lots/'+lot.id);
   if(!writable){actions.append(review,edit);article.append(shown,actions);return article;}
-  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',gone:false,reading:false,text:'',failed:false,hint:'',changed:-Infinity,moved:-Infinity};
+  const entry={article,lot,facts:shown,listed:data.today,zone:data.timezone,expanded:false,write:null,undo:'',reading:false,text:'',failed:false,hint:'',changed:-Infinity,moved:-Infinity};
   entry.loss=link(tr('Verlust dieser Charge erfassen'),'/m/pantry/lots/'+lot.id+'/waste');
   buildChoices(entry);buildOutcome(entry);
   actions.append(review,entry.loss,edit);article.classList.add('pantry-quick-row');article.append(shown,entry.toggle,entry.panel,entry.outcome,actions);
@@ -238,7 +237,7 @@ if(typeof document!=='undefined')(()=>{
   if(!kind)return;
   const text=kind==='undo'?tr('Rückgängig'):kind==='retry'?HouseholdPending.retryLabel('unclear'):tr('Aktuellen Bestand laden');
   next.dataset.quick=kind;next.replaceChildren(...(globalThis.HouseholdIcon?[globalThis.HouseholdIcon(kind==='undo'?'undo':'refresh')]:[]),text);
-  if(kind==='undo')next.setAttribute('aria-label',tr('%s: Verbrauch rückgängig machen',who(entry)));else label(next,text,entry);
+  label(next,text,entry);
  }
  // A live region speaks only when its text changes. The same message again ends with a no-break space, so a repeated press
  // is answered as well.
@@ -365,6 +364,9 @@ if(typeof document!=='undefined')(()=>{
   else if(open)say(entry,tr('Es wurde nichts gebucht. Bestand jetzt: %s.',now),true);
   else say(entry,tr('Bestand jetzt: %s.',now));
  }
+ // Nothing can be booked on a lot that does not exist any more, whatever is still on its way. The row keeps what it says
+ // about the lot, but has none left to offer and nothing to take back.
+ function vanished(entry){entry.write=null;entry.undo='';adopt(entry,{...entry.lot,stock:'0.000000'});say(entry,tr('Diese Charge gibt es nicht mehr. Bitte die Liste neu laden.'),true);}
  // One answer settles the booking or leaves it open, because between two anything may change: who is signed in, the pantry,
  // the lot. It names the member and the household whose receipts were searched, the lot or that there is none any more, and
  // the module generation. A 404 settles nothing: a pantry that is switched off gives it to every lot, and a proxy to
@@ -377,10 +379,9 @@ if(typeof document!=='undefined')(()=>{
   if(entries.get(entry.lot.id)!==entry)return;
   // Only the member who sent the request finds its receipt, and somebody else may have signed in in another tab.
   const {dataset}=document.body,mine=member===dataset.user&&household===dataset.household;
-  if(mine)renew(current);
-  entry.gone=mine&&!lot;
-  if(mine&&lot)settle(entry,found);
-  else add(entry,mine||!member?tr('Bestand konnte nicht geladen werden.'):tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.'));
+  if(!mine){add(entry,member?tr('Angemeldeter Haushalt oder Benutzer wurde gewechselt. Diese Ansicht neu öffnen.'):tr('Bestand konnte nicht geladen werden.'));return;}
+  renew(current);
+  if(lot)settle(entry,found);else vanished(entry);
  }
  // Loading the list again would drop a row whose outcome is open, so the press leads to that row instead.
  function heldBack(){
