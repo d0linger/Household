@@ -154,6 +154,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
    await page.locator('#priority-refresh').click();await says('refused',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');
    must(await control('refused','half').isDisabled()&&await focused('refused','reload'),'An answer given to another '+who+' does not settle the booking');
   }
+  // The other rows go on booking with this page's module generation.
+  await afterGuard();await press('lost','undo');await says('lost','Rückgängig gemacht. Bestand danach: 500 g.');await afterGuard();await press('lost','toggle');await press('lost','half');await says('lost','250 g verbraucht. Bestand danach: 250 g.');
+  must(await serverStock('lost')==='250.000000'&&await control('refused','half').isDisabled(),'Another household\'s answer leaves the module generation of this page alone');
   await afterGuard();await answerOnce('refused',refuse(500));await press('refused','reload');await says('refused',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');must(await control('refused','half').isDisabled(),'Reading the stock in vain keeps the warning and the lock');
   await afterGuard();await press('refused','reload');await says('refused','250 g verbraucht. Bestand jetzt: 250 g.');
   must(await stock('refused')==='250 g'&&await focused('refused','undo')&&sent('refused').length===2,'The receipt of the open booking comes with the current stock and settles it');
