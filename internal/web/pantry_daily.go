@@ -66,7 +66,7 @@ func (s *Server) pantryConsumptionAPI(w http.ResponseWriter, r *http.Request) {
 	case r.Pattern == "GET /api/v1/pantry/lookup":
 		result, err = s.Store.PantryBarcode(ctx, identity(r), r.URL.Query().Get("code"))
 	default:
-		result, err = s.Store.PantryConsumptionView(ctx, identity(r), r.PathValue("lot"))
+		result, err = s.Store.PantryConsumptionView(ctx, identity(r), r.PathValue("lot"), r.URL.Query().Get("request_key"))
 	}
 	var conflict store.PantryStockConflict
 	if errors.As(err, &conflict) {
