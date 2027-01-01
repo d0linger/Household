@@ -76,9 +76,9 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   // The row names its open request when it reads the lot again, so the address may end with that key.
   const answerOnce=(name,handler)=>page.route(url(name)+'*',handler,{times:1}),loseAnswer=name=>answerOnce(name,async route=>{await route.fetch();await route.abort();}),slowAnswer=name=>answerOnce(name,async route=>{const response=await route.fetch();await afterGuard();await route.fulfill({response});});
   // A request that is only late: the page hears nothing of it, and the returned function lets it reach the server.
-  const delay=async name=>{let arrive;await answerOnce(name,async route=>{arrive=()=>route.fetch();await route.abort();});return ()=>arrive();};
+  const delay=async name=>{let arrive;await answerOnce(name,async route=>{arrive=()=>page.request.fetch(route.request());await route.abort();});return ()=>arrive();};
   // What the server says about a lot that there is none of, and a real answer that is changed on its way.
-  const stranger='00000000-0000-4000-8000-000000000000',missing=name=>answerOnce(name,async route=>route.fulfill({response:await route.fetch({url:route.request().url().replace(direct.lots[name],stranger)})}));
+  const stranger='00000000-0000-4000-8000-000000000000',missing=name=>answerOnce(name,async route=>{const response=await route.fetch({url:route.request().url().replace(direct.lots[name],stranger)});await afterGuard();await route.fulfill({response});});
   const altered=(name,change)=>answerOnce(name,async route=>{const response=await route.fetch();await route.fulfill({response,json:change(await response.json())});});
   // What another member does meanwhile, from the facts they see.
   const elsewhere=(name,detail)=>page.evaluate(async({lid,generation,detail})=>{
@@ -128,6 +128,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(JSON.parse(sent('own')[0].body).quantity==='125.500000'&&await amount.inputValue()===''&&await names('Menge verbrauchen'),'The corrected amount is booked at once and exactly, and leaves an empty field');
   await elsewhere('own',{quantity:'50'});await afterGuard();await press('own','undo');await says('own','Inzwischen geändert. Bestand jetzt: 324,5 g. Es wurde nichts gebucht.');
   await afterGuard();await press('own','undo');await says('own','Rückgängig gemacht. Bestand danach: 450 g.');must(await serverStock('own')==='450.000000','Undo on a lot changed meanwhile shows the new stock first and then takes back only its own booking');
+  // Enter keeps the focus in the field while the row saves. Once the outcome is open, the field takes no typing any more.
+  await afterGuard();await loseAnswer('own');await press('own','toggle');await amount.fill('50');await amount.press('Enter');await says('own',unclear);
+  must(await focused('own','retry'),'After Enter in the own amount an open outcome leads on to sending it again');
+  await afterGuard();await page.keyboard.press('Enter');await says('own','50 g verbraucht. Bestand jetzt: 400 g.');must(await serverStock('own')==='400.000000','Enter once more settles that booking without another one');
 
   await afterGuard();await press('all','all');await says('all','500 g verbraucht. Bestand danach: 0 g.');
   must(await stock('all')==='0 g'&&await control('all','toggle').isHidden(),'An emptied lot stays in its place and offers no further booking');
@@ -205,8 +209,10 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   // A pantry that is switched off says 404 to every lot, and while the server restarts a proxy may say it to everything.
   await afterGuard();await answerOnce('gone',refuse(404));await press('gone','reload');await says('gone',unclear+' Keine Berechtigung. Bestand konnte nicht geladen werden.');
   await page.locator('#priority-refresh').click();await says('gone',unclear+' Keine Berechtigung. Die Liste lässt sich erst neu laden, wenn diese Buchung feststeht.');must(await focused('gone','reload'),'A 404 does not let an open booking go');
-  await afterGuard();await missing('gone');await press('gone','reload');await says('gone',noLot);must(await row('gone').locator('button:visible').count()===0&&await row('gone').evaluate(node=>node.contains(document.activeElement)),'A lot that does not exist any more settles its booking, and its row offers nothing');
-  await reloadList();must(await stock('gone')==='500 g','Such a lot does not hold the list for good');
+  await afterGuard();await missing('gone');await tapWith(inRow('gone','[data-quick=list]'),'gone','list');await press('gone','reload');await says('gone',noLot);await tapped();
+  must(await row('gone').locator('a,input,.pantry-stock-line').count()===0&&await row('gone').getByRole('button').count()===1&&(await row('gone').innerText()).startsWith(direct.name),'A lot that does not exist any more settles its booking, and its row keeps only what the lot was called');
+  must(await focused('gone','list')&&await control('gone','list').innerText()==='Erneut laden'&&await page.locator('#priority-rows').getAttribute('aria-busy')===null,'The row leads on to loading the list, but not with a tap that was already on its way');
+  await afterGuard();await press('gone','list');await control('gone','toggle').waitFor();must(await stock('gone')==='500 g','Such a lot does not hold the list for good');
 
   // The answer closes its row, and the rows below move up under a finger that is already on its way.
   await press('lost','toggle');await press('refused','toggle');const aimed=sent('refused').length;await slowAnswer('lost');await tapWith(undoOf('lost'),'refused','half');await press('lost','half');await tapped();await says('lost','125 g verbraucht. Bestand danach: 125 g.');
@@ -214,16 +220,16 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
 
   await press('changed','toggle');await row('changed').locator('input').fill('400');
   await elsewhere('changed',{quantity:'200'});
-  await press('changed','own');await says('changed','Inzwischen geändert. Bestand jetzt: 300 g. Es wurde nichts gebucht.');
-  must(await stock('changed')==='300 g'&&await control('changed','half').innerText()==='Hälfte, 150 g'&&await row('changed').locator('input').inputValue()==='400'&&await serverStock('changed')==='300.000000','A lot changed elsewhere shows its new stock, keeps the typed amount and waits for a new press');
+  await row('changed').locator('input').press('Enter');await says('changed','Inzwischen geändert. Bestand jetzt: 300 g. Es wurde nichts gebucht.');
+  must(await row('changed').locator('input').evaluate(node=>node===document.activeElement&&!node.readOnly)&&await stock('changed')==='300 g'&&await control('changed','half').innerText()==='Hälfte, 150 g'&&await row('changed').locator('input').inputValue()==='400'&&await serverStock('changed')==='300.000000','A lot changed elsewhere shows its new stock, keeps the typed amount and waits for a new press');
   await afterGuard();await press('changed','half');await says('changed','150 g verbraucht. Bestand danach: 150 g.');
   await elsewhere('changed',{action:'undo'});await afterGuard();await press('changed','undo');await says('changed','Inzwischen geändert. Bestand jetzt: 300 g. Es wurde nichts gebucht.');
   await afterGuard();await press('changed','undo');await says('changed','Dieser Verbrauch ist schon rückgängig gemacht. Bestand jetzt: 300 g.');
   must(await control('changed','undo').isHidden()&&await stock('changed')==='300 g'&&await serverStock('changed')==='300.000000','A booking taken back elsewhere is not taken back twice');
   // Another member corrects a date while the row is open. The answer brings every date of the lot, so it leaves the direct way at once.
-  await press('dated','toggle');const dated=await page.evaluate(async id=>(await fetch('/api/v1/m/pantry/lots/'+id)).json(),direct.lots.dated);await generic('lots',direct.lots.dated,'PATCH',{version:dated.version,best_before_on:'2026-12-01'});
+  await press('dated','toggle');const dated=await page.evaluate(async id=>(await fetch('/api/v1/m/pantry/lots/'+id)).json(),direct.lots.dated);await generic('lots',direct.lots.dated,'PATCH',{version:dated.version,best_before_on:direct.days.past});
   await press('dated','half');await says('dated','Inzwischen geändert. Bestand jetzt: 500 g. Es wurde nichts gebucht.');
-  must(await control('dated','toggle').isHidden()&&await control('dated','half').isHidden()&&(await row('dated').locator('.pantry-priority-date').innerText()).endsWith('01.12.2026 · Datum liegt vor heute')&&await row('dated').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await serverStock('dated')==='500.000000','A date corrected elsewhere comes with the refusal and leaves a lot past it to the review');
+  must(await control('dated','toggle').isHidden()&&await control('dated','half').isHidden()&&(await row('dated').locator('.pantry-priority-date').innerText()).endsWith(direct.dates.past+' · Datum liegt vor heute')&&await row('dated').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await serverStock('dated')==='500.000000','A date corrected elsewhere comes with the refusal and leaves a lot past it to the review');
 
   // The server can report an error for a booking it has stored, as when its database connection ends with the commit.
   await answerOnce('failed',async route=>{const stored=await route.fetch();if(!stored.ok())throw Error(await stored.text());await route.fulfill({status:500,contentType:'application/json',body:'{"error":"Vorgang fehlgeschlagen; bitte erneut versuchen"}'});});await press('failed','toggle');await press('failed','half');await says('failed',unclear);

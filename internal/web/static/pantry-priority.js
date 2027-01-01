@@ -214,8 +214,9 @@ if(typeof document!=='undefined')(()=>{
   entry.note.textContent=[saving?HouseholdPending.label('saving'):entry.text,entry.hint].filter(Boolean).join(' ');
   entry.note.classList.toggle('error',!saving&&entry.failed);entry.outcome.hidden=!entry.note.textContent;
   entry.loss.hidden=!quick.past(entry.lot,date);
-  // Focus moves only when this paint took away the control it was on.
-  if(entry.article.contains(active)&&!usable(active))lead(entry);
+  // Focus moves only when this paint took away the control it was on. The field takes no typing while a booking is open,
+  // so once Enter in it has brought such an outcome, it has nothing more to offer either.
+  if(entry.article.contains(active)&&(!usable(active)||active===entry.input&&write&&!saving))lead(entry);
  }
  // The button names the own amount as soon as the field holds one, so the press that books shows how the row read it.
  function paintOwn(entry){
@@ -364,9 +365,17 @@ if(typeof document!=='undefined')(()=>{
   else if(open)say(entry,tr('Es wurde nichts gebucht. Bestand jetzt: %s.',now),true);
   else say(entry,tr('Bestand jetzt: %s.',now));
  }
- // Nothing can be booked on a lot that does not exist any more, whatever is still on its way. The row keeps what it says
- // about the lot, but has none left to offer and nothing to take back.
- function vanished(entry){entry.write=null;entry.undo='';adopt(entry,{...entry.lot,stock:'0.000000'});say(entry,tr('Diese Charge gibt es nicht mehr. Bitte die Liste neu laden.'),true);}
+ // Nothing can be booked on a lot that does not exist any more, whatever is still on its way. Every number, link and control
+ // of its row belonged to it. The row keeps what the lot was called, says that it is gone and offers to load the list again.
+ function vanished(entry){
+  const {article,lot,note,outcome}=entry,focused=article.contains(document.activeElement),name=node('div'),again=control(tr('Erneut laden'),'list',()=>refresh.click());
+  shift(entry);entries.delete(lot.id);
+  name.append(node('h2',lot.product_name),node('p',batch(lot)+' · '+lot.location));
+  note.textContent=tr('Diese Charge gibt es nicht mehr. Bitte die Liste neu laden.');note.classList.add('error');
+  outcome.replaceChildren(note,again);article.replaceChildren(name,outcome);
+  if(focused)again.focus();
+  announce(entry);
+ }
  // One answer settles the booking or leaves it open, because between two anything may change: who is signed in, the pantry,
  // the lot. It names the member and the household whose receipts were searched, the lot or that there is none any more, and
  // the module generation. A 404 settles nothing: a pantry that is switched off gives it to every lot, and a proxy to

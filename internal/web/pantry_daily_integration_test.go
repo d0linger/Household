@@ -465,11 +465,12 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	if receipt, stock = told(undoKey); receipt["kind"] != "undo" || receipt["movement_id"] != undone["movement_id"] || stock != "2.000000" {
 		t.Fatal("receipt of an undo", receipt, stock)
 	}
-	// The server is still storing the request while its receipt is asked for. The view waits for it, because "no receipt"
-	// would be wrong a moment later.
+	// The server is still storing the request while its receipt is asked for and while the same request arrives once more.
+	// Both wait for it. "No receipt" would be wrong a moment later, and the page takes a refusal that names a changed lot
+	// for "not booked".
 	slowKey, slow := value.UUID(), pantryStockInput(t, f, lid)
 	holdCommits(t, f, "pantry.stock_operations", "NEW.request_key='"+slowKey+"'", "false")
-	release, stored, seen := heldCommit(t, f), make(chan error, 1), make(chan store.Record, 1)
+	release, stored, seen, again := heldCommit(t, f), make(chan error, 1), make(chan store.Record, 1), make(chan store.Record, 1)
 	go func() {
 		_, err := f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, slowKey, value.UUID(), slow)
 		stored <- err
@@ -479,13 +480,20 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 		record, err := f.app.Store.PantryConsumptionView(f.ctx, f.identity, lid, slowKey)
 		seen <- store.Record{"view": record, "error": err}
 	}()
-	for waiting := false; !waiting; time.Sleep(20 * time.Millisecond) {
+	go func() {
+		record, err := f.app.Store.MutatePantryStock(f.ctx, f.identity, lid, slowKey, value.UUID(), slow)
+		again <- store.Record{"receipt": record, "error": err}
+	}()
+	// The view asks for a shared lock, the repeat for the same one alone. The lock of the held commit does not count.
+	for waiting := 0; waiting < 2; time.Sleep(20 * time.Millisecond) {
 		select {
 		case early := <-seen:
 			t.Fatal("the view did not wait for the request", early)
+		case early := <-again:
+			t.Fatal("the repeat did not wait for the request", early)
 		default:
 		}
-		if err = f.owner.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND NOT granted)").Scan(&waiting); err != nil {
+		if err = f.owner.QueryRow(f.ctx, "SELECT count(DISTINCT mode) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND NOT (classid=0 AND objid=$1)", commitHoldLock).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -493,12 +501,15 @@ func TestPantryDailyViewBringsTheReceiptOfARequest(t *testing.T) {
 	if err = <-stored; err != nil {
 		t.Fatal(err)
 	}
-	answer := <-seen
+	answer, repeat := <-seen, <-again
 	late, _ := answer["view"].(store.Record)
 	receipt, _ = late["receipt"].(map[string]any)
 	current, _ := late["lot"].(map[string]any)
 	if answer["error"] != nil || receipt["kind"] != "consume" || receipt["stock_after"] != "1.000000" || current["stock"] != "1.000000" {
 		t.Fatal("the receipt that was stored meanwhile is missing", answer)
+	}
+	if same, _ := repeat["receipt"].(store.Record); repeat["error"] != nil || same["movement_id"] != receipt["movement_id"] || same["stock_after"] != "1.000000" {
+		t.Fatal("the repeat is not answered with that receipt", repeat)
 	}
 }
 
