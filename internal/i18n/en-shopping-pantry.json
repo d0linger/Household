@@ -387,6 +387,7 @@
   "Bezug zuerst aktuell prüfen.": "Check the current reference first.",
   "Bis zum Tagesende in ": "Until end of day in ",
   "Bisher ": "Previously ",
+  "Bisher wurde nichts gebucht.": "Nothing has been posted so far.",
   "Bisher wurde nichts gebucht, aber die Buchung kann noch ankommen. Bestand jetzt: %s.": "Nothing has been posted so far, but this posting may still arrive. Stock now: %s.",
   "Bisherigen Vorgang zuerst klären.": "Resolve the previous operation first.",
   "Bisheriger Grundbestand, schreibgeschützt.": "Previous base stock, read-only.",

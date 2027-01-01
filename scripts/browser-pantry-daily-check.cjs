@@ -264,12 +264,12 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   must(sent('all').length===known+3&&await control('all','half').isEnabled()&&await serverStock('all')==='500.000000','A first refusal says for certain that nothing was saved, and the choices stay');
 
   // The server decides about the date. This lot is past it, and only the list on the page says otherwise, as on a device whose clock has stood still.
-  const overdue='Nicht gespeichert. Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.';
+  const review='Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.',overdue='Nicht gespeichert. '+review;
   const mistaken=async()=>{await page.route('**/api/v1/pantry/priority?*',async route=>{const response=await route.fetch(),json=await response.json(),lot=json.records.find(lot=>lot.id===direct.lots.past);lot.best_before_on=lot.priority_date=direct.days.twice;await route.fulfill({response,json});},{times:1});await reloadList();await press('past','toggle');};
   await mistaken();await press('past','half');await says('past',overdue);
   must(sent('past').length===1&&await control('past','toggle').isHidden()&&await row('past').locator('.pantry-priority-date').innerText()==='Mindestens haltbar bis: '+direct.dates.past+' · Datum liegt vor heute'&&await row('past').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&await serverStock('past')==='500.000000','The server refuses a direct booking of a lot past its date, and the row leaves the lot to the review');
-  await mistaken();await answerOnce('past',route=>route.abort());await press('past','half');await says('past',unclear);await afterGuard();await press('past','retry');await says('past',overdue);
-  must(sent('past').length===3&&await control('past','toggle').isHidden()&&await serverStock('past')==='500.000000','A repeat that is refused for the date says for certain that nothing was booked');
+  await mistaken();arrive=await delay('past');await press('past','half');await says('past',unclear);await afterGuard();await press('past','retry');await says('past','Bisher wurde nichts gebucht. '+review);
+  must((await arrive()).status()===409&&sent('past').length===3&&await control('past','toggle').isHidden()&&await serverStock('past')==='500.000000','A repeat that is refused for the date says that nothing was booked so far, and its late first send is refused as well');
   // Right after midnight only the refusal tells the new day.
   const {lot:lasting}=await page.evaluate(async id=>(await fetch('/api/v1/pantry/lots/'+id+'/consume')).json(),direct.lots.midnight);await answerOnce('midnight',route=>route.fulfill({status:409,json:{error:'x',current:{...lasting,today:direct.days.twice}}}));
   await press('midnight','toggle');await press('midnight','half');await says('midnight',overdue);must(await control('midnight','toggle').isHidden(),'The day that the server names counts for the row from then on');
@@ -289,7 +289,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await loseAnswer('settled');await press('settled','toggle');await press('settled','half');await says('settled',unclear);
   // Twelve days pass, as in a list left open. In any time zone the lots of these five rows are past their dates by then, but neither by the device's date nor by the days its clock has counted.
   await page.evaluate(()=>passDays(12));
-  await press('night','toggle');await says('night','Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
+  await press('night','toggle');await says('night',review);
   must(await control('night','toggle').isHidden()&&await row('night').getByRole('link',{name:'Verlust dieser Charge erfassen'}).isVisible()&&!sent('night').length,'A list left open follows the household day by the server\'s clock and leads a lot past its date to the review');
   await press('late','toggle');must(await says('late',unclear+' Keine Berechtigung.').then(()=>true)&&await control('late','toggle').isHidden()&&await focused('late','reload'),'A date that passes meanwhile does not drop the warning of a refused repeat');
   // A server of an older release, as after a rollback, sends the lot without a word about the receipt or about whose it looked for.
@@ -298,7 +298,7 @@ const must=(value,name)=>{if(!value)throw Error(name);report.checks.push(name);}
   await elsewhere('late',{quantity:'100'});await afterGuard();await press('late','reload');await says('late','Es wurde nichts gebucht. Bestand jetzt: 400 g.');must(await control('late','toggle').isHidden(),'The booking is still settled there, and a new one is left to the review');
   await press('undone','toggle');must(await says('undone',unclear).then(()=>true)&&await control('undone','toggle').isHidden()&&await focused('undone','retry'),'A date that passes meanwhile does not drop an undo whose outcome is open');
   await press('undone','retry');await says('undone','Rückgängig gemacht. Bestand jetzt: 500 g.');const [,open,settled]=sent('undone');must(sent('undone').length===3&&open.key===settled.key&&open.body===settled.body&&await serverStock('undone')==='500.000000','That undo is still settled by the identical request');
-  await press('kept','toggle');await says('kept','250 g verbraucht. Bestand danach: 250 g. Das Datum liegt jetzt vor heute. Einen neuen Verbrauch bitte auf der Seite der Charge prüfen.');
+  await press('kept','toggle');await says('kept','250 g verbraucht. Bestand danach: 250 g. '+review);
   await press('kept','undo');await says('kept','Rückgängig gemacht. Bestand danach: 500 g.');must(await control('kept','toggle').isHidden()&&await serverStock('kept')==='500.000000','A booking can be taken back in its row after the date has passed');
   await afterGuard();await press('settled','retry');await says('settled','250 g verbraucht. Bestand jetzt: 250 g.');const [vague,proven]=sent('settled');must(sent('settled').length===2&&vague.key===proven.key&&vague.body===proven.body&&await control('settled','toggle').isHidden()&&await serverStock('settled')==='250.000000','A consumption whose outcome is open is settled by the identical request, although its date has passed');
   // Twelve days on, the lot with twenty days left is still offered. Nine more pass before the page hears of the answer.

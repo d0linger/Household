@@ -2007,6 +2007,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Bisher ": "Previously ",
   "Bisher fällig": "Previously due",
   "Bisher wurde nichts gebucht, aber die Buchung kann noch ankommen. Bestand jetzt: %s.": "Nothing has been posted so far, but this posting may still arrive. Stock now: %s.",
+  "Bisher wurde nichts gebucht.": "Nothing has been posted so far.",
   "Bisher zugeordnet": "Previously assigned",
   "Bisher: ": "Previously: ",
   "Bisherige Codes ersetzen": "Replace existing codes",

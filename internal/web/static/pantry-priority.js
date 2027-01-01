@@ -329,7 +329,9 @@ if(typeof document!=='undefined')(()=>{
   if(verdict==='reversed')reversed(entry);
   // For an undo this leaves open whether somebody else has already taken the booking back; the next press tells.
   else if(verdict==='changed')say(entry,tr('Inzwischen geändert. Bestand jetzt: %s. Es wurde nichts gebucht.',now),true);
-  else if(verdict==='past')say(entry,HouseholdPending.label('failed')+' '+overdue(),true);
+  // After an earlier send without an answer the row claims no more than the server has shown: nothing so far. That send is
+  // refused as well when it arrives, unless the household's day goes back meanwhile, and the lot's page shows what is booked.
+  else if(verdict==='past')say(entry,(write.unsure?tr('Bisher wurde nichts gebucht.'):HouseholdPending.label('failed'))+' '+overdue(),true);
   else{
    // Without the current stock the row cannot go on: it is read on request, with the receipt of this very request.
    if(verdict!=='refused'){write.state=verdict;entry.write=write;}
