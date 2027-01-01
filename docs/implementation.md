@@ -5403,6 +5403,8 @@ Package 1 of the plan that followed the redesign mockup of 2026-12-25. The owner
   - Two rows may read their lots at the same time. When the older answer arrived last, it turned the page's module generation back, and the next booking was refused until its row had read the stock again. The generation now only grows, as it does on the server.
   - A request that asks for its lock only after the lookup is the case above: the row keeps it.
   - A stored booking cannot be hidden by a conflict that brings the lot, because the server looks for the receipt first, under the lock of that request.
+- **One question of an eleventh local CodeRabbit deep review, of 05da184 against 4205610, taken up.** Whether a request can still be booked was judged by the module generation the page knew, and another row may have heard of a newer one after this row's answer was given. Only a purge raises the generation, and it removes the lot and its receipts as well, so nothing wrong could follow from that. The row now judges by its own answer alone, so the proof no longer rests on it.
+- **One finding of a Gemini review of the same state, fixed.** `gemini-4-hydrogen` read all four parts, and two of them named the same gap: after a conflict that names no lot the row read the stock again and offered the undo once more, although that answer showed that somebody else had already taken the booking back. It now says so there as well. Its question whether the generation can rise before a slow request with the older one is stored is answered by the server: such a request holds the module's state until it ends, and a purge waits for it.
 
 DESIGN.md ("Direct consumption") and `docs/pantry-daily.md` hold the binding description.
 

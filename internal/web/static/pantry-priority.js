@@ -351,18 +351,19 @@ if(typeof document!=='undefined')(()=>{
  function reversed(entry){entry.undo='';say(entry,tr('Dieser Verbrauch ist schon rückgängig gemacht. Bestand jetzt: %s.',measure(entry.lot.stock,entry.lot.unit)));}
  // The lot was read again, together with the receipt of the row's request and both from the same moment. Without a receipt
  // nothing is booked so far. Only a lot that has changed since proves that the request will not be booked later either.
- // Otherwise the row keeps it, and sending it again settles it: booked once, whichever of the two arrives first.
+ // Otherwise the row keeps it, and sending it again settles it: booked once, whichever of the two arrives first. The
+ // generation is the one in this answer, because the page may have heard of a newer one since.
  function settle(entry,found){
-  const {write}=entry,{lot,receipt}=found,now=measure(lot.stock,lot.unit);
+  const {write}=entry,{lot,receipt}=found,now=measure(lot.stock,lot.unit),open=write.state!=='conflict';
   entry.write=null;
   if(receipt){booked(entry,receipt,found);return;}
   adopt(entry,lot);
-  if(write.state==='conflict')say(entry,tr('Bestand jetzt: %s.',now));
-  else if(!quick.overtaken(write.body,lot,generation)){
+  if(open&&!quick.overtaken(write.body,lot,found.generation)){
    write.state='missing';entry.write=write;
    say(entry,tr('Bisher wurde nichts gebucht, aber die Buchung kann noch ankommen. Bestand jetzt: %s.',now),true);
   }else if(undone(entry,found))reversed(entry);
-  else say(entry,tr('Es wurde nichts gebucht. Bestand jetzt: %s.',now),true);
+  else if(open)say(entry,tr('Es wurde nichts gebucht. Bestand jetzt: %s.',now),true);
+  else say(entry,tr('Bestand jetzt: %s.',now));
  }
  // One answer settles the booking or leaves it open, because between two anything may change: who is signed in, the pantry,
  // the lot. It names the member and the household whose receipts were searched, the lot or that there is none any more, and
