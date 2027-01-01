@@ -111,7 +111,7 @@ test('registration discovery uses the execution race build selection and fails c
   assert.equal(listing[listing.indexOf('-list') + 1], '.');
   assert.doesNotThrow(() => validateBuildParity(listing, execution));
   // A //go:build race file participates only when -race is present. Otherwise
-  // a self-consistent sixteen-shard inventory could silently omit every such test.
+  // a self-consistent inventory could silently omit every such test.
   assert.throws(() => validateBuildParity(listing.filter(value => value !== '-race'), execution), /race build selection/);
   assert.throws(() => validateBuildParity(listing.map(value => value === '-tags=integration,testtools' ? '-tags=testtools' : value), execution), /build selection/);
   assert.throws(() => validateBuildParity(listing, execution.filter(value => value !== '-race')), /build selection/);
@@ -145,7 +145,7 @@ test('controlled source census discovers future tagged files and refuses source 
   assert.throws(()=>validateAndMerge(artifacts,fullSource,changed),/census differs/);
 });
 
-test('sixteen actual execution ledgers merge exactly once into presence-only coverage without losing large atomic counter precision', () => {
+test('the execution ledgers of all shards merge exactly once into presence-only coverage without losing large atomic counter precision', () => {
   const {source, inventory, artifacts} = fixture();
   const merged = validateAndMerge(artifacts, source);
   assert.equal(merged.summary.mainCount, inventory.tests.length);
@@ -157,7 +157,7 @@ test('sixteen actual execution ledgers merge exactly once into presence-only cov
 
 test('merger refuses missing, duplicate or failed shard artifacts', () => {
   const {artifacts, source} = fixture();
-  assert.throws(() => validateAndMerge(artifacts.slice(1), source), /sixteen/);
+  assert.throws(() => validateAndMerge(artifacts.slice(1), source), /Exactly 24 complete shard artifacts/);
   const duplicated = artifacts.slice();
   duplicated[5] = duplicated[0];
   assert.throws(() => validateAndMerge(duplicated, source), /duplicate/);
@@ -259,7 +259,7 @@ test('claimed inventory cannot omit a main present in the actual discovered regi
   assert.throws(() => validateAndMerge(artifacts, source), /discovery differs/);
 });
 
-test('coverage definitions and source bindings must match across all sixteen observations', () => {
+test('coverage definitions and source bindings must match across all shards', () => {
   const {artifacts, source, inventory} = fixture();
   artifacts[5].coverage = artifacts[5].coverage.replace('1.1,2.2 2', '1.1,3.2 2');
   rebind(artifacts[5]);
@@ -286,12 +286,14 @@ test('inventory digest binds source files, compiler target and command settings'
   }
 });
 
-test('quality workflow uses isolated sixteen-job matrix and validates complete artifacts before fifty-five-percent coverage and HTML', () => {
+test('quality workflow runs each of the 24 isolated shards once, twelve at a time, and validates complete artifacts before fifty-five-percent coverage and HTML', () => {
   const workflow = parse(fs.readFileSync('.github/workflows/quality.yml', 'utf8'));
   const tests = workflow.jobs.Tests, coverage = workflow.jobs.Coverage;
-  assert.deepEqual(tests.strategy.matrix.shard, Array.from({length: 16}, (_, index) => index));
-  assert.equal(tests.strategy['max-parallel'], 6);
-  assert.match(tests.steps.find(step=>step.name==='Discover and run one deterministic shard with race detection').run, /matrix\.shard }}" 16 /);
+  assert.equal(SHARDS, 24);
+  // The order only decides which shards start first; every one of them has to be there, and only once.
+  assert.deepEqual([...tests.strategy.matrix.shard].sort((a, b) => a - b), Array.from({length: SHARDS}, (_, index) => index));
+  assert.equal(tests.strategy['max-parallel'], 12);
+  assert.match(tests.steps.find(step=>step.name==='Discover and run one deterministic shard with race detection').run, /matrix\.shard }}" 24 /);
   assert.equal(tests.strategy['fail-fast'], false);
   assert.equal(tests['timeout-minutes'], 75);
   assert.ok(!tests.steps.some(step=>(step.run||'').includes('run-shopping-push-testtools.cjs')));
@@ -317,18 +319,18 @@ const path = require('node:path');
 const os = require('node:os');
 const {spawnSync} = require('node:child_process');
 
-test('runner CLI accepts only canonical indices zero through fifteen and the exact shard count', () => {
+test('runner CLI accepts only the canonical index of a shard and the exact shard count', () => {
  const script=path.resolve('scripts/run-go-test-shard.cjs');
  const env={...process.env};delete env.HOUSEHOLD_REQUIRE_INTEGRATION;delete env.HOUSEHOLD_TEST_OWNER_URL;delete env.HOUSEHOLD_TEST_APP_URL;
- const run=(index,count='16')=>spawnSync(process.execPath,[script,index,count,path.resolve('outputs/never-created-shard-cli')],{encoding:'utf8',env});
- for(const index of Array.from({length:16},(_,n)=>String(n))){const result=run(index);assert.equal(result.status,1);assert.match(result.stderr,/Required isolated integration authority is missing/);}
- for(const index of ['-1','16','99','00','01','1.0','1e1',' 1','1 ','+1'])assert.match(run(index).stderr,/Usage:/);
- for(const count of ['6','12','016','16.0'])assert.match(run('10',count).stderr,/Usage:/);
+ const run=(index,count=String(SHARDS))=>spawnSync(process.execPath,[script,index,count,path.resolve('outputs/never-created-shard-cli')],{encoding:'utf8',env});
+ for(const index of Array.from({length:SHARDS},(_,n)=>String(n))){const result=run(index);assert.equal(result.status,1);assert.match(result.stderr,/Required isolated integration authority is missing/);}
+ for(const index of ['-1','-0',String(SHARDS),'99','00','01','1.0','1e1',' 1','1 ','+1','0x1','','NaN'])assert.match(run(index).stderr,/Usage:/);
+ for(const count of ['6','12','16','024','24.0'])assert.match(run('10',count).stderr,/Usage:/);
 });
 
-test('merge CLI validates all sixteen real artifact directories including multi-digit indices', t => {
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'household-shards16-'));
- t.after(()=>{assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^household-shards16-/);fs.rmSync(root,{recursive:true,force:true});});
+test('merge CLI validates the real artifact directories of all shards including multi-digit indices', t => {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'household-shards-'));
+ t.after(()=>{assert.equal(path.dirname(path.resolve(root)),path.resolve(os.tmpdir()));assert.match(path.basename(root),/^household-shards-/);fs.rmSync(root,{recursive:true,force:true});});
  const input=path.join(root,'outputs','shards'),output=path.join(root,'outputs','merged');
  const {source,artifacts}=fixture();
  for(let index=0;index<SHARDS;index++){
@@ -344,12 +346,12 @@ test('merge CLI validates all sixteen real artifact directories including multi-
  fs.renameSync(tenth,renamed);assert.match(run().stderr,/Missing or unexpected shard artifact directories/);fs.renameSync(renamed,tenth);
  const identityFile=path.join(tenth,'result.json'),identityResult=JSON.parse(fs.readFileSync(identityFile));
  fs.writeFileSync(identityFile,JSON.stringify({...identityResult,shard:1}));assert.match(run().stderr,/directory\/shard identity differs/);fs.writeFileSync(identityFile,JSON.stringify(identityResult));
- fs.mkdirSync(path.join(input,'go-test-shard-16'));assert.match(run().stderr,/Missing or unexpected shard artifact directories/);
+ fs.mkdirSync(path.join(input,'go-test-shard-'+SHARDS));assert.match(run().stderr,/Missing or unexpected shard artifact directories/);
 });
 
-test('legacy six-shard evidence cannot qualify under the sixteen-shard inventory', () => {
+test('evidence of an earlier partition into six or sixteen shards cannot qualify', () => {
  const {inventory}=fixture();
- for(const patch of [{shards:6},{algorithm:'sha256-name-first32-mod6-v1'}]){
+ for(const patch of [{shards:6},{shards:16},{algorithm:'sha256-name-first32-mod6-v1'},{algorithm:'sha256-name-first32-mod16-v1'}]){
   const changed={...inventory,...patch};const {digest,...body}=changed;changed.digest=sha(canonical(body));
   assert.throws(()=>validateInventory(changed),/Unsupported shard inventory/);
  }

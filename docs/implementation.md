@@ -5489,3 +5489,20 @@ Checks run in a separate worktree with task-owned throwaway databases, on e98651
 - Screenshots were looked at on desktop and at 390 and 320 px, in the light and dark appearance and in English.
 
 Not verified: a real phone, a screen reader, a real loss of the network (the browser emulates it) and the combined integration coverage, which is left to CI.
+
+## GitHub checks: 24 test groups, twelve at a time (2027-01-01)
+
+The owner asked on 2027-01-01 for faster hosted checks; the proposal was to run twelve of the Go test groups at a time instead of six. In fourteen successful runs from 2026-12-30 to 2027-01-01 the Go quality workflow took 119 to 154 minutes, 136 in the middle. The other workflows of pull request 72 were done within 24 minutes, so this one decides how long a pull request waits.
+
+- **What slowed it down.** Sixteen groups ran six at a time and in the order of their numbers, so the long groups 13 and 14 started last. A single group took 20 to 70 minutes.
+- **What else the numbers showed.** Group 13 took up to 70 of its 75 minutes, and its Web tests alone up to 56 of the 60 minutes the Go timeout allows. A few more tests or one slow runner would have failed it without a defect, as it happened to the partition into six before. Twelve at a time does not help there; smaller groups do.
+- **What changes.** The test names are hashed into 24 groups instead of 16. At most twelve run at once, and the matrix lists the longest first. The time limits, race detection, a database of its own per group, the complete inventory, the merging of the evidence and both coverage floors stay as they were. Evidence of an earlier partition is refused.
+- **How the number was chosen.** The times of all main tests (1,445 to 1,449) of four of those runs were added up for each partition, with five minutes per group for its setup, and started in the order that the middle of the four runs gives:
+
+  | Groups, twelve at a time | Duration | Longest group | Web tests of one group |
+  | --- | --- | --- | --- |
+  | 16 | 74 to 79 minutes | 56 to 70 | up to 56 of 60 |
+  | 24 | 64 to 75 minutes | 41 to 52 | up to 40 of 60 |
+
+  This is a calculation from measured tests, not a hosted result. How many jobs GitHub runs at once for the account is not recorded in the repository; where twelve groups and the other jobs exceed it, some wait. The actual duration is recorded in the pull request.
+- **Checks.** The 28 tests of the group scripts, the workflow policy and actionlint 1.7.12 passed. Five deliberate faults in the workflow were each noticed: a group left out, one listed twice, one too many, the runner called with 16, and six at a time.

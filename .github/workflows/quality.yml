@@ -104,9 +104,11 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 12
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        # Jobs start in this order, so the longest shards come first and none of them is left for the end. Every order runs
+        # all tests; docs/testing.md says how to measure it again.
+        shard: [13, 6, 21, 22, 18, 15, 3, 4, 20, 10, 9, 19, 0, 8, 5, 11, 14, 7, 2, 23, 12, 16, 17, 1]
     services:
       postgres:
         image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
@@ -151,7 +153,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: '24'}
       - name: Discover and run one deterministic shard with race detection
-        run: node scripts/run-go-test-shard.cjs "${{ matrix.shard }}" 16 "outputs/qa/shard-${{ matrix.shard }}" "$GITHUB_SHA"
+        run: node scripts/run-go-test-shard.cjs "${{ matrix.shard }}" 24 "outputs/qa/shard-${{ matrix.shard }}" "$GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -182,7 +184,7 @@ jobs:
           path: outputs/shards
           merge-multiple: false
           digest-mismatch: error
-      - name: Verify all sixteen inventories, terminal passes, source and block definitions
+      - name: Verify every shard's inventory, terminal passes, source and block definitions
         run: node scripts/merge-go-test-shards.cjs outputs/shards outputs/qa "$GITHUB_SHA"
       - name: Enforce observed combined integration coverage floor
         run: node scripts/check-coverage.cjs outputs/qa/coverage.out 55 outputs/qa/coverage.json
