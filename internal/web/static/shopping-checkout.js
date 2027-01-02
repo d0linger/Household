@@ -312,8 +312,10 @@ if(typeof document!=='undefined')(() => {
     const row=event.target.type==='date'&&rows.get(event.target.closest('[data-item]').dataset.item);
     if(row&&DATES.some(name=>row.line.wrong[name]&&!half(row,name))){if(opened===row)lineError.hidden=true;touch(row);}
   });
-  form.addEventListener('submit',event=>{event.preventDefault();done();});
   $('#checkout-done').addEventListener('click',()=>done());
+  // Enter in a field is "Fertig" too. With several fields the browser would need a submit button for that, and the shared
+  // code locks those while a selection list cannot be read. The search of such a list keeps its own Enter.
+  form.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.matches('input')&&!event.defaultPrevented){event.preventDefault();done();}});
   // An item that is just being taken off the purchase needs nothing more.
   function done(){if(!opened)return;update(opened);if(opened.line.open&&opened.write?.state!=='saving')point(opened);else closeForm();}
   // A product or place chosen by hand comes from the selection list, which knows only its name. Unit and version are read

@@ -4,14 +4,17 @@ test('checkout base units remain exact above binary float precision',()=>{
  assert.equal(convert('9007199254.740993','g','g'),'9007199254.740993');
  assert.equal(convert('1,234567','kg','g'),'1234.567000');
  assert.equal(convert('0.001','kg','g',true),'1.000000');
+ assert.equal(convert('999999999999,999999','g','g'),'999999999999.999999','The largest amount the pantry can hold');
 });
 test('checkout refuses rounding, overflow, density guesses and fractional integer products',()=>{
- for(const args of [['0.000001','g','kg'],['999999999999','kg','g'],['1','g','ml'],['1.5','piece','piece',true],['0','g','g'],['-1','g','g'],['1','crate','crate']])assert.throws(()=>convert(...args));
+ for(const args of [['0.000001','g','kg'],['999999999999','kg','g'],['1000000000','kg','g'],['1','g','ml'],['1.5','piece','piece',true],['0','g','g'],['-1','g','g'],['1','crate','crate']])assert.throws(()=>convert(...args));
+ assert.throws(()=>convert('1','crate','g'),/Tatsächliche Einheit passt nicht zum Vorratsprodukt/);
 });
 test('checkout unknown money is distinct from a free item and preserves signed large totals',()=>{
- assert.equal(minor(''),null);assert.equal(minor('0'),0n);assert.equal(minor('12,34'),1234n);
+ assert.equal(minor(''),null);assert.equal(minor('0'),0n);assert.equal(minor('12,34'),1234n);assert.equal(minor(' 12,34 '),1234n);
  for(const value of ['-1','1.001','10000000000.01','1e2'])assert.throws(()=>minor(value));
- assert.equal(money('-1201'),'−12,01 €');assert.equal(money(null),'unbekannt');
+ assert.equal(money('-1201'),'−12,01 €');assert.equal(money('0'),'0,00 €','Nothing to pay has no sign');
+ for(const value of [null,undefined,''])assert.equal(money(value),'unbekannt');
  assert.ok(money('9007199254740993').endsWith(',93 €'));
 });
 test('an unreadable checkout or list answer never surfaces a raw parse error',async()=>{
@@ -50,7 +53,7 @@ const milk={id:'p1',name:'Milch',unit_code:'ml',integer_quantities:false,version
 const earlier={source:'product',decision:'store',last_on:'2026-12-20',quantity:'1.500000',unit:'l',best_before:true,use_by:false,product:milk,location:fridge};
 test('an amount reads like spoken, and a unit is offered only where it converts',()=>{
  assert.equal(measure('1.000000','piece'),'1.000000 Stück','Without the page language the stored digits stay');
- assert.equal(measure('1','piece'),'1 Stück');assert.equal(measure('1.5','kg'),'1.5 kg');
+ assert.equal(measure('1','piece'),'1 Stück');assert.equal(measure('1','kg'),'1 kg');assert.equal(measure('1.5','kg'),'1.5 kg');
  assert.deepEqual(unitsFor(null),['piece','g','kg','ml','l']);assert.deepEqual(unitsFor(milk),['ml','l']);assert.deepEqual(unitsFor({unit_code:'piece'}),['piece']);
  assert.deepEqual(unitsFor({name:'noch nicht gelesen'}),['piece','g','kg','ml','l'],'An unread product restricts nothing');
 });

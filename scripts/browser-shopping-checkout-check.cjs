@@ -56,7 +56,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   },{list,generation});
 
   const checkoutURL=list=>base+'/m/shopping/lists/'+list.id+'/checkout',editor=page.locator('#checkout-editor:not([hidden])'),next=page.locator('#checkout-next'),form=page.locator('#checkout-line'),productField=form.locator('[name=product_id]'),message=page.locator('#checkout-message'),slip=page.locator('#checkout-review:not([hidden])');
-  const row=item=>page.locator('[data-item="'+item.id+'"]'),answer=(item,text)=>row(item).getByRole('group').getByRole('button',{name:text,exact:true}),change=item=>row(item).getByRole('button',{name:'Ändern: '+item.name,exact:true});
+  const row=item=>page.locator('[data-item="'+item.id+'"]'),answer=(item,text)=>row(item).getByRole('group',{name:item.name,exact:true}).getByRole('button',{name:text,exact:true}),change=item=>row(item).getByRole('button',{name:'Ändern: '+item.name,exact:true});
   const focused=locator=>locator.evaluate(el=>el===document.activeElement),pressed=item=>row(item).locator('.checkout-choice [aria-pressed=true]').allTextContents();
   const group=async name=>page.locator('[data-group='+name+'] .checkout-row').evaluateAll(rows=>rows.map(row=>row.dataset.item));
   // What a screen reader learns about a field besides its name, also from texts that are not shown.
@@ -87,11 +87,12 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   await capture('checkout-list-desktop');
 
   same([await page.locator('#checkout-open-count').innerText(),await next.innerText(),await next.evaluate(el=>el.classList.contains('primary'))],['Noch 3 offen','Zur nächsten offenen Angabe (noch 3)',false],'The page says how much is missing and leads there first');
-  same([await row(missing).getByRole('button').count(),await row(coffee).getByRole('button').allTextContents()],[0,['Doch gekauft']],'An item that is not available offers nothing, one that is not checked off can still have been bought');
+  same([await row(missing).getByRole('button').count(),(await row(missing).innerText()).includes('Nicht verfügbar'),await row(coffee).getByRole('button').allTextContents(),(await row(coffee).innerText()).includes('Nicht gekauft')],[0,true,['Doch gekauft'],false],'An item that is not available says so and offers nothing. One that is not checked off can still have been bought, and only the heading says that it was not');
 
   // What earlier purchases fill in, and what they only offer.
   const milkText=await row(known).innerText();
   must(milkText.includes('2 l')&&milkText.includes('In den Vorrat: '+milk.name+', '+fridge.name)&&milkText.includes('Am gleichen Namen erkannt'),'A typed item with the same name takes over its destination, and the row says why: '+milkText);
+  same(await page.locator('.checkout-recognized').allTextContents(),Array(3).fill('Am gleichen Namen erkannt'),'Every item that was only recognized by its name is marked');
   must(!/[.,]0{6}/.test(await editor.innerText()),'No amount shows a six-decimal tail');
   const milkDate=row(known).getByLabel('Mindesthaltbar bis: '+known.name,{exact:true});
   same([await milkDate.inputValue(),await row(known).getByLabel('Zu verbrauchen bis: '+known.name,{exact:true}).isVisible(),await row(napkins).locator('input:visible').count()],['',false,0],'The date the last purchase had is asked for and never filled in');
@@ -119,26 +120,31 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
 
   // Into the pantry: the form opens in the row and asks for what is missing.
   await answer(bulk,'In den Vorrat').click();await form.waitFor();
-  same([await row(bulk).locator('#checkout-line').count(),await focused(answer(bulk,'In den Vorrat')),await change(bulk).getAttribute('aria-expanded')],[1,true,'true'],'The form opens in the row of the item and leaves the focus on the answer');
+  same([await row(bulk).locator('#checkout-line').count(),await focused(answer(bulk,'In den Vorrat')),await change(bulk).getAttribute('aria-expanded'),await row(bulk).getByText('Vorratsprodukt fehlt',{exact:true}).isVisible()],[1,true,'true',false],'The form opens in the row of the item, leaves the focus on the answer and says for itself what is missing');
   same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=unit]').inputValue(),await form.locator('[name=unit] option').allTextContents()],['1500','g',['Stück','g','kg','ml','l']],'Two packs of 750 g are offered as their content');
-  const plan=await page.locator('#checkout-plan').innerText();must(plan.includes('Geplant: 2 Stück')&&plan.includes('750 g')&&!/[.,]0{6}/.test(plan),'The form names what was planned without six-decimal tails: '+plan);
+  const plan=await page.locator('#checkout-plan').innerText();must(plan.includes('Geplant: 2 Stück')&&plan.includes('750 g')&&plan.includes('Preisquelle: 01.01.2026 · 3,00 € für 1 Stück.')&&!/[.,]0{6}/.test(plan),'The form names what was planned and where the price comes from, without six-decimal tails: '+plan);
   await calm();await page.locator('#checkout-done').click();
   same([await page.locator('#checkout-line-error').innerText(),await form.isVisible(),await described(productField),await described(form.locator('[name=quantity]'))],['Bitte ein Vorratsprodukt auswählen.',true,['true','Bitte ein Vorratsprodukt auswählen.'],['false','']],'"Fertig" names what is missing, and only its field says so');
-  await calm();await form.locator('[name=quantity]').fill('1.500');await change(bulk).click();await calm();await change(bulk).click();
+  await calm();await change(bulk).click();await calm();await change(bulk).click();await calm();
+  same([await page.locator('#checkout-line-error').isVisible(),await described(productField)],[false,['false','']],'A form that is opened again says nothing until the way on leads there');
+  await page.locator('#checkout-done').click();await calm();await form.locator('[name=quantity]').fill('1.500');
+  same([await page.locator('#checkout-line-error').isVisible(),await described(productField)],[false,['false','']],'The next entry takes that back');
+  await change(bulk).click();await calm();await change(bulk).click();
   same([await form.locator('[name=quantity]').inputValue(),(await page.locator('#checkout-wrong').innerText()).includes('1500 g oder 1,5 g')],['1.500',true],'An opened form shows an amount it asks about as it was typed, also while the product is missing');await calm();
-  same(await described(productField),['false',''],'The next entry takes that back');
   await form.locator('[name=product_id][data-reference-state=ready]').selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);
   await page.waitForFunction(()=>document.querySelector('#checkout-line [name=unit]').options.length===2);
-  await form.locator('[name=quantity]').fill('1.500007');await form.locator('[name=unit]').selectOption('kg');await form.locator('[name=price]').fill('6.00');await form.locator('[name=best_before]').fill('2027-01-02');
+  await form.locator('[name=quantity]').fill('1.500007');await form.locator('[name=unit]').selectOption('kg');await form.locator('[name=price]').fill('6.00');await form.locator('[name=best_before]').fill('2027-01-02');await form.locator('[name=use_by]').fill('2027-01-03');
   must((await page.locator('#checkout-base').innerText()).includes('1500,007 g'),'The base amount of the pantry product is shown exactly while typing');
   await capture('checkout-position-desktop');
   await form.locator('[name=quantity]').fill('1.500');must((await page.locator('#checkout-wrong').innerText()).includes('1500 kg oder 1,5 kg')&&await form.locator('[name=quantity]').getAttribute('aria-invalid')==='true','An amount that could be read two ways is asked about');
   await change(bulk).click();await calm();must((await row(bulk).innerText()).includes('Menge prüfen'),'The closed row names it');await change(bulk).click();await calm();
   await form.locator('[name=quantity]').fill('1.500007');await page.locator('#checkout-done').click();
-  same([await form.isVisible(),await focused(answer(bulk,'In den Vorrat')),(await row(bulk).innerText()).includes(product.name+', '+location.name+', haltbar bis 02.01.2027')],[false,true,true],'"Fertig" closes the form, returns the focus and leaves the row with its destination and date');
+  same([await form.isVisible(),await focused(answer(bulk,'In den Vorrat')),(await row(bulk).innerText()).includes(product.name+', '+location.name+', haltbar bis 02.01.2027, verbrauchen bis 03.01.2027')],[false,true,true],'"Fertig" closes the form, returns the focus and leaves the row with its destination and dates');
   await calm();await change(bulk).click();same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=price]').inputValue()],['1,500007','6.00'],'An opened form shows what was entered');
+  await calm();await change(known).click();same([await row(known).locator('#checkout-line').count(),await change(bulk).getAttribute('aria-expanded'),(await row(bulk).innerText()).includes(product.name+', '+location.name)],[1,'false',true],'The form moves on to another row, and the one it leaves names its destination again');await calm();await change(bulk).click();
   await calm();await change(bulk).click();must(!await form.isVisible(),'"Ändern" closes the form as well');await calm();
   await change(known).click();await calm();await answer(known,'Nur gekauft').click();await calm();await change(known).click();await calm();await change(known).click();await calm();
+  must((await page.locator('#checkout-plan').innerText()).includes('Zuletzt gekauft am '+(await comparison(before)).completed.snapshot.received_on.split('-').reverse().join('.')+': 1 l.'),'The form says when the item was bought last, and how much');
   {const without=await page.locator('#checkout-stock').isVisible();await answer(known,'In den Vorrat').click();same([without,await form.locator('[name=product_id]').inputValue(),await form.locator('[name=location_id]').inputValue()],[false,milk.id,fridge.id],'"In den Vorrat" shows the known product and place again, also in a form that was opened without them');}
   await calm();await change(known).click();await calm();
 
@@ -171,10 +177,11 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   await toSlip();same([await focused(slip),await message.innerText(),await reviewed.isChecked()],[true,'Bitte alles prüfen und unten bestätigen.',false],'The review slip receives keyboard focus, and the line on top says what to do');
   const planLines=(await page.locator('#checkout-lines').innerText()).split('\n').filter(line=>line.startsWith('Plan: '));
   must(planLines.length===7&&planLines.every(line=>!/[.,]0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
-  must(await page.locator('#checkout-lines').innerText().then(text=>text.includes('1500,007 g')&&text.includes('Gekauft, ohne Einlagerung')&&text.includes('Nicht gekauft.')),'Review distinguishes exact stock, non-stock goods and skipped goods');
+  must(await page.locator('#checkout-lines').innerText().then(text=>['1500,007 g','Mindesthaltbar bis: 02.01.2027','Zu verbrauchen bis: 03.01.2027','Gekauft, ohne Einlagerung','Nicht gekauft.'].every(part=>text.includes(part))),'Review distinguishes exact stock with its dates, non-stock goods and skipped goods');
   same(await page.locator('#checkout-lines h3').allTextContents(),[bulk,service,known,loose,napkins,coffee,missing].map(item=>item.name),'The slip names what was bought first, in the order of the list');
-  await page.locator('[name=receipt_id]').selectOption(receipt.id);await page.locator('[name=receipt_total]').fill('8.50');
-  must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('Belegsumme: 8,50 €')&&text.includes('5 gekaufte Positionen ohne Preis')),'Unknown prices stay unknown');
+  {const today=(await comparison(list)).today,day=page.locator('[name=received_on]'),left=[];for(const change of [()=>page.locator('[name=receipt_id]').selectOption(receipt.id),()=>page.locator('[name=receipt_total]').fill('8.50'),()=>day.fill('2027-01-01'),()=>day.fill(today)]){await reviewed.check();await change();left.push(await reviewed.isChecked());}
+   same([left,await day.getAttribute('max')],[[false,false,false,false],today],'Every change of the receipt, its total or the day asks for the confirmation again, and the day cannot lie ahead');}
+  must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('Belegsumme: 8,50 €')&&text.includes('5 gekaufte Positionen ohne Preis')&&!text.includes('Ist minus Plan')&&text.includes('Ein vollständiger Abgleich braucht alle tatsächlichen Positionspreise und die Belegsumme.')),'Unknown prices stay unknown, and nothing is calculated from them');
   await page.locator('#checkout-edit').click();await editor.waitFor();same([await focused(editor),await message.innerText()],[true,'Ändere, was nicht stimmt. Danach geht es weiter zum Prüfzettel.'],'The way back leads to the list');
   for(const [item,price] of [[service,'2.00'],[known,'0'],[loose,'0'],[napkins,'0'],[coffee,'0']]){await calm();await change(item).click();await form.locator('[name=price]').fill(price);await calm();await page.locator('#checkout-done').click();}
   await toSlip();
@@ -214,7 +221,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   let failReceipts=true;const receiptsOnce=route=>{if(route.request().method()==='GET'&&failReceipts){failReceipts=false;return route.fulfill({status:503,contentType:'application/json',body:'{"error":"Belege vorübergehend nicht verfügbar."}'});}return route.continue();};await page.route('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
   const receiptsFailed=page.waitForResponse(response=>response.url().endsWith('/attachments')&&response.status()===503);await page.locator('#checkout-refresh').click();await receiptsFailed;await page.waitForFunction(()=>!document.querySelector('#checkout-refresh').disabled);
   await page.unroute('**/api/v1/m/shopping/lists/*/attachments',receiptsOnce);
-  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&(await message.innerText()).includes('Belege vorübergehend nicht verfügbar'),'A reload that cannot finish keeps the review locked and the reload available');
+  must(await page.locator('[name=receipt_total]').isDisabled()&&await page.locator('#checkout-edit').isDisabled()&&(await message.innerText()).includes('Belege vorübergehend nicht verfügbar')&&await focused(message),'A reload that cannot finish says why, takes the focus there and keeps the review locked and the reload available');
   await page.locator('#checkout-refresh').click();await editor.waitFor();
   must(!await page.locator('#checkout-completed').isVisible()&&await page.locator('[name=receipt_total]').isEnabled()&&await page.locator('#checkout-edit').isEnabled(),'Reading the current checkout, still open, releases the review');
   await toSlip();
@@ -240,9 +247,9 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const repeated=page.waitForRequest(request=>request.url().endsWith('/checkout')&&request.method()==='POST');await unclear.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();
   {const again=await repeated;must(lostKey&&again.headers()['idempotency-key']===lostKey&&again.postData()===lostBody,'The repeat sends the same idempotency key and byte-identical body');}await page.locator('#checkout-completed:not([hidden])').waitFor();
   must(await focused(page.locator('#checkout-completed')),'Completed checkout receives keyboard focus');
-  must(await page.getByRole('link',{name:'Beleg öffnen: Kassenbeleg.png',exact:true}).count()===1,'Completed checkout links the uploaded receipt');
-  const snapshot=(await comparison(list)).completed.snapshot,lots=async product=>(await api('/api/v1/pantry/products/'+product.id+'/lots',{method:'GET'})).records.map(lot=>[lot.stock,lot.best_before_on??'']).sort();
-  same([await lots(product),await lots(milk),await lots(fruit)],[[['1500.007000','2027-01-02']],[['1000.000000',(await comparison(before)).completed.snapshot.received_on],['2000.000000','2027-01-20']],[['6.000000',''],['6.000000','']]],'A real checkout creates one exact inventory lot for each stored item');
+  same([await page.getByRole('link',{name:'Beleg öffnen: Kassenbeleg.png',exact:true}).count(),await page.getByRole('link',{name:'Charge und spätere Bestandskorrekturen öffnen',exact:true}).count()],[1,3],'Completed checkout links the uploaded receipt and the lot of every stored item');
+  const snapshot=(await comparison(list)).completed.snapshot,lots=async product=>(await api('/api/v1/pantry/products/'+product.id+'/lots',{method:'GET'})).records.map(lot=>[lot.stock,lot.best_before_on??'',lot.use_by_on??'']).sort();
+  same([await lots(product),await lots(milk),await lots(fruit)],[[['1500.007000','2027-01-02','2027-01-03']],[['1000.000000',(await comparison(before)).completed.snapshot.received_on,''],['2000.000000','2027-01-20','']],[['6.000000','',''],['6.000000','','']]],'A real checkout creates one exact inventory lot with its dates for each stored item');
   must(snapshot.unallocated_minor==='50'&&snapshot.source.items.find(x=>x.id===bulk.id).quantity==='3.000000','Completion preserves the reviewed plan and unallocated receipt amount');
   same([bulk,service,missing,known,loose,napkins,coffee].map(item=>snapshot.lines.find(line=>line.item_id===item.id).decision),['store','no_stock','skip','store','store','no_stock','no_stock'],'Every item is completed with the decision the list showed');
   await capture('checkout-completed-mobile-dark');await page.reload();await page.locator('#checkout-completed:not([hidden])').waitFor();
@@ -276,9 +283,11 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    return [under===button,row.querySelector('[aria-pressed=true]').textContent,document.querySelectorAll('.checkout-slot #checkout-line').length,Math.abs(row.getBoundingClientRect().top-top)<1];
   }),[true,'In den Vorrat',1,true],'A tap right after the form opened is ignored, and the pressed row keeps its place');
   await capture('checkout-position-mobile');
+  {const ready=form.locator('[name=product_id][data-reference-state=ready]');await ready.waitFor();for(const control of [form.getByRole('searchbox').first(),form.getByRole('button',{name:'Suchen',exact:true}).first()]){await control.press('Enter');await ready.waitFor();must(await form.isVisible(),'Enter in the search of a selection searches and leaves the form open');}}
   await calm();await answer(nails,'Nur gekauft').click();same([await form.isVisible(),await pressed(nails)],[false,['Nur gekauft']],'A form the answer opened closes with the other answer');
   // A held Enter key opens the form once and does not flicker.
-  await calm();await change(nails).focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');must(await form.isVisible(),'A held Enter key presses once');await calm();await page.locator('#checkout-done').click();await calm();
+  await calm();await change(nails).focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');must(await form.isVisible(),'A held Enter key presses once');
+  await form.locator('[name=price]').focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');same([await form.isVisible(),await focused(answer(nails,'Nur gekauft'))],[false,true],'Enter in a field of the form is "Fertig"');await calm();
 
   // Others rename, add and remove items. An own tick reads the list again without moving or losing anything.
   let shared=await patch(soap,{quantity:'4'});const once=nails.name;nails.name=(await patch(nails,{name:name('Stahlstifte')})).name;const added=await check(await add({name:name('Kerzen'),quantity:'1',unit_code:'piece',sort_order:0}));
@@ -329,6 +338,18 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   // What others changed is shown before the slip, although nothing was ticked here since.
   await next.click();await page.waitForFunction(()=>document.activeElement.id==='checkout-changes');
   same([(await changes.innerText()).includes('Geplante Menge: 2 Stück → 7 Stück'),await slip.isVisible()],[true,false],'The way to the slip names what others changed meanwhile');await toSlip();
+  // A second press starts nothing twice, and one during a tick waits for its end.
+  {await page.locator('#checkout-edit').click();const read=await holding(comparisonURL);await calm();await next.click();await read.asked();await next.evaluate(el=>el.click());read.free();await slip.waitFor();await read.end();same(read.count(),1,'A second press on the way on reads nothing twice');
+   await page.locator('#checkout-edit').click();const tick=await holding('**/api/v1/m/shopping/items/*/actions/check',undefined,'POST');await calm();await answer(nails,'Nicht gekauft').click();await tick.asked();await next.click();const waiting=[await focused(next),await next.getAttribute('aria-busy'),await slip.isVisible()];tick.free();await slip.waitFor();await tick.end();
+   same([waiting,(await page.locator('#checkout-lines').innerText()).split('Nicht gekauft.').length],[[true,'true',false],3],'The way on waits for a tick that is being sent, and the slip shows its outcome');
+   await page.locator('#checkout-edit').click();await calm();await ticked(()=>answer(nails,'Nur gekauft').click());await toSlip();}
+  // A list that cannot be read before the slip is named where the focus goes. A purchase that was certainly not saved keeps
+  // its key until something in it changes.
+  {const broken={status:503,contentType:'application/json',body:'{"error":"Prüfverbindung unterbrochen"}'},total=page.locator('[name=receipt_total]');await page.locator('#checkout-edit').click();const read=await holding(comparisonURL,route=>route.fulfill(broken));await calm();await next.click();await read.asked();read.free();await idle();
+   same([await message.innerText(),await focused(message),await slip.isVisible()],['Prüfverbindung unterbrochen Deine Eingaben bleiben erhalten.',true,false],'A read of the list that fails before the slip is named, and the notice takes the focus');await read.end();await toSlip();
+   const keys=[],fail=route=>{if(route.request().method()!=='POST')return route.fallback();keys.push(route.request().headers()['idempotency-key']);return route.fulfill(broken);};await page.route(comparisonURL,fail);await page.locator('[name=receipt_id]').selectOption('none');
+   for(const sum of ['','','3.00']){await total.fill(sum);const failed=page.waitForResponse(response=>response.status()===503&&response.request().method()==='POST');await confirm();await dealt(failed);}
+   await page.unroute(comparisonURL,fail);await total.fill('');same([keys.length,keys[0]===keys[1],keys[1]===keys[2]],[3,true,false],'The same purchase is sent again with the same key, a changed one with another');}
   // The destinations chosen by hand are read as well. An entry made meanwhile keeps the focus, and a reload speaks for itself.
   await page.locator('#checkout-edit').click();await calm();await change(nails).click();await calm();await answer(nails,'In den Vorrat').click();await calm();await formAmount.fill('1');await form.locator('[name=unit]').selectOption('g');
   const productURL='**/api/v1/m/pantry/products/'+product.id;
@@ -353,7 +374,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    current=await api('/api/v1/m/pantry/products/'+product.id,{method:'PATCH',body:{data:{low_stock_threshold:String(old.version)},version:old.version,generation:pantryGeneration}});
    const place=await holding(placeURL),fresh=page.waitForResponse(response=>response.url().endsWith(product.id)&&response.request().method()==='GET');await calm();await next.click();await dealt(fresh);await place.asked();late.free();await late.end();place.free();await slip.waitFor();await place.end();
    same([current.version>old.version,(await wouldSend()).product_version],[true,current.version],text);};
-  await overtaken(async late=>{await calm();await change(nails).click();await calm();await productField.selectOption('');await productField.selectOption(product.id);await late.asked();},'A late answer to the choice of a product does not replace what was read after it');
+  await overtaken(async late=>{await calm();await change(nails).click();await calm();await productField.selectOption('');must((await next.innerText()).includes('(noch 1)'),'A product that is taken out of the form again is missing');await productField.selectOption(product.id);await late.asked();},'A late answer to the choice of a product does not replace what was read after it');
   await overtaken(async late=>{const refused=await refusing(placeURL);await calm();await next.click();await late.asked();await refused.asked();refused.free();await lineError.getByText('Prüfverbindung unterbrochen').waitFor();await idle();await refused.end();},'Neither does one from a way to the slip that failed');
   // Leaving asks first while something is entered.
   const leaving=async()=>{let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();},end=page.waitForURL('**/today').catch(()=>{});page.once('dialog',leave);// "No" cancels the navigation, which ends the wait too.
@@ -379,11 +400,17 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    same([first,await left(),reads],[closed,closed,2],'Suggestions from another state of the pantry module are left out, also when they cannot be read again');await stop();}
   {let replaced=false;stop=await pretend(body=>{body.suggestions={};for(const item of body.items)if(item.id!==nails.id)item.checked_at=null;if(replaced)body.pantry_generation+=1;});await calm();await answer(nails,'In den Vorrat').click();
    await form.locator('[name=product_id][data-reference-state=ready]').selectOption(fruit.id);const read=page.waitForResponse(response=>response.url().endsWith('/locations/'+location.id));await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);await read;
-   await formAmount.fill('1');await page.locator('#checkout-base').getByText(/^Geprüfte Basismenge/).waitFor();replaced=true;await calm();await next.click();await idle();
+   await formAmount.fill('1');await page.locator('#checkout-base').getByText(/^Geprüfte Basismenge/).waitFor();await calm();await answer(nails,'In den Vorrat').click();same([await pressed(nails),await form.isVisible()],[['In den Vorrat'],true],'The answer that holds already changes nothing when it is pressed again');replaced=true;await calm();await next.click();await idle();
    same([await message.innerText(),await focused(message),await slip.isVisible()],['Der Modulstand hat sich geändert. Seite neu öffnen.',true,false],'Nothing can go into a pantry that was switched or replaced meanwhile');
    await answer(nails,'Nur gekauft').click();await calm();await next.click();await idle();same(await slip.isVisible(),true,'What is not stored can still be finished then');await stop();}
   stop=await pretend(body=>{invented(body);Object.assign(body.suggestions[nails.id],{source:'plan',decision:''});delete body.suggestions[nails.id].location;});same([await group('filled'),await pressed(nails)],[[],[]],'The meal plan names a product but decides nothing');await calm();await answer(nails,'In den Vorrat').click();
-  must((await row(nails).innerText()).includes('Aus dem Essensplan')&&await form.isVisible()&&await productField.inputValue()===fruit.id&&await form.locator('[name=location_id]').inputValue()==='','Its product is marked and filled in once the item goes into the pantry, and the missing place is asked for');await stop();
+  must((await row(nails).innerText()).includes('Aus dem Essensplan')&&await row(nails).locator('.checkout-recognized').count()===0&&await form.isVisible()&&await productField.inputValue()===fruit.id&&await form.locator('[name=location_id]').inputValue()==='','Its product is marked and filled in once the item goes into the pantry, and the missing place is asked for');await stop();
+  // An amount the list did not name can be entered in another unit, and the last one brings its own along.
+  stop=await pretend(body=>{invented(body);const item=body.items.find(item=>item.id===nails.id);item.quantity=item.unit_code=null;Object.assign(body.suggestions[nails.id],{quantity:'1.500000',unit:'l',product:{id:'00000000-0000-4000-8000-000000000001',name:'Aus einem langen Vorrat',unit_code:'ml',integer_quantities:false,version:1}});});
+  {const amount=row(nails).getByLabel('Menge: '+nails.name,{exact:true}),unit=row(nails).getByLabel('Einheit: '+nails.name,{exact:true}),says=()=>row(nails).locator('.checkout-name').innerText(),units=await unit.locator('option').allTextContents();
+   await amount.fill('500');await unit.selectOption('ml');const typed=await says();await calm();await row(nails).getByRole('button',{name:'1,5 l wie zuletzt: '+nails.name,exact:true}).click();
+   same([units,typed,await says(),await unit.inputValue()],[['ml','l'],nails.name+' 500 ml',nails.name+' 1,5 l','l'],'The unit beside a missing amount counts, and the last amount brings its own along');
+   await calm();await change(nails).click();await productField.and(page.locator('[data-reference-state=ready]')).waitFor();same(await productField.evaluate(el=>el.selectedOptions[0]?.textContent),'Aus einem langen Vorrat','A known product stands in the form, also when the selection list does not hold it');await stop();}
   let storedIn=location,offers='all';stop=await pretend(body=>{invented(body);body.suggestions[nails.id].location={id:storedIn.id,name:storedIn.name,version:1};body.suggestions[soap.id]=body.suggestions[nails.id];for(const item of body.items)if(item.id!==nails.id&&(item.id!==soap.id||storedIn===location))item.checked_at=null;if(offers==='none')delete body.suggestions[nails.id];if(offers==='unread')unread(body);});await calm();await change(nails).click();await calm();storedIn=fridge;await next.click();await page.waitForFunction(()=>document.activeElement.id==='checkout-changes');
   same([(await changes.innerText()).match(/(Vorschlag|Einkaufsstatus): .*/g),await form.locator('[name=location_id]').inputValue()],[['Vorschlag: In den Vorrat, '+fruit.name+', '+location.name+' → In den Vorrat, '+fruit.name+', '+fridge.name,'Einkaufsstatus: Offen → Gekauft'],fridge.id],'A suggestion that changed is named before the slip, and the open form follows it');
   const whole='In den Vorrat, '+fruit.name+', '+fridge.name;
@@ -427,6 +454,9 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    // A refusal elsewhere that arrives while somebody begins a date waits for its turn.
    await clear(beside);await calm();await change(soap).click();await calm();await answer(soap,'In den Vorrat').click();await productField.and(page.locator('[data-reference-state=ready]')).selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);await formAmount.fill('1');await form.locator('[name=unit]').selectOption('g');await page.locator('#checkout-base').getByText(/^Geprüfte Basismenge/).waitFor();await calm();await change(nails).click();
    {const read=await refusing();await calm();await next.click();await read.asked();await begin(date);read.free();await idle();same([await open(),await held(date)],[1,holds],'A refused product in another row does not take the form away from a date somebody has begun');await read.end();}
+   // So does one that is read, and the slip. Begun while the list is still being read, it comes before any product.
+   {await clear(date);const read=await holding(productURL);await calm();await next.click();await read.asked();await begin(date);read.free();await idle();same([await open(),await held(date),await slip.isVisible()],[1,holds,false],'The slip does not open over a date somebody has begun meanwhile');await read.end();}
+   {await clear(date);const read=await holding(comparisonURL,route=>route.fallback()),later=await holding(productURL);await calm();await next.click();await read.asked();await begin(date);read.free();await idle();same([await open(),await held(date),later.count()],[1,holds,0],'The way on leads to it before it reads the products');await read.end();await later.end();}
    // "Fertig" does not lead to what an item no longer needs that is just being taken off the purchase.
    await clear(date);await calm();await change(soap).click();await calm();await productField.selectOption('');
    {const tick=await holding('**/items/*/actions/check',route=>route.fulfill({status:503,contentType:'application/json',body:'{"error":"Prüfverbindung unterbrochen"}'}),'POST');await answer(soap,'Nicht gekauft').click();await tick.asked();await calm();await done.click();const closed=!await form.isVisible();
@@ -440,6 +470,8 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    same(await message.innerText(),'Aktueller Stand geladen. Deine Angaben bleiben erhalten. Neue Vorschläge sind gerade nicht verfügbar.','The page says that the suggestions could not be read again');await stop();}
   stop=await pretend(body=>{body.pantry_generation=0;body.suggestions={};},text=>text.replace(/data-pantry-generation="[^"]*"/,'data-pantry-generation=""').replace('data-pantry-enabled="true"','data-pantry-enabled="false"'));
   same([await group('open'),await group('filled'),(await row(nails).innerText()).includes('Nur gekauft')],[[],[added.id,nails.id,soap.id],true],'Without the pantry module only the amount matters');await calm();await change(nails).click();same(await row(nails).getByRole('group').getByRole('button').allTextContents(),['Nur gekauft','Nicht gekauft'],'Without the pantry module nothing can be stored');await stop();
+  {let later=false;stop=await pretend(body=>{if(later){Object.assign(body.list,{name:'Umbenannte Liste',store_id:store.id});body.items.find(item=>item.id===nails.id).assignee_id='00000000-0000-4000-8000-000000000002';}});later=true;await reloaded();const news=await changes.innerText();
+   same(['Listenname: '+quick.name+' → Umbenannte Liste','Die Geschäftszuteilung der Liste wurde geändert.','Zuständigkeit geändert.'].map(text=>news.includes(text)),[true,true,true],'Another name or shop of the list and another person for an item are named as well');await stop();}
   stop=await pretend(()=>{},text=>text.replace('data-can-write="true"','data-can-write="false"'));same([await message.innerText(),await editor.isVisible()],['Zum Abschließen ist eine Schreibberechtigung erforderlich.',false],'A reader sees no controls');await stop();
   // The longest list the server allows.
   const size=500;stop=await pretend(body=>{const sample=body.items.find(item=>item.id===nails.id);body.items=Array.from({length:size},(_,n)=>({...sample,id:'00000000-0000-4000-8000-'+String(n).padStart(12,'0'),name:'Artikel '+(n+1)}));body.order=body.items.map(item=>item.id);body.suggestions={};});
@@ -461,7 +493,18 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   {const put=async text=>check(await create('shopping','items',{list_id:drained.id,name:name(text),quantity:'1',unit_code:'piece'})),mine=await put('Ohne Antwort'),aside=await put('Daneben'),state=row(mine).locator('.row-status'),unsure='Nicht bestätigt. Vielleicht schon gespeichert.';
    const tried=async(handler,button,text)=>{await calm();await page.route('**/api/v1/m/shopping/items/*/actions/check',handler,{times:1});await button.click();await row(mine).getByText(text,{exact:true}).waitFor();await calm();},saved=async route=>{await route.fetch();await route.abort();};
    // Only the second reload compares with a list that knows both items.
-   await reloaded();await reloaded();await tried(saved,answer(mine,'Nicht gekauft'),unsure);await patch(await listItem(mine),{sort_order:9});await ticked(()=>answer(aside,'Nicht gekauft').click());let news=await changes.innerText();
+   await reloaded();await reloaded();
+   const live=page.locator('#checkout-live'),ticks='**/api/v1/m/shopping/items/*/actions/check',wait='Zuerst laufende Änderungen abwarten.',again=button=>button.evaluate(el=>el.click()),posts=[];page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+   {const read=await holding(comparisonURL),tick=await holding(ticks,undefined,'POST');let receipts=0;const more=request=>{if(request.url().endsWith('/attachments'))receipts++;};page.on('request',more);
+    await calm();await page.locator('#checkout-refresh').click();await read.asked();await answer(mine,'Nicht gekauft').click();await tick.asked();read.free();await read.end();page.off('request',more);
+    same([await state.innerText(),receipts],['Wird gespeichert …',0],'A tick ends a reload that is still under way, because what that one brings is older');
+    const said=[await live.textContent()];await calm();await again(answer(mine,'Nur gekauft'));said.push(await live.textContent(),...await pressed(mine));await page.locator('#checkout-refresh').click();said.push(await message.innerText());
+    await ticked(async()=>{tick.free();});await tick.end();said.push(await live.textContent(),...await pressed(mine));
+    same([said,posts.length],[[mine.name+': Wird gespeichert …',wait,wait,mine.name+': als nicht gekauft markiert.','Nicht gekauft'],1],'While a tick is being sent, no other answer and no reload comes in between, and its beginning and end are announced');}
+   await reloaded();{const tick=await holding(ticks,undefined,'POST'),back=row(mine).getByRole('button',{name:'Doch gekauft: '+mine.name,exact:true});await calm();await ticked(async()=>{await back.click();await tick.asked();await calm();await again(back);tick.free();});await tick.end();same([posts.length,(await live.textContent())],[2,mine.name+': als gekauft markiert.'],'A second press on "Doch gekauft" sends nothing twice');}
+   await reloaded();await tried(saved,answer(mine,'Nicht gekauft'),unsure);
+   {const sent=posts.length;await answer(mine,'Nur gekauft').click();same([await focused(row(mine).getByRole('button',{name:'Erneut senden: '+mine.name,exact:true})),await state.innerText(),posts.length-sent],[true,unsure,0],'Another answer cannot replace a tick nobody knows the end of. It leads to the repeat');}
+await patch(await listItem(mine),{sort_order:9});await ticked(()=>answer(aside,'Nicht gekauft').click());let news=await changes.innerText();
    same([await state.isVisible(),await pressed(mine),news.includes('Zwischenzeitlich erneut gespeichert'),news.includes('Einkaufsstatus')],[false,['Nicht gekauft'],true,false],'The next read confirms a tick whose answer got lost, and only what others did to the item since is news');
    await tried(saved,answer(mine,'Nur gekauft'),unsure);await reloaded();
    same([await state.isVisible(),await pressed(mine),await changes.isVisible()],[false,['Nur gekauft'],false],'So does a reload the member asks for, and the answer that came with the tick is kept');
@@ -470,6 +513,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    await tried(route=>route.abort(),row(mine).getByRole('button'),unsure);await ticked(()=>answer(aside,'Nicht gekauft').click());
    same([await state.isVisible(),await row(mine).getByRole('button',{name:'Erneut senden: '+mine.name,exact:true}).isVisible()],[true,true],'A read that does not show the tick keeps its repeat');
    await reloaded();same([await state.isVisible(),await row(mine).getByRole('button').allTextContents()],[false,['Doch gekauft']],'A reload the member asks for settles it for good');
+   await tried(route=>route.fulfill({status:200,contentType:'application/json',body:'{}'}),row(mine).getByRole('button'),unsure);same(await row(mine).getByRole('button',{name:'Erneut senden: '+mine.name,exact:true}).isVisible(),true,'An answer without the new state of the item confirms nothing');await reloaded();
    await calm();for(const item of [mine,aside])await remove(await listItem(item));}
   await answer(beside,'In den Vorrat').click();await form.waitFor();await remove(beside);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
   must(!await page.locator('#checkout-editor').isVisible()&&!await page.locator('#checkout-review').isVisible()&&!await next.isVisible(),'Empty refresh closes the stale list and its actions');
