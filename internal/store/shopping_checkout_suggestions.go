@@ -22,6 +22,7 @@ const (
 	checkoutHistoryBudget = 16 << 20
 	checkoutNameWindow    = 5
 	checkoutGuideTime     = 3 * time.Second
+	checkoutGuideGrace    = time.Second
 )
 
 var errCheckoutGuideTime = errors.New("checkout suggestions ran out of time")
@@ -61,10 +62,14 @@ type CheckoutPantryPlace struct {
 // check for changes nor the saved purchase ever contains a suggestion.
 //
 // Nothing here may hold up a checkout. The guide reads in a savepoint and within
-// its own short time; whatever stops it only leaves the fields empty.
+// its own short time; whatever stops it only leaves the fields empty. PostgreSQL
+// ends a statement that takes too long, and the connection stays usable. One that
+// no longer answers is given up a moment later: the comparison is complete by now.
 func guideCheckout(ctx context.Context, tx pgx.Tx, id auth.Identity, source Record) {
 	guide := &checkoutGuide{until: time.Now().Add(checkoutGuideTime), id: id}
-	err := guide.run(ctx, tx, source)
+	limited, cancel := context.WithDeadline(ctx, guide.until.Add(checkoutGuideGrace))
+	defer cancel()
+	err := guide.run(limited, tx, source)
 	if err == nil {
 		return
 	}
@@ -77,7 +82,7 @@ func guideCheckout(ctx context.Context, tx pgx.Tx, id auth.Identity, source Reco
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		state = pgErr.Code
-	} else if errors.Is(err, errCheckoutGuideTime) {
+	} else if errors.Is(err, errCheckoutGuideTime) || errors.Is(err, context.DeadlineExceeded) {
 		state = "time"
 	}
 	slog.Default().Warn("shopping checkout shown without suggestions", "state", state)

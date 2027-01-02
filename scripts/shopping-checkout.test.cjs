@@ -113,6 +113,7 @@ test('an amount that could be read two ways is asked about in the language of th
  const own=quantity=>resolve(bought,{decision:'no_stock',amount:{quantity,unit:'piece'}});
  assert.equal(own('1.500').error,'„1.500“ kann 1500 Stück oder 1.5 Stück heißen. Bitte ohne Punkt eintragen.');
  for(const [text,value] of [['1,500','1.5'],['1500','1500'],['0.500','0.5'],['1.5000','1.5'],['12.50','12.5'],['1,','1'],['20.','20']])assert.deepEqual([own(text).error,own(text).quantity],['',value],text);
+ assert.deepEqual([own(',').error,own('.').error],Array(2).fill('Bitte eine Zahl wie 1,5 eintragen.'),'A separator alone is no amount');
  const previous=globalThis.HouseholdI18n;
  globalThis.HouseholdI18n={language:()=>'en',quantity:value=>String(value),t:(source,...args)=>{let index=0;return source.replace(/%s/g,()=>args[index++]);}};
  try{assert.match(own('1,500').error,/^„1,500“ kann 1500 Stück oder 1\.5 Stück/);assert.deepEqual([own('1.500').error,own('1.500').quantity],['','1.5']);}
@@ -124,6 +125,7 @@ test('a price, a half-typed date and a missing amount each name what has to be c
  const entered={decision:'store',product:milk,location:fridge};
  assert.deepEqual([resolve(bought,{...entered,price:'1,234'}).open,resolve(bought,{...entered,price:'1,234'}).error],['price','Menge oder Betrag hat zu viele Nachkommastellen.']);
  assert.equal(resolve(bought,{...entered,price:' 3,49 '}).price,'3,49');assert.equal(resolve(bought,{...entered,price:'3,'}).price,'3','A separator that is still waiting for its digits is no mistake');
+ for(const price of [',','.'])assert.deepEqual([resolve(bought,{...entered,price}).open,resolve(bought,{...entered,price}).error],['price','Bitte eine Zahl wie 1,5 eintragen.'],'A separator alone is not taken for an unknown price');
  assert.deepEqual([resolve(bought,{...entered,unfinished:{use_by:true}}).open,resolve(bought,{...entered,unfinished:{use_by:true}}).error],['use_by','Datum vollständig eingeben oder leeren.']);
  assert.equal(resolve(bought,{decision:'no_stock',unfinished:{use_by:true}}).open,'','A date belongs to the pantry only');
  assert.equal(resolve(bought,{...entered,price:'x',amount:{quantity:'',unit:'l'}}).open,'quantity');

@@ -1,10 +1,41 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"household/internal/auth"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// stalledTx is a connection that stopped answering once the comparison was read.
+type stalledTx struct{ pgx.Tx }
+
+func (stalledTx) Begin(context.Context) (pgx.Tx, error) { return stalledTx{}, nil }
+func (stalledTx) Rollback(context.Context) error        { return nil }
+func (stalledTx) Exec(ctx context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+	<-ctx.Done()
+	return pgconn.CommandTag{}, ctx.Err()
+}
+
+func TestGuideCheckoutGivesUpAStalledConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source, began := Record{"fingerprint": "kept"}, time.Now()
+		guideCheckout(t.Context(), stalledTx{}, auth.Identity{}, source)
+		if waited := time.Since(began); waited != checkoutGuideTime+checkoutGuideGrace {
+			t.Errorf("the comparison waited %s for its suggestions", waited)
+		}
+		if want := (Record{"fingerprint": "kept", "suggestions_unavailable": true}); !reflect.DeepEqual(source, want) {
+			t.Errorf("got %v, want %v", source, want)
+		}
+	})
+}
 
 func TestCheckoutWantFollowsOnlyUnambiguousPurchases(t *testing.T) {
 	type past struct {

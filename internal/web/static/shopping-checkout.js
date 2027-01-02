@@ -48,7 +48,7 @@ const HouseholdCheckoutValues = (() => {
     return grouped?{large:grouped[1]+grouped[2],small:trimmed(grouped[1]+'.'+grouped[2])}:null;
   }
   // A separator at the end belongs to an amount somebody is still typing: "1," reads as 1 until the next digit.
-  const entry=value=>String(value??'').trim().replace(/[.,]$/,'');
+  const entry=value=>String(value??'').trim().replace(/(\d)[.,]$/,'$1');
   // What is known about one position. What the member entered comes before a suggestion, and a suggestion before the list.
   // `open` names the first entry that is missing or wrong, `error` what is wrong with it. `wrong` holds every wrong entry,
   // also while something before it is missing: such an entry is shown as it was typed and never as an amount.
