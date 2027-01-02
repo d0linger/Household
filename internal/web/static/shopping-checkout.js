@@ -390,8 +390,10 @@ if(typeof document!=='undefined')(() => {
   function complain(text,field=''){lineError.textContent=text;lineError.dataset.field=field;lineError.hidden=false;paintForm();}
   function fail(row,text,name){if(opened!==row)openForm(row);complain(text,name);const field=fields[name];(field&&!field.disabled?field:lineError).focus();}
   async function confirmDestinations(){
-    const chosen=new Map(),own=turn;
-    for(const row of shown())if(row.line.decision==='store')for(const key of ['product','location']){
+    const chosen=new Map(),own=turn,stored=shown().filter(row=>row.line.decision==='store');
+    // This page knows no place in another state of the pantry. What is not stored can still be finished.
+    if(stored.length&&moved(source))throw Error(tr('Der Modulstand hat sich geändert. Seite neu öffnen.'));
+    for(const row of stored)for(const key of ['product','location']){
       // A suggestion is as new as the comparison it came with, unless it was kept from an earlier one.
       const known=row.entered[key]||source.kept&&row.line[key];if(!known)continue;
       const name=key+known.id;if(!chosen.has(name))chosen.set(name,{key,id:known.id,rows:[]});chosen.get(name).rows.push(row);
@@ -489,8 +491,10 @@ if(typeof document!=='undefined')(() => {
     const place=new Map((source.order||[]).map((id,n)=>[id,n])),last=source.items.length;
     return [...source.items].sort((a,b)=>(place.get(a.id)??last)-(place.get(b.id)??last)||(a.group_name||'').localeCompare(b.group_name||'')||a.name.localeCompare(b.name));
   }
+  // Whether the pantry was switched or replaced since the page was opened. A comparison without suggestions does not say.
+  const moved=result=>result.pantry_generation!==undefined&&Number(result.pantry_generation)!==(pantry?Number(root.dataset.pantryGeneration):0);
   // Suggestions name pantry records of one state of that module. A page opened under another one leaves them out.
-  const known=result=>Number(result.pantry_generation)===(pantry?Number(root.dataset.pantryGeneration):0)?result.suggestions||{}:{};
+  const known=result=>moved(result)?{}:result.suggestions||{};
   function install(result,quiet){
     // The open form goes home first: the new comparison may no longer hold its item.
     if(!quiet){closeForm();allBought.hidden=true;}
@@ -558,7 +562,7 @@ if(typeof document!=='undefined')(() => {
   }
   function opening(first){
     const {suggestions_unavailable:failed,kept}=source;
-    if((kept||!failed)&&Number(source.pantry_generation)!==(pantry?Number(root.dataset.pantryGeneration):0))return tr('Der Modulstand hat sich geändert. Seite neu öffnen.');
+    if(moved(source))return tr('Der Modulstand hat sich geändert. Seite neu öffnen.');
     if(failed&&!kept)return tr('Vorschläge aus früheren Einkäufen sind gerade nicht verfügbar. Bitte selbst ausfüllen.');
     if(!first)return tr('Aktueller Stand geladen. Deine Angaben bleiben erhalten.')+(kept?' '+tr('Neue Vorschläge sind gerade nicht verfügbar.'):'');
     const open=!groups.open.section.hidden,filled=!groups.filled.section.hidden;
