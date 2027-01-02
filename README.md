@@ -61,9 +61,9 @@ data, and Docker Compose runs it. One installation serves one household.
   add it that way or as plain text. On phones the entry field sits just above the
   navigation.
 - **Finishing a purchase:** all items stand in one list. Items the app knows from a recent
-  purchase are already filled in with their pantry product, their place and the amount from
-  the list, even when you typed them again under exactly the same name. You add what is
-  missing and check the review slip.
+  purchase are filled in as far as possible: pantry product, place and the amount from the
+  list, even when you typed them again under exactly the same name. You add what is missing
+  and check the review slip.
 - **Cooking:** the current step is set in large type, with its timer and the
   ingredient checklist. Finishing books nothing in the pantry; stock use is a
   separate review.
