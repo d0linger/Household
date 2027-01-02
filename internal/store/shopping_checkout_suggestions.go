@@ -155,7 +155,7 @@ func (g *checkoutGuide) read(ctx context.Context, scan func(pgx.Rows) error, sql
 // order follows the list page (shoppingBoardQuery): aisle, group, own order, name.
 func (g *checkoutGuide) order(ctx context.Context, listID string) ([]string, error) {
 	order := []string{}
-	return order, g.read(ctx, func(rows pgx.Rows) error {
+	err := g.read(ctx, func(rows pgx.Rows) error {
 		var item string
 		err := rows.Scan(&item)
 		order = append(order, item)
@@ -164,6 +164,7 @@ func (g *checkoutGuide) order(ctx context.Context, listID string) ([]string, err
  LEFT JOIN shopping.aisles a ON a.household_id=i.household_id AND a.store_id=l.store_id AND lower(a.name)=lower(i.group_name)
  WHERE i.household_id=$1 AND i.list_id=$2
  ORDER BY coalesce(a.sort_order,1000000001),lower(i.group_name),i.sort_order,lower(i.name),i.id LIMIT 501`, g.id.HouseholdID, listID)
+	return order, err
 }
 
 func (g *checkoutGuide) modules(ctx context.Context) (shopping int64, err error) {
