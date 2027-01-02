@@ -6094,6 +6094,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Neue verwaltete Serien verwenden Zusammenfassungen. Bestehende Einzel-Erinnerungen bleiben im Altmodus erhalten. Zusätzliche Gerätehinweise aktivierst du getrennt für dein Konto und deine Geräte.": "New managed series use summaries. Existing individual reminders remain in legacy mode. Additional device notifications require separate permission for your account and devices.",
   "Neue verwaltete Serien verwenden Zusammenfassungen. Bestehende Einzel-Erinnerungen bleiben nur im ausdrücklich gewählten Altmodus aktiv. Ruhezeiten gelten für Zusammenfassungen und Eskalationen; kein externer Versand.": "New managed series use summaries. Existing individual reminders remain active only in explicitly selected legacy mode. Quiet hours apply to summaries and escalations; nothing is sent externally.",
   "Neue Vorratshinweise werden gebündelt: höchstens eine allgemeine Nachricht pro Tag in der hier gewählten Zeitzone. Verspätete Hinweise bleiben nur bis zu ihrem ursprünglichen Ablauf gültig.": "New pantry alerts are grouped into at most one general notification per day in the time zone selected here. Delayed alerts remain valid only until their original expiry.",
+  "Neue Vorschläge sind gerade nicht verfügbar.": "New suggestions are not available right now.",
   "Neue Werte": "New values",
   "Neue Wiederherstellungscodes wurden erstellt.": "New recovery codes were generated.",
   "Neue Woche erstellen": "Create new week",

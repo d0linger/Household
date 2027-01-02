@@ -494,9 +494,9 @@ if(typeof document!=='undefined')(() => {
     if(!quiet){closeForm();allBought.hidden=true;}
     // Suggestions that could not be read again stay as they were, and with them what they filled in. Only an item that has
     // another name, product or replacement now has lost its own: that one spoke for something else.
-    if(source&&result.suggestions_unavailable){
-      const {suggestions={},pantry_generation,suggestions_unavailable}=source,same=item=>['name','product_id','replacement_product_id'].every(key=>items.get(item.id)?.[key]===item[key]);
-      Object.assign(result,{suggestions:Object.fromEntries(result.items.filter(same).map(item=>[item.id,suggestions[item.id]])),pantry_generation,suggestions_unavailable,kept:true});
+    if(source?.suggestions&&result.suggestions_unavailable){
+      const {suggestions,pantry_generation}=source,same=item=>['name','product_id','replacement_product_id'].every(key=>items.get(item.id)?.[key]===item[key]);
+      Object.assign(result,{suggestions:Object.fromEntries(result.items.filter(same).map(item=>[item.id,suggestions[item.id]])),pantry_generation,kept:true});
     }
     if(!source)seen=result;else if(!quiet)seen=source;
     source=result;items=new Map(result.items.map(item=>[item.id,item]));hints=known(result);
@@ -555,9 +555,10 @@ if(typeof document!=='undefined')(() => {
     finally{clearTimeout(limit);if(own===turn)$('#checkout-refresh').disabled=false;}
   }
   function opening(first){
-    if(Number(source.pantry_generation)!==(pantry?Number(root.dataset.pantryGeneration):0)&&!source.suggestions_unavailable)return tr('Der Modulstand hat sich geändert. Seite neu öffnen.');
-    if(source.suggestions_unavailable)return tr('Vorschläge aus früheren Einkäufen sind gerade nicht verfügbar. Bitte selbst ausfüllen.');
-    if(!first)return tr('Aktueller Stand geladen. Deine Angaben bleiben erhalten.');
+    const {suggestions_unavailable:failed,kept}=source;
+    if((kept||!failed)&&Number(source.pantry_generation)!==(pantry?Number(root.dataset.pantryGeneration):0))return tr('Der Modulstand hat sich geändert. Seite neu öffnen.');
+    if(failed&&!kept)return tr('Vorschläge aus früheren Einkäufen sind gerade nicht verfügbar. Bitte selbst ausfüllen.');
+    if(!first)return tr('Aktueller Stand geladen. Deine Angaben bleiben erhalten.')+(kept?' '+tr('Neue Vorschläge sind gerade nicht verfügbar.'):'');
     const open=!groups.open.section.hidden,filled=!groups.filled.section.hidden;
     return open?filled?tr('Bekannte Artikel sind schon ausgefüllt. Was noch fehlt, steht oben.'):tr('Ergänze, was noch fehlt. Beim nächsten Einkauf sind diese Artikel schon ausgefüllt.'):filled?tr('Alles ist ausgefüllt. Bitte kurz durchsehen.'):tr('Auf der Liste ist kein Artikel als gekauft abgehakt.');
   }
