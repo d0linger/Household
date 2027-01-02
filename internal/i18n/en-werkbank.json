@@ -201,6 +201,8 @@
   "Die Liste wurde inzwischen geändert. Sieh dir die Änderungen an, dann geht es weiter.": "The list has changed in the meantime. Look at the changes, then continue.",
   "Bitte ein Vorratsprodukt auswählen.": "Select a pantry product.",
   "Bitte einen Lagerort auswählen.": "Select a storage location.",
+  "Dieses Vorratsprodukt ist archiviert oder gelöscht. Bitte ein anderes auswählen.": "This pantry product is archived or deleted. Select another one.",
+  "Dieser Lagerort ist archiviert oder gelöscht. Bitte einen anderen auswählen.": "This storage location is archived or deleted. Select another one.",
   "Nicht gekauft.": "Not purchased.",
   "Der aktuelle Stand konnte nicht geladen werden.": "The current state could not be loaded.",
   "Vorschläge aus früheren Einkäufen sind gerade nicht verfügbar. Bitte selbst ausfüllen.": "Suggestions from earlier purchases are not available right now. Please fill in the items yourself.",

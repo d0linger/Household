@@ -120,7 +120,7 @@ if(typeof document!=='undefined')(() => {
   const control=(text,className,handler)=>{const button=node('button',text,className);button.type='button';button.addEventListener('click',handler);return button;};
   function say(text,focus=false){$('#checkout-message').textContent=text;if(focus)$('#checkout-message').focus();}
   const announce=text=>{$('#checkout-live').textContent=text;};
-  async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data){const error=Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)error.status=response.status;throw error;}if(!response.ok){const error=Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));error.status=response.status;throw error;}return data;}
+  async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data){const error=Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)error.status=response.status;throw error;}if(!response.ok){const error=Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));error.status=response.status;error.answered=true;throw error;}return data;}
   // What is said when the present state could not be read. Without an answer the browser's own words would help nobody.
   const unread=error=>(error.status?error.message:tr('Der aktuelle Stand konnte nicht geladen werden.'))+_householdText_shopping_checkout_js(" Deine Eingaben bleiben erhalten.");
   const sending=(key,body)=>({method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':key},body});
@@ -308,9 +308,11 @@ if(typeof document!=='undefined')(() => {
     // The way to the slip may have read the record meanwhile. This answer is older then.
     void destination(key,id).then(record=>{const chosen=row.entered[key];if(chosen?.id===id&&!chosen.version&&items.has(row.id)){row.entered[key]=record;steady(()=>update(row));}},()=>{});
   }
+  // Only a record that is archived or gone says something about the selection, so only then its field is named. Gone is
+  // what the app itself does not find. A 404 of something in front of it says nothing.
   async function destination(key,id){
-    const record=await request('/api/v1/m/pantry/'+key+'s/'+id,{signal:AbortSignal.timeout(20000)});
-    if(record.archived_at)throw Object.assign(Error(_householdText_shopping_checkout_js("Produkt oder Lagerort ist archiviert. Aktive Auswahl treffen.")),{status:409});
+    const record=await request('/api/v1/m/pantry/'+key+'s/'+id,{signal:AbortSignal.timeout(20000)}).catch(error=>{if(error.status===404&&error.answered)return null;throw error;});
+    if(!record||record.archived_at)throw Object.assign(Error(key==='product'?tr('Dieses Vorratsprodukt ist archiviert oder gelöscht. Bitte ein anderes auswählen.'):tr('Dieser Lagerort ist archiviert oder gelöscht. Bitte einen anderen auswählen.')),{status:409,field:key+'_id'});
     return {id,name:record.name,unit_code:record.unit_code,integer_quantities:Boolean(record.integer_quantities),version:record.version};
   }
 
@@ -368,7 +370,7 @@ if(typeof document!=='undefined')(() => {
       if(revision!==before){steady(()=>say(_householdText_shopping_checkout_js("Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen.")));return;}
       for(const row of shown())paint(row);
       refresh();if(!lead())review();
-    }catch(error){if(error.row)fail(error.row,error.message);else say(error.message,true);}
+    }catch(error){if(error.row)fail(error.row,error.message,error.field);else say(error.message,true);}
     finally{checking=false;HouseholdPending.busy(next,false);}
   }
   function lead(){const row=shown().find(needs);if(row)point(row);return Boolean(row);}
@@ -386,7 +388,7 @@ if(typeof document!=='undefined')(() => {
     row.element.scrollIntoView({block:row.element.offsetHeight>innerHeight*.6?'start':'center'});target.focus();
   }
   function complain(text,field=''){lineError.textContent=text;lineError.dataset.field=field;lineError.hidden=false;paintForm();}
-  function fail(row,text){if(opened!==row)openForm(row);complain(text);lineError.focus();}
+  function fail(row,text,name){if(opened!==row)openForm(row);complain(text,name);const field=fields[name];(field&&!field.disabled?field:lineError).focus();}
   async function confirmDestinations(){
     const chosen=new Map(),own=turn;
     for(const row of shown())if(row.line.decision==='store')for(const key of ['product','location']){
