@@ -130,7 +130,7 @@ if(typeof document!=='undefined')(() => {
   // The list (DESIGN.md "Finishing a purchase"). A row is built once and repainted in place, so neither an answer nor a
   // reload moves it or takes the focus or an entry from it.
   const shown=()=>Object.values(groups).flatMap(group=>[...group.list.children]).map(element=>rows.get(element.dataset.item));
-  const needs=row=>Boolean(row.write||row.line.open),undecided=()=>shown().filter(row=>row.home==='open'&&!row.write&&row.line.open==='decision');
+  const needs=row=>Boolean(row.write||row.line.open),undecided=()=>shown().filter(row=>!row.write&&row.line.open==='decision');
   const wantsPlace=row=>row.line.decision==='store'&&['product','location'].includes(row.line.open);
   const named=(element,text,item)=>element.setAttribute('aria-label',text+': '+item.name);
   function makeRow(id){
@@ -341,8 +341,9 @@ if(typeof document!=='undefined')(() => {
     }
     if(!items.has(row.id))return;
     ++revision;
-    steady(()=>{paint(row);if(opened===row){if(row.line.bought)paintForm();else closeForm();}});
-    refresh();announce(name+': '+text);if(row.write||[...rows.values()].some(other=>other.write?.state==='saving'))return;
+    // An item that is bought after all and has no answer can bring "Alle nur gekauft" back above the row.
+    steady(()=>{paint(row);if(opened===row){if(row.line.bought)paintForm();else closeForm();}refresh();});
+    announce(name+': '+text);if(row.write||[...rows.values()].some(other=>other.write?.state==='saving'))return;
     // That read may bring what an earlier purchase says. The form asks only for what is missing after it.
     if(await load(true)!==null&&!opened&&items.has(row.id)&&wantsPlace(row)&&row.entered.decision==='store')steady(()=>openForm(row,true));
   }
