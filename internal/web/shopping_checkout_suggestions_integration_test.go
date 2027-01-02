@@ -291,7 +291,8 @@ func TestShoppingCheckoutSuggestionsFollowAnActiveMealPlanNeed(t *testing.T) {
 	}
 	// Each of these leaves the need without a say, and that purchase decides. The
 	// fixture sets the state itself; reaching it through the planner is covered by
-	// the planning tests.
+	// the planning tests. The triggers need no way back: every fixture drops all
+	// schemas and migrates them anew.
 	if _, err := f.owner.Exec(f.ctx, "ALTER TABLE core.planning_purchase_requirements DISABLE TRIGGER USER"); err != nil {
 		t.Fatal(err)
 	}
