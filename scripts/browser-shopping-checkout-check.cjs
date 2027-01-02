@@ -26,7 +26,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const {states}=await api('/api/v1/core/bootstrap',{method:'GET'}),generation=states.shopping.generation,pantryGeneration=states.pantry.generation;
   const create=(module,entity,data)=>api('/api/v1/m/'+module+'/'+entity,{body:{data,generation:states[module].generation}});
   const check=(item,checked=true)=>api('/api/v1/m/shopping/items/'+item.id+'/actions/check',{body:{data:{checked},version:item.version,generation}});
-  const comparison=list=>api('/api/v1/shopping/lists/'+list.id+'/checkout',{method:'GET'});
+  const comparison=list=>api('/api/v1/shopping/lists/'+list.id+'/checkout',{method:'GET'}),listItem=item=>api('/api/v1/m/shopping/items/'+item.id,{method:'GET'});
   // Every run has its own names: a suggestion comes from earlier purchases, and the next run must not find this one's.
   const run=Date.now()%1000000,name=text=>text+' '+run;
   const store=await create('shopping','stores',{name:'Markt am Samstag'}),packed=await create('shopping','products',{name:'Haferflocken',brand:'Erntehof',pack_quantity:'750',pack_unit:'g'});
@@ -59,6 +59,11 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const group=async name=>page.locator('[data-group='+name+'] .checkout-row').evaluateAll(rows=>rows.map(row=>row.dataset.item));
   // For 400 ms after something moved the list ignores a tap. A person is slower than this script.
   const calm=()=>page.waitForTimeout(450);
+  // Holds the first read of an address until the check lets it go, so that no step depends on the speed of the machine.
+  const comparisonURL='**/api/v1/shopping/lists/*/checkout',holding=async(url,answer=route=>route.continue())=>{
+   let count=0,free;const handler=async route=>{if(route.request().method()==='GET'&&!count++){await new Promise(resolve=>{free=resolve;});await answer(route).catch(()=>{});}else await route.continue();};await page.route(url,handler);
+   return {count:()=>count,asked:async()=>{for(let wait=0;!free;wait++){if(wait>500)throw Error('Nothing was read from '+url);await page.waitForTimeout(20);}},free:()=>free(),end:()=>page.unroute(url,handler)};
+  };
   // A tick is confirmed once the quiet read after it has arrived as well.
   const ticked=async action=>{const read=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='GET');await action();await read;await calm();};
   async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name+(result.violations.length?': '+JSON.stringify(result.violations.map(v=>[v.id,v.nodes.map(n=>n.target)])):''));}
@@ -115,13 +120,15 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   same([await form.isVisible(),await focused(answer(bulk,'In den Vorrat')),(await row(bulk).innerText()).includes(product.name+', '+location.name+', haltbar bis 02.01.2027')],[false,true,true],'"Fertig" closes the form, returns the focus and leaves the row with its destination and date');
   await calm();await change(bulk).click();same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=price]').inputValue()],['1,500007','6.00'],'An opened form shows what was entered');
   await calm();await change(bulk).click();must(!await form.isVisible(),'"Ändern" closes the form as well');await calm();
+  await change(known).click();await calm();await answer(known,'Nur gekauft').click();await calm();await change(known).click();await calm();await change(known).click();await calm();
+  {const without=await page.locator('#checkout-stock').isVisible();await answer(known,'In den Vorrat').click();same([without,await form.locator('[name=product_id]').inputValue(),await form.locator('[name=location_id]').inputValue()],[false,milk.id,fridge.id],'"In den Vorrat" shows the known product and place again, also in a form that was opened without them');}
+  await calm();await change(known).click();await calm();
 
   // "Nicht gekauft" and "Doch gekauft" are ticks of the list itself.
-  const listItem=item=>api('/api/v1/m/shopping/items/'+item.id,{method:'GET'});
   await change(napkins).click();await calm();await ticked(()=>answer(napkins,'Nicht gekauft').click());
   same([(await listItem(napkins)).checked_at??null,await row(napkins).getByRole('button').allTextContents(),await group('filled'),await page.locator('#checkout-changes').isVisible(),await focused(row(napkins).getByRole('button'))],[null,['Doch gekauft'],[known.id,napkins.id],false,true],'"Nicht gekauft" takes the tick off the list, and the own change is no news');
-  await ticked(()=>row(napkins).getByRole('button').click());
-  must((await listItem(napkins)).checked_at&&(await row(napkins).innerText()).includes('Nur gekauft'),'"Doch gekauft" checks it off again with the earlier decision');
+  await change(known).click();await calm();await ticked(()=>answer(known,'Nicht gekauft').click());await page.locator('#checkout-refresh').click();await message.getByText(/^Aktueller Stand geladen/).waitFor();await calm();for(const item of [napkins,known])await ticked(()=>row(item).getByRole('button').click());
+  same([Boolean((await listItem(napkins)).checked_at),(await row(napkins).innerText()).includes('Nur gekauft'),(await row(known).innerText()).includes('In den Vorrat: '+milk.name+', '+fridge.name),await form.isVisible(),await page.locator('#checkout-changes').isVisible()],[true,true,true,false,false],'"Doch gekauft" checks it off again with the earlier decision, asks for nothing that is known, and is no news either');
   // The answer gets lost after the list has changed. The repeat carries the same key and body.
   const lost=[];await page.route('**/api/v1/m/shopping/items/*/actions/check',async route=>{lost.push(route.request());await route.fetch();await route.fulfill({status:504,contentType:'application/json',body:'{"error":"Gateway Timeout"}'});},{times:1});
   await row(coffee).getByRole('button').click();await row(coffee).getByText('Nicht bestätigt. Vielleicht schon gespeichert.',{exact:true}).waitFor();await calm();
@@ -249,30 +256,55 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   await calm();await change(nails).focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');must(await form.isVisible(),'A held Enter key presses once');await calm();await page.locator('#checkout-done').click();await calm();
 
   // Others rename, add and remove items. An own tick reads the list again without moving or losing anything.
-  await patch(soap,{quantity:'4'});const added=await check(await add({name:name('Kerzen'),quantity:'1',unit_code:'piece',sort_order:0}));
+  let shared=await patch(soap,{quantity:'4'});const added=await check(await add({name:name('Kerzen'),quantity:'1',unit_code:'piece',sort_order:0}));
   await remove(paint);
   await page.setViewportSize({width:390,height:600});const top=item=>row(item).evaluate(el=>el.getBoundingClientRect().top);await row(twine).evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-200,behavior:'instant'}));
   const steadyAt=await top(twine);await ticked(()=>answer(twine,'Nicht gekauft').click());
   same([await group('open'),await group('skipped'),Math.abs(await top(twine)-steadyAt)<2],[[nails.id,soap.id,twine.id,added.id],[],true],'The quiet read adds and removes items and keeps the others, and the row, in place');
   {const text=await page.locator('#checkout-changes').innerText();must(text.includes('Neu hinzugefügt: '+added.name)&&text.includes('Entfernt: '+paint.name)&&text.includes('Geplante Menge: 2 Stück → 4 Stück')&&!text.includes(twine.name),'The changes name what others did, not the own tick: '+text);}
   await page.setViewportSize({width:390,height:844});must((await row(soap).innerText()).includes('4 Stück'),'An amount nobody typed follows the list');
+  // An open form and a field that only has the focus follow what others change. What was typed stays.
+  const press=async(item,decision)=>{await calm();await ticked(()=>page.evaluate(([id,decision])=>document.querySelector('[data-item="'+id+'"] [data-answer='+decision+']').click(),[item.id,decision]));},typedPrice=form.locator('[name=price]'),formAmount=form.locator('[name=quantity]');
+  await calm();await change(soap).click();await typedPrice.fill('2');await formAmount.focus();shared=await patch(shared,{quantity:'6'});let ink=await check(await add({name:name('Tinte'),sort_order:5}));await press(twine,'no_stock');
+  same([await formAmount.inputValue(),await focused(formAmount),await typedPrice.inputValue()],['6',true,'2'],'An open form follows the list and keeps what was typed');
+  await check(shared,false);await press(twine,'skip');
+  same([await form.isVisible(),await pressed(soap),await focused(answer(soap,'Nicht gekauft')),(await page.locator('#checkout-changes').innerText()).includes('Vorschlag')],[false,['Nicht gekauft'],true,false],'The form of an item that somebody else unchecked closes and leaves the focus in its row');
+  await answer(ink,'Nur gekauft').click();await calm();const inkAmount=row(ink).getByLabel('Menge: '+ink.name,{exact:true});await inkAmount.focus();ink=await patch(ink,{quantity:'2',unit_code:'piece'});await press(soap,'no_stock');
+  same([await inkAmount.inputValue(),await focused(inkAmount),await pressed(soap),(await row(soap).innerText()).includes('6 Stück, 2,00 €')],['2',true,['Nur gekauft'],true],'The field in the row follows as well, and an item that is bought after all has its entries back');
+  const gone=await patch(added,{availability:'unavailable'});await answer(added,'In den Vorrat').focus();await press(twine,'no_stock');
+  same([(await row(added).innerText()).includes('Nicht verfügbar'),await row(added).getByRole('button').count(),await focused(page.locator('#checkout-editor'))],[true,0,true],'An item that is no longer available offers nothing and hands the focus to the list');
+  await patch(gone,{availability:'available'});
   // Even the item the focus is in can be removed by somebody else while an own tick is under way.
-  await page.setViewportSize({width:390,height:600});const ink=await check(await add({name:name('Tinte'),sort_order:5}));await ticked(()=>answer(twine,'Nur gekauft').click());
-  await remove(ink);await row(soap).evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-120,behavior:'instant'}));const soapAt=await top(soap);
-  await ticked(()=>page.evaluate(([pressed,held])=>{document.querySelector('[data-item="'+pressed+'"] [data-answer=skip]').click();document.querySelector('[data-item="'+held+'"] [data-answer=store]').focus({preventScroll:true});},[twine.id,ink.id]));
-  same([await row(ink).count(),await focused(page.locator('#checkout-editor')),Math.abs(await top(soap)-soapAt)<2],[0,true,true],'An item that disappears with the focus hands it to the list and moves nothing');await page.setViewportSize({width:390,height:844});
+  await page.setViewportSize({width:390,height:600});await remove(ink);await row(soap).evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-120,behavior:'instant'}));
+  const pressThenFocus=(item,decision,held,other)=>page.evaluate(([id,decision,held,other])=>{document.querySelector('[data-item="'+id+'"] [data-answer='+decision+']').click();const row=document.querySelector('[data-item="'+held+'"]');row.querySelector('[data-answer='+other+']').focus({preventScroll:true});return row.getBoundingClientRect().top;},[item.id,decision,held.id,other]);
+  {let inkAt;const read=await holding(comparisonURL),gone=ticked(async()=>{inkAt=await pressThenFocus(twine,'skip',ink,'store');});await read.asked();const kept=Math.abs(await top(ink)-inkAt)<2,soapAt=await top(soap);read.free();await gone;await read.end();
+   same([kept,await row(ink).count(),await focused(page.locator('#checkout-editor')),Math.abs(await top(soap)-soapAt)<2],[true,0,true,true],'The answer of a tick leaves the row with the focus in place, and an item that disappears with the focus hands it to the list and moves nothing');}
+  await page.setViewportSize({width:390,height:844});
   await next.click();must(await focused(answer(added,'In den Vorrat')),'A new item is open and comes first on the way on');await answer(added,'Nur gekauft').click();await calm();
   await next.click();await page.waitForFunction(()=>document.activeElement.id==='checkout-changes');must((await message.innerText()).includes('Die Liste wurde inzwischen geändert')&&await editor.isVisible(),'Changes by others are shown once before the slip');
   await toSlip();
-  // A refusal makes the next slip read the list again. An answer pressed during that read replaces it and keeps the focus.
+  // Every way to the slip reads the list again. An answer pressed during that read replaces it and keeps the focus.
   const refuseConfirm=route=>route.request().method()==='POST'?route.fulfill({status:409,contentType:'application/json',body:'{"error":"Liste, Produkt oder Preis wurde geändert."}'}):route.continue();await page.route('**/api/v1/shopping/lists/*/checkout',refuseConfirm);
   await page.locator('[name=receipt_id]').selectOption('none');await confirm();await message.getByText(/Produkt oder Preis wurde geändert/).waitFor();await page.unroute('**/api/v1/shopping/lists/*/checkout',refuseConfirm);await page.locator('#checkout-edit').click();await calm();
-  let held=0;const slowly=async route=>{if(route.request().method()==='GET'&&!held++)await new Promise(resolve=>setTimeout(resolve,800));await route.continue().catch(()=>{});};await page.route('**/api/v1/shopping/lists/*/checkout',slowly);
-  await next.click();await change(nails).click();await calm();await ticked(()=>answer(nails,'Nicht gekauft').click());same([held,await slip.isVisible(),await pressed(nails),await focused(answer(nails,'Nicht gekauft'))],[2,false,['Nicht gekauft'],true],'An answer during the read before the slip replaces that read and keeps the focus');
-  await page.unroute('**/api/v1/shopping/lists/*/checkout',slowly);
+  {const read=await holding(comparisonURL);await next.click();await read.asked();await change(nails).click();await calm();await ticked(()=>answer(nails,'Nicht gekauft').click());read.free();await read.end();
+   same([read.count(),await slip.isVisible(),await pressed(nails),await focused(answer(nails,'Nicht gekauft'))],[2,false,['Nicht gekauft'],true],'An answer during the read before the slip replaces that read and keeps the focus');}
   // An answer on an item that was not bought checks it off and counts at once.
-  await ticked(()=>answer(nails,'In den Vorrat').click());same([await pressed(nails),await form.isVisible()],[['In den Vorrat'],true],'"In den Vorrat" on an item that was not bought checks it off, is kept and asks for what is missing');
-  await answer(nails,'Nur gekauft').click();await toSlip();
+  {let at;await ticked(async()=>{at=await pressThenFocus(nails,'store',soap,'no_stock');});
+   same([await pressed(nails),await form.isVisible(),Math.abs(await top(soap)-at)<2],[['In den Vorrat'],true,true],'"In den Vorrat" on an item that was not bought checks it off, is kept and asks for what is missing, and the row with the focus stays in place');}
+  await answer(nails,'Nur gekauft').click();await calm();
+  // What is typed during that read keeps the focus, and no slip opens under it, whatever the read brings.
+  const typing=async(read,price)=>{await next.click();await read.asked();await typedPrice.fill(price);const at=await top(soap);read.free();await idle();await read.end();return [await slip.isVisible(),await focused(typedPrice),Math.abs(await top(soap)-at)<2];},idle=()=>page.waitForFunction(()=>!document.querySelector('#checkout-next').hasAttribute('aria-busy'));
+  await change(soap).click();await calm();same([await typing(await holding(comparisonURL,route=>route.abort()),'3'),(await message.innerText()).startsWith('Der aktuelle Stand konnte nicht geladen werden')],[[false,true,true],true],'An entry during a read that fails before the slip keeps the focus, the list and its place');
+  await patch(await listItem(soap),{quantity:'7'});same([await typing(await holding(comparisonURL),'4'),await message.innerText()],[[false,true,true],'Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen.'],'The same holds when the read answers and brings changes by others');
+  // What others changed is shown before the slip, although nothing was ticked here since.
+  await next.click();await page.waitForFunction(()=>document.activeElement.id==='checkout-changes');
+  same([(await changes.innerText()).includes('Geplante Menge: 2 Stück → 7 Stück'),await slip.isVisible()],[true,false],'The way to the slip names what others changed meanwhile');await toSlip();
+  // The destinations chosen by hand are read as well. An entry made meanwhile keeps the focus, and a reload speaks for itself.
+  await page.locator('#checkout-edit').click();await calm();await change(nails).click();await calm();await answer(nails,'In den Vorrat').click();await calm();await form.locator('[name=product_id][data-reference-state=ready]').selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);await form.locator('[name=unit] option[value=piece]').waitFor({state:'detached'});await formAmount.fill('1');
+  const refusing=()=>holding('**/api/v1/m/pantry/products/'+product.id,route=>route.fulfill({status:503,contentType:'application/json',body:'{"error":"Prüfverbindung unterbrochen"}'}));
+  same([(await typing(await refusing(),'1')).slice(0,2),await message.innerText(),await page.locator('#checkout-line-error').isVisible()],[[false,true],'Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen.',false],'An entry while the products and places are read keeps the focus, also when that read is refused');
+  {const read=await refusing();await next.click();await read.asked();await page.locator('#checkout-refresh').click();await message.getByText(/^Aktueller Stand geladen/).waitFor();read.free();await idle();await read.end();
+   same([(await message.innerText()).startsWith('Aktueller Stand geladen'),await form.isVisible(),await slip.isVisible()],[true,false,false],'A reload meanwhile ends the way to the slip');}
   // Leaving asks first while something is entered.
   let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();};page.once('dialog',leave);await page.evaluate(()=>{location.href='/today';});await page.waitForTimeout(300);must(asked===1&&page.url()===checkoutURL(quick),'Leaving the page with unsaved entries asks first');
 
@@ -288,6 +320,8 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   stop=await pretend(body=>{invented(body);body.pantry_generation+=1;});same([await message.innerText(),await group('filled'),await pressed(nails)],['Der Modulstand hat sich geändert. Seite neu öffnen.',[],[]],'Suggestions from another state of the pantry module are left out');await stop();
   stop=await pretend(body=>{invented(body);Object.assign(body.suggestions[nails.id],{source:'plan',decision:''});delete body.suggestions[nails.id].location;});same([await group('filled'),await pressed(nails)],[[],[]],'The meal plan names a product but decides nothing');await calm();await answer(nails,'In den Vorrat').click();
   must((await row(nails).innerText()).includes('Aus dem Essensplan')&&await form.isVisible()&&await form.locator('[name=product_id]').inputValue()===product.id&&await form.locator('[name=location_id]').inputValue()==='','Its product is marked and filled in once the item goes into the pantry, and the missing place is asked for');await stop();
+  let storedIn=location;stop=await pretend(body=>{invented(body);body.suggestions[nails.id].location={id:storedIn.id,name:storedIn.name,version:1};body.suggestions[soap.id]=body.suggestions[nails.id];for(const item of body.items)if(item.id!==nails.id&&(item.id!==soap.id||storedIn===location))item.checked_at=null;});await calm();await change(nails).click();await calm();storedIn=fridge;await next.click();await page.waitForFunction(()=>document.activeElement.id==='checkout-changes');
+  same([(await changes.innerText()).match(/(Vorschlag|Einkaufsstatus): .*/g),await form.locator('[name=location_id]').inputValue()],[['Vorschlag: In den Vorrat, '+product.name+', '+location.name+' → In den Vorrat, '+product.name+', '+fridge.name,'Einkaufsstatus: Offen → Gekauft'],fridge.id],'A suggestion that changed is named before the slip, and the open form follows it');await stop();
   stop=await pretend(body=>{body.pantry_generation=0;body.suggestions={};},text=>text.replace(/data-pantry-generation="[^"]*"/,'data-pantry-generation=""').replace('data-pantry-enabled="true"','data-pantry-enabled="false"'));
   same([await group('open'),await group('filled'),(await row(nails).innerText()).includes('Nur gekauft')],[[],[added.id,nails.id,soap.id],true],'Without the pantry module only the amount matters');await calm();await change(nails).click();same(await row(nails).getByRole('group').getByRole('button').allTextContents(),['Nur gekauft','Nicht gekauft'],'Without the pantry module nothing can be stored');await stop();
   stop=await pretend(()=>{},text=>text.replace('data-can-write="true"','data-can-write="false"'));same([await message.innerText(),await editor.isVisible()],['Zum Abschließen ist eine Schreibberechtigung erforderlich.',false],'A reader sees no controls');await stop();
@@ -297,8 +331,10 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   report.large=large;must(large.rows===size&&large.all<4000&&large.press<1000,'A list of 500 items answers quickly: '+JSON.stringify(large));await stop();
 
   // A list that others emptied closes the list and the slip.
-  const drained=await create('shopping','lists',{name:name('Parallel geleerte Abschlussliste')}),lone=await create('shopping','items',{list_id:drained.id,name:name('Entfernter Entwurf')});
-  await page.goto(checkoutURL(drained));await editor.waitFor();await remove(lone);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
+  const drained=await create('shopping','lists',{name:name('Parallel geleerte Abschlussliste')}),[lone,beside]=[await check(await create('shopping','items',{list_id:drained.id,name:name('Entfernter Entwurf')})),await check(await create('shopping','items',{list_id:drained.id,name:name('Bleibt zuerst stehen')}))];
+  await page.goto(checkoutURL(drained));await editor.waitFor();await answer(lone,'In den Vorrat').click();await form.waitFor();await remove(lone);await page.locator('#checkout-refresh').click();await message.getByText(/^Aktueller Stand geladen/).waitFor();
+  same([await group('open'),await form.isVisible(),(await changes.innerText()).includes('Entfernt: '+lone.name)],[[beside.id],false,true],'A reload drops an item that others removed, also with its form open');await calm();
+  await answer(beside,'In den Vorrat').click();await form.waitFor();await remove(beside);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
   must(!await page.locator('#checkout-editor').isVisible()&&!await page.locator('#checkout-review').isVisible()&&!await next.isVisible(),'Empty refresh closes the stale list and its actions');
   const second=await create('shopping','items',{list_id:drained.id,name:name('Vor Abschluss entfernt')});await page.locator('#checkout-refresh').click();await editor.waitFor();await toSlip();await remove(second);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
   must(!await page.locator('#checkout-review').isVisible()&&!await page.getByRole('button',{name:'Geprüften Einkauf abschließen',exact:true}).isVisible(),'Empty refresh closes stale final confirmation and leaves the list return link');

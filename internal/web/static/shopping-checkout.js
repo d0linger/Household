@@ -113,7 +113,7 @@ if(typeof document!=='undefined')(() => {
   const url='/api/v1/shopping/lists/'+root.dataset.list+'/checkout',editor=$('#checkout-editor'),next=$('#checkout-next'),lineError=$('#checkout-line-error'),lineWrong=$('#checkout-wrong'),pantry=root.dataset.pantryEnabled==='true';
   // `source` is the comparison everything refers to, `seen` the one the list of changes is measured against.
   let source,seen,items=new Map(),hints={},reviewed=new Map(),opened=null,revision=0,calmUntil=0;
-  let controller,turn=0,stale=false,checking=false,changed='',acknowledged='';
+  let controller,turn=0,checking=false,changed='',acknowledged='';
   let busy=false,pending,unclear=false,reread=false;
   const rows=new Map(),groups=Object.fromEntries([...editor.querySelectorAll('[data-group]')].map(section=>[section.dataset.group,{section,list:section.querySelector('ul')}]));
   const node=(tag,text,className)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;};
@@ -188,12 +188,13 @@ if(typeof document!=='undefined')(() => {
     }
     row.quantity.parentElement.hidden=row.unit.parentElement.hidden=!row.asks;row.last.hidden=!row.asks||!line.last;
     if(line.last){row.last.textContent=tr('%s wie zuletzt',measure(line.last.quantity,line.last.unit));named(row.last,row.last.textContent,item);}
-    put(row.quantity,written(line));offerUnits(row.unit,line);named(row.quantity,tr('Menge'),item);named(row.unit,tr('Einheit'),item);
+    put(row.quantity,written(line),!row.entered.amount);offerUnits(row.unit,line);named(row.quantity,tr('Menge'),item);named(row.unit,tr('Einheit'),item);
     for(const name of ['best_before','use_by']){row[name].parentElement.hidden=!line.dates.includes(name);if(!row.entered.unfinished?.[name])put(row[name],line[name]);named(row[name],label[name],item);}
   }
-  // A wrong amount stays as it was typed, and a field somebody is typing in is never rewritten.
+  // A wrong amount stays as it was typed, and a field somebody is typing in is never rewritten. One that only has the
+  // focus follows the row.
   const written=line=>line.wrong.quantity?line.quantity:amount(line.quantity);
-  function put(input,value){if(input!==document.activeElement&&input.value!==value)input.value=value;}
+  function put(input,value,untouched=false){if(input.value!==value&&(untouched||input!==document.activeElement))input.value=value;}
   function offerUnits(select,line){
     const codes=unitsFor(line.product);if(!codes.includes(line.unit))codes.push(line.unit);
     if([...select.options].map(option=>option.value).join()!==codes.join())select.replaceChildren(...codes.map(code=>new Option(unit(code),code)));
@@ -211,14 +212,14 @@ if(typeof document!=='undefined')(() => {
 
   // The second tap of a double tap, or a finger already on its way, must not press what has just moved there. The row that
   // changes keeps its place on the screen, and for 400 ms after a move no button of the list answers. A control that went
-  // away hands the focus to its neighbor.
+  // away hands the focus to its neighbor, or to the list where its row offers none.
   function settle(row,change){
     const before=row.element.getBoundingClientRect(),held=row.element.contains(document.activeElement)?document.activeElement:null;
     change();
     const after=row.element.getBoundingClientRect(),shift=after.top-before.top;
     if(shift)scrollBy({top:shift,behavior:'instant'});
     if(shift||after.height!==before.height)calmUntil=performance.now()+400;
-    if(held&&!held.getClientRects().length)[...Object.values(row.answers).filter(button=>button.getAttribute('aria-pressed')==='true'),row.change,...Object.values(row.answers),row.again].find(button=>button.getClientRects().length)?.focus({preventScroll:true});
+    if(held&&!held.getClientRects().length)([...Object.values(row.answers).filter(button=>button.getAttribute('aria-pressed')==='true'),row.change,...Object.values(row.answers),row.again].find(button=>button.getClientRects().length)||editor).focus({preventScroll:true});
   }
   // The same for a change nobody pressed for: the row with the focus stays, or the first one in sight. A row whose item
   // somebody else removed holds nothing.
@@ -252,8 +253,7 @@ if(typeof document!=='undefined')(() => {
       const previous=opened;opened=row;row.byAnswer=byAnswer;row.slot.append(form);lineError.hidden=true;
       if(previous&&previous!==row)paint(previous);
       paint(row);
-      fields.quantity.value=written(row.line);fields.price.value=row.entered.price||'';for(const name of ['best_before','use_by'])fields[name].value=row.entered[name]||'';
-      ensureChoice(fields.product_id,row.line.product);ensureChoice(fields.location_id,row.line.location);paintForm();
+      fields.price.value=row.entered.price||'';for(const name of ['best_before','use_by'])fields[name].value=row.entered[name]||'';paintForm();
     });
   }
   function closeForm(){const row=opened;if(row)settle(row,()=>{opened=null;$('#checkout-form-home').append(form);paint(row);});}
@@ -264,7 +264,9 @@ if(typeof document!=='undefined')(() => {
     if(item.product)plan.append(node('p',(item.availability==='substituted'?_householdText_shopping_checkout_js("Gewählter Ersatz: "):_householdText_shopping_checkout_js("Produkt: "))+item.product.name+' · '+(item.product.brand||'')+' · '+amount(item.product.pack_quantity)+' '+unit(item.product.pack_unit)+_householdText_shopping_checkout_js(" pro Packung."),'fine'));
     if(item.price_observation)plan.append(node('p',_householdText_shopping_checkout_js("Preisquelle: ")+civilDay(item.price_observation.observed_on)+' · '+money(item.price_observation.price_minor)+_householdText_shopping_checkout_js(" für ")+amount(item.price_observation.quantity)+' '+unit(item.price_observation.unit_code)+'.','fine'));
     if(hint?.last_on)plan.append(node('p',hint.quantity?tr('Zuletzt gekauft am %s: %s.',civilDay(hint.last_on),measure(hint.quantity,hint.unit)):tr('Zuletzt gekauft am %s.',civilDay(hint.last_on)),'fine'));
-    $('#checkout-stock').hidden=$('#checkout-dates').hidden=saved.decision!=='store';offerUnits(fields.unit,saved);
+    $('#checkout-stock').hidden=$('#checkout-dates').hidden=saved.decision!=='store';
+    // What the list, a suggestion or another answer brings can change while the form is open.
+    ensureChoice(fields.product_id,saved.product);ensureChoice(fields.location_id,saved.location);put(fields.quantity,written(saved),!opened.entered.amount);offerUnits(fields.unit,saved);
     for(const name of ['quantity','price','best_before','use_by'])fields[name].setAttribute('aria-invalid',String(name in saved.wrong));
     $('#checkout-base').textContent=saved.base?_householdText_shopping_checkout_js("Geprüfte Basismenge: ")+amount(saved.base)+' '+unit(saved.product.unit_code)+'.':'';
     lineWrong.textContent=Object.values(saved.wrong).join(' ');lineWrong.hidden=!lineWrong.textContent||!lineError.hidden;
@@ -300,7 +302,7 @@ if(typeof document!=='undefined')(() => {
     if(busy||row.write?.state==='saving')return;
     if(!navigator.onLine){row.note=tr('Offline nicht möglich. Abhaken braucht eine Verbindung.');settle(row,()=>paint(row));announce(row.note);return;}
     const item=items.get(row.id),sent=row.write||{key:crypto.randomUUID(),bought,decision,version:item.version,lost:false};
-    sent.state='saving';row.write=sent;row.note='';stale=true;++revision;stopLoad();
+    sent.state='saving';row.write=sent;row.note='';++revision;stopLoad();
     settle(row,()=>paint(row));refresh();announce(item.name+': '+HouseholdPending.label(sent.state));void track(send(row,sent,item.name));
   }
   async function send(row,sent,name){
@@ -319,14 +321,14 @@ if(typeof document!=='undefined')(() => {
     }
     if(!items.has(row.id))return;
     ++revision;
-    settle(row,()=>{
-      paint(row);if(opened===row&&!row.line.bought)closeForm();
-      if(opened===row)paintForm();else if(!opened&&!row.write&&wantsPlace(row)&&row.entered.decision==='store')openForm(row,true);
-    });
-    refresh();announce(name+': '+text);if(!row.write&&![...rows.values()].some(other=>other.write?.state==='saving'))void load(true);
+    steady(()=>{paint(row);if(opened===row){if(row.line.bought)paintForm();else closeForm();}});
+    refresh();announce(name+': '+text);if(row.write||[...rows.values()].some(other=>other.write?.state==='saving'))return;
+    // That read may bring what an earlier purchase says. The form asks only for what is missing after it.
+    if(await load(true)!==null&&!opened&&items.has(row.id)&&wantsPlace(row)&&row.entered.decision==='store')steady(()=>openForm(row,true));
   }
 
-  // The way on: what is still open first, then the destinations chosen by hand, then the review slip.
+  // The way on: what is still open first, then the list and the destinations chosen by hand as they are now, then the
+  // review slip.
   next.addEventListener('click',()=>void advance());
   async function advance(){
     if(busy||checking)return;checking=true;HouseholdPending.busy(next,true);
@@ -334,12 +336,18 @@ if(typeof document!=='undefined')(() => {
       while(activity.size)await Promise.allSettled([...activity]);
       if(lead())return;
       // A read that failed says so at the top. One that an answer pressed meanwhile has replaced says nothing.
-      const current=!stale||await load(true);if(!current){if(current===false&&!editor.hidden)$('#checkout-message').focus();return;}
-      // What others changed meanwhile stands at the top of the page, which may be out of sight.
-      if(changed&&changed!==acknowledged){acknowledged=changed;say(tr('Die Liste wurde inzwischen geändert. Sieh dir die Änderungen an, dann geht es weiter.'));$('#checkout-changes').focus();return;}
-      if(lead())return;
-      const before=revision;await confirmDestinations();
-      if(revision!==before){say(_householdText_shopping_checkout_js("Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen."),true);return;}
+      const before=revision,current=await load(true),own=turn;
+      if(!current){if(current===false&&revision===before&&!editor.hidden)$('#checkout-message').focus();return;}
+      if(revision===before){
+        // What others changed meanwhile stands at the top of the page, which may be out of sight.
+        if(changed&&changed!==acknowledged){acknowledged=changed;say(tr('Die Liste wurde inzwischen geändert. Sieh dir die Änderungen an, dann geht es weiter.'));$('#checkout-changes').focus();return;}
+        if(lead())return;
+        await confirmDestinations().catch(error=>{if(turn===own&&revision===before)throw error;});
+      }
+      // A reload asked for meanwhile has replaced the comparison and speaks for itself.
+      if(turn!==own)return;
+      // Who goes on entering something meanwhile keeps the focus. The next press checks again.
+      if(revision!==before){steady(()=>say(_householdText_shopping_checkout_js("Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen.")));return;}
       for(const row of shown())paint(row);
       refresh();if(!lead())review();
     }catch(error){if(error.row)fail(error.row,error.message);else say(error.message,true);}
@@ -435,14 +443,17 @@ if(typeof document!=='undefined')(() => {
     const availability=item=>({available:_householdText_shopping_checkout_js("Verfügbar"),unavailable:_householdText_shopping_checkout_js("Nicht verfügbar"),substituted:_householdText_shopping_checkout_js("Ersatz gewählt")})[item.availability];
     const price=item=>item.price_observation?civilDay(item.price_observation.observed_on)+' · '+money(item.price_observation.price_minor)+' / '+amount(item.price_observation.quantity)+' '+unit(item.price_observation.unit_code):_householdText_shopping_checkout_js("Keine Preisquelle");
     const fields=[[_householdText_shopping_checkout_js("Artikel"),i=>i.name],[_householdText_shopping_checkout_js("Geplante Menge"),i=>i.quantity?amount(i.quantity)+' '+unit(i.unit_code||'piece'):_householdText_shopping_checkout_js("ohne Menge")],[_householdText_shopping_checkout_js("Produkt oder Ersatz"),product],[_householdText_shopping_checkout_js("Verfügbarkeit"),availability],[_householdText_shopping_checkout_js("Einkaufsstatus"),i=>i.checked_at?_householdText_shopping_checkout_js("Gekauft"):_householdText_shopping_checkout_js("Offen")],[_householdText_shopping_checkout_js("Schätzung"),i=>money(i.estimate_minor)],[_householdText_shopping_checkout_js("Preisquelle"),price],[_householdText_shopping_checkout_js("Notiz"),i=>i.note||_householdText_shopping_checkout_js("Keine")],[_householdText_shopping_checkout_js("Gruppe"),i=>i.group_name||_householdText_shopping_checkout_js("Keine")]];
+    // A suggestion follows the newest purchase. It is named where the row rests on it and lacks nothing.
+    const filled=(item,comparison)=>{const line=resolve(item,rows.get(item.id).entered,known(comparison)[item.id],pantry);return line.bought&&!['decision','product','location'].includes(line.open)?[line.decision==='store'?tr('In den Vorrat'):tr('Nur gekauft'),line.product?.name,line.location?.name].filter(Boolean).join(', '):'';};
     if(before.list.name!==after.list.name)target.append(node('p',_householdText_shopping_checkout_js("Listenname: ")+before.list.name+' → '+after.list.name));
     if(before.list.store_id!==after.list.store_id)target.append(node('p',_householdText_shopping_checkout_js("Die Geschäftszuteilung der Liste wurde geändert. Aktuelle Preise prüfen.")));
     for(const old of before.items)if(!newItems.has(old.id))target.append(node('p',_householdText_shopping_checkout_js("Entfernt: ")+old.name+(_householdText_shopping_checkout_js(". Diese Position wird nicht abgeschlossen."))));
-    for(const item of after.items){const old=oldItems.get(item.id);if(!old){target.append(node('p',_householdText_shopping_checkout_js("Neu hinzugefügt: ")+item.name));continue;}
-      const rows=[];for(const [label,format]of fields){const a=format(old),b=format(item);if(a!==b)rows.push(label+': '+a+' → '+b);}
-      if(old.assignee_id!==item.assignee_id)rows.push(_householdText_shopping_checkout_js("Zuständigkeit geändert. Bei Bedarf die Person in den Listendetails prüfen."));
-      if(!rows.length&&old.version!==item.version)rows.push(_householdText_shopping_checkout_js("Zwischenzeitlich erneut gespeichert. Aktuellen Stand prüfen."));
-      if(rows.length){const article=node('article',undefined,'checkout-summary-row');article.append(node('h3',item.name));for(const text of rows)article.append(node('p',text));target.append(article);}
+    for(const item of listed()){const old=oldItems.get(item.id);if(!old){target.append(node('p',_householdText_shopping_checkout_js("Neu hinzugefügt: ")+item.name));continue;}
+      const news=[],was=filled(old,before),is=filled(item,after);for(const [label,format]of fields){const a=format(old),b=format(item);if(a!==b)news.push(label+': '+a+' → '+b);}
+      if(old.assignee_id!==item.assignee_id)news.push(_householdText_shopping_checkout_js("Zuständigkeit geändert. Bei Bedarf die Person in den Listendetails prüfen."));
+      if(!news.length&&old.version!==item.version)news.push(_householdText_shopping_checkout_js("Zwischenzeitlich erneut gespeichert. Aktuellen Stand prüfen."));
+      if(was&&is&&was!==is)news.push(tr('Vorschlag')+': '+was+' → '+is);
+      if(news.length){const article=node('article',undefined,'checkout-summary-row');article.append(node('h3',item.name));for(const text of news)article.append(node('p',text));target.append(article);}
     }
     $('#checkout-changes').hidden=!target.childElementCount;changed=target.textContent;
   }
@@ -453,30 +464,34 @@ if(typeof document!=='undefined')(() => {
     const place=new Map((source.order||[]).map((id,n)=>[id,n])),last=source.items.length;
     return [...source.items].sort((a,b)=>(place.get(a.id)??last)-(place.get(b.id)??last)||(a.group_name||'').localeCompare(b.group_name||'')||a.name.localeCompare(b.name));
   }
+  // Suggestions name pantry records of one state of that module. A page opened under another one leaves them out.
+  const known=result=>Number(result.pantry_generation)===(pantry?Number(root.dataset.pantryGeneration):0)?result.suggestions||{}:{};
   function install(result,quiet){
+    // The open form goes home first: the new comparison may no longer hold its item.
+    if(!quiet)closeForm();
     if(!source)seen=result;else if(!quiet)seen=source;
-    source=result;items=new Map(result.items.map(item=>[item.id,item]));stale=false;
-    // Suggestions name pantry records of one state of that module. A page opened under another one leaves them out.
-    hints=Number(result.pantry_generation)===(pantry?Number(root.dataset.pantryGeneration):0)?result.suggestions||{}:{};
+    source=result;items=new Map(result.items.map(item=>[item.id,item]));hints=known(result);
     const arrange=()=>{
       for(const [id,row] of rows)if(!items.has(id)){
         const held=row.element.contains(document.activeElement);if(opened===row){opened=null;$('#checkout-form-home').append(form);}
         row.element.remove();rows.delete(id);if(held)editor.focus({preventScroll:true});
       }
       for(const item of listed()){
-        const known=rows.get(item.id),row=known||makeRow(item.id);
+        const old=rows.get(item.id),row=old||makeRow(item.id);
         // What the list says now settles a tick without an answer: for good where the member asked for the reload, and
         // otherwise once it shows what was wanted at a newer version.
         const write=row.write;if(write&&(!quiet||Boolean(item.checked_at)===write.bought&&item.version>write.version)){row.write=null;if(item.checked_at&&write.decision)row.entered.decision=write.decision;}
         if(!quiet)Object.assign(row,{choices:false,asks:false,note:''});
-        read(row);if(!known||!quiet){row.home=!row.line.bought?'skipped':row.line.open?'open':'filled';groups[row.home].list.append(row.element);}
+        read(row);if(!old||!quiet){row.home=!row.line.bought?'skipped':row.line.open?'open':'filled';groups[row.home].list.append(row.element);}
         paint(row);
       }
       for(const {section,list} of Object.values(groups))section.hidden=!list.childElementCount;
+      // Somebody else can also say that the item was not bought.
+      if(opened&&!opened.line.bought)closeForm();
       if(opened)paintForm();
       refresh();changes(seen===source?null:seen,source);
     };
-    if(quiet)steady(arrange);else{closeForm();arrange();}
+    if(quiet)steady(arrange);else arrange();
   }
   function stopLoad(){controller?.abort();++turn;$('#checkout-refresh').disabled=false;}
   const load=(quiet=false)=>track(compare(quiet));
@@ -548,8 +563,7 @@ if(typeof document!=='undefined')(() => {
       // generation are checked before the saved answer is looked up. The review stays locked until the current checkout
       // is read (load).
       if(unclear){unclear=false;reread=true;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Die erste Übermittlung kann gespeichert sein. Lade den aktuellen Vergleich, bevor du weitermachst."),true);return true;}
-      // After a refusal the next review slip starts from a comparison that is read again.
-      unclear=false;stale=true;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);return true;
+      unclear=false;$('#checkout-review > .slip-unclear')?.remove();say(error.message+_householdText_shopping_checkout_js(" Entwurf bleibt erhalten. Bei unklarer Antwort den aktuellen Abschluss laden; keinen neuen Einkauf anlegen."),true);return true;
     }
     finally{busy=false;if(reread)$('#checkout-refresh').disabled=false;else if(!unclear)lockConfirm(false);}
   }
