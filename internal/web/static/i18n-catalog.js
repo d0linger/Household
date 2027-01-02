@@ -1330,7 +1330,7 @@ globalThis.HouseholdEnglish = Object.freeze({
   "Auf dem Mobilgerät erreichst du weitere Module durch seitliches Scrollen. Pausierte Module behalten ihren Platz und erscheinen wieder, sobald sie aktiviert werden.": "On mobile, scroll sideways to reach more modules. Paused modules keep their position and appear again when enabled.",
   "Auf dem Sperrbildschirm erscheinen nur allgemeine Hinweise. Namen, Beträge und Dokumentinhalte werden nicht mitgesendet.": "Only generic notifications appear on the lock screen. Names, amounts and document contents are not sent.",
   "Auf der Einkaufsliste": "On the shopping list",
-  "Auf der Liste ist kein Artikel als gekauft abgehakt.": "No item on the list is checked off as purchased.",
+  "Auf der Liste war kein Artikel als gekauft abgehakt.": "No item on the list was checked off as purchased.",
   "Auf diesem Gerät": "On this device",
   "Auf diesem Gerät ist ein ausdrücklich gespeicherter Entwurf vorhanden.": "An explicitly saved draft exists on this device.",
   "Auf diesem Gerät lesen": "Read on this device",

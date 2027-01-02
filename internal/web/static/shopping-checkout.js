@@ -220,8 +220,10 @@ if(typeof document!=='undefined')(() => {
   function refresh(){
     const open=shown().filter(needs);
     $('#checkout-open-count').textContent=open.length?tr('Noch %s offen',open.length):tr('Alles ergänzt');
-    // "Alle nur gekauft" leaves its space behind until the rows are sorted anew. Otherwise they would move up under the finger.
-    const few=undecided().length<2;if(!few)allBought.hidden=false;allBought.classList.toggle('is-spent',few);
+    // "Alle nur gekauft" brings the heading it stands in, also where no row below it lacks an answer. It leaves its space
+    // behind until the rows are sorted anew. Otherwise they would move up under the finger. An item ticked just now does not
+    // count yet, because the read that follows may bring its answer.
+    const few=undecided().filter(row=>!row.ticked).length<2;if(!few)allBought.hidden=groups.open.section.hidden=false;allBought.classList.toggle('is-spent',few);
     next.textContent=open.length?tr('Zur nächsten offenen Angabe (noch %s)',open.length):tr('Weiter zum Prüfzettel');next.classList.toggle('primary',!open.length);
   }
 
@@ -362,7 +364,6 @@ if(typeof document!=='undefined')(() => {
     }
     if(!items.has(row.id))return;
     ++revision;
-    // An item that is bought after all and has no answer can bring "Alle nur gekauft" back above the row.
     steady(()=>{paint(row);if(opened===row){if(row.line.bought)paintForm();else closeForm();}refresh();});
     announce(name+': '+text);if(row.write||[...rows.values()].some(other=>other.write?.state==='saving'))return;
     // That read may bring what an earlier purchase says. The form asks only for what is missing after it.
@@ -550,7 +551,7 @@ if(typeof document!=='undefined')(() => {
         read(row);if(!old||!quiet){row.home=!row.line.bought?'skipped':row.line.open?'open':'filled';groups[row.home].list.append(row.element);}
         paint(row);
       }
-      for(const {section,list} of Object.values(groups))section.hidden=!list.childElementCount;
+      for(const {section,list} of Object.values(groups))section.hidden=!list.childElementCount&&(allBought.hidden||section!==groups.open.section);
       // Somebody else can also say that the item was not bought.
       if(opened&&!opened.line.bought)closeForm();
       if(opened)paintForm();
@@ -594,7 +595,7 @@ if(typeof document!=='undefined')(() => {
     if(failed&&!kept)return tr('Vorschläge aus früheren Einkäufen sind gerade nicht verfügbar. Bitte selbst ausfüllen.');
     if(!first)return tr('Aktueller Stand geladen. Deine Angaben bleiben erhalten.')+(kept?' '+tr('Neue Vorschläge sind gerade nicht verfügbar.'):'');
     const open=!groups.open.section.hidden,filled=!groups.filled.section.hidden;
-    return open?filled?tr('Bekannte Artikel sind schon ausgefüllt. Was noch fehlt, steht oben.'):tr('Ergänze, was noch fehlt. Beim nächsten Einkauf sind diese Artikel schon ausgefüllt.'):filled?tr('Alles ist ausgefüllt. Bitte kurz durchsehen.'):tr('Auf der Liste ist kein Artikel als gekauft abgehakt.');
+    return open?filled?tr('Bekannte Artikel sind schon ausgefüllt. Was noch fehlt, steht oben.'):tr('Ergänze, was noch fehlt. Beim nächsten Einkauf sind diese Artikel schon ausgefüllt.'):filled?tr('Alles ist ausgefüllt. Bitte kurz durchsehen.'):tr('Auf der Liste war kein Artikel als gekauft abgehakt.');
   }
   $('#checkout-edit').addEventListener('click',()=>{if(busy)return;$('#checkout-review').hidden=true;editor.hidden=false;say(tr('Ändere, was nicht stimmt. Danach geht es weiter zum Prüfzettel.'));editor.focus();});
   $('#checkout-refresh').addEventListener('click',()=>void load());
