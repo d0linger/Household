@@ -137,7 +137,7 @@ if(typeof document!=='undefined')(() => {
     const row={id,element:node('li',undefined,'checkout-row'),entered:{},write:null,note:'',choices:false,asks:false,byAnswer:false,home:'',line:null};row.element.dataset.item=id;
     row.name=node('p',undefined,'checkout-name');row.goal=node('p',undefined,'checkout-goal');row.origin=node('p',undefined,'checkout-goal');row.need=node('p',undefined,'checkout-need');row.need.id='checkout-need-'+id;row.status=node('p',undefined,'row-status');
     const facts=node('div',undefined,'checkout-facts');facts.append(row.name,row.goal,row.origin,row.status);
-    row.change=control(tr('Ändern'),'text-action',()=>{if(opened===row)closeForm();else openForm(row);});
+    row.change=control(tr('Ändern'),'text-action',()=>{if(opened!==row)openForm(row);else if(!held(row))closeForm();});
     row.again=control(tr('Doch gekauft'),'text-action',()=>void tick(row,true));
     row.choice=node('div',undefined,'checkout-choice');row.choice.setAttribute('role','group');row.answers={};
     for(const [decision,label] of [['store',tr('In den Vorrat')],['no_stock',tr('Nur gekauft')],['skip',tr('Nicht gekauft')]])if(pantry||decision!=='store'){
@@ -147,7 +147,11 @@ if(typeof document!=='undefined')(() => {
     row.element.append(facts,row.change,row.again,row.choice,row.inline,row.need,row.repeat,row.slot);rows.set(id,row);
     return row;
   }
-  const read=row=>row.line=resolve(items.get(row.id),row.entered,hints[row.id],pantry);
+  // A half-typed date has no value, and the browser reports neither its beginning nor that its last part was cleared. So
+  // its field is asked whenever the row is read. One that is out of sight belongs to nothing any more.
+  const DATES=['best_before','use_by'],half=(row,name)=>{const field=(opened===row?fields:row)[name];return Boolean(field?.validity.badInput&&field.getClientRects().length);};
+  const read=row=>row.line=resolve(items.get(row.id),{...row.entered,unfinished:{best_before:half(row,'best_before'),use_by:half(row,'use_by')}},hints[row.id],pantry);
+  const begun=row=>{const {wrong}=read(row);return DATES.find(name=>wrong[name]);};
   function paint(row){
     const item=items.get(row.id),line=read(row),write=row.write,open=opened===row,absent=item.availability==='unavailable',undecided=line.open==='decision';
     if(undecided)row.choices=true;
@@ -186,13 +190,13 @@ if(typeof document!=='undefined')(() => {
       row.quantity=field(tr('Menge'),'input','quantity');row.quantity.inputMode='decimal';row.quantity.maxLength=30;row.quantity.autocomplete='off';row.unit=field(tr('Einheit'),'select','unit');
       row.last=control('','',()=>{const {quantity,unit}=row.line.last;row.entered.amount={quantity:amount(quantity),unit};touch(row);});row.inline.append(row.last);
       for(const input of [row.quantity,row.unit])input.addEventListener('input',()=>{row.entered.amount={quantity:row.quantity.value,unit:row.unit.value};touch(row);});
-      for(const name of ['best_before','use_by']){const input=row[name]=field(label[name],'input',name);input.type='date';input.addEventListener('input',()=>{enterDate(row,name,input);touch(row);});}
+      for(const name of DATES){const input=row[name]=field(label[name],'input',name);input.type='date';input.addEventListener('input',()=>{row.entered[name]=input.value;touch(row);});}
       row.reason=node('p',undefined,'checkout-need');row.reason.id='checkout-wrong-'+row.id;row.inline.append(row.reason);
     }
     row.quantity.parentElement.hidden=row.unit.parentElement.hidden=!row.asks;row.last.hidden=!row.asks||!line.last;
     if(line.last){row.last.textContent=tr('%s wie zuletzt',measure(line.last.quantity,line.last.unit));named(row.last,row.last.textContent,item);}
     put(row.quantity,written(line),!row.entered.amount);offerUnits(row.unit,line);named(row.quantity,tr('Menge'),item);named(row.unit,tr('Einheit'),item);
-    for(const name of ['best_before','use_by']){row[name].parentElement.hidden=!line.dates.includes(name);if(!row.entered.unfinished?.[name])put(row[name],line[name]);named(row[name],label[name],item);}
+    for(const name of DATES){row[name].parentElement.hidden=!line.dates.includes(name);put(row[name],line[name]);named(row[name],label[name],item);}
     const wrong=['quantity','best_before','use_by'].filter(name=>line.wrong[name]&&!row[name].parentElement.hidden);
     for(const name of ['quantity','best_before','use_by']){row[name].setAttribute('aria-invalid',String(wrong.includes(name)));row[name].setAttribute('aria-describedby',(name===line.open&&!line.error?row.need:row.reason).id);}
     row.reason.textContent=wrong.map(name=>line.wrong[name]).join(' ');row.reason.hidden=!wrong.length;if(wrong.includes(line.open))row.need.hidden=true;
@@ -206,7 +210,6 @@ if(typeof document!=='undefined')(() => {
     if([...select.options].map(option=>option.value).join()!==codes.join())select.replaceChildren(...codes.map(code=>new Option(unit(code),code)));
     select.value=line.unit;
   }
-  function enterDate(row,name,input){row.entered[name]=input.value;row.entered.unfinished={...row.entered.unfinished,[name]:input.validity.badInput};}
   // An entry changed: the row, the open form and the way on follow. The field it was made in keeps its place on the screen.
   function touch(row){
     const held=row.element.contains(document.activeElement)?document.activeElement:row.element,before=held.getBoundingClientRect().top;
@@ -260,15 +263,23 @@ if(typeof document!=='undefined')(() => {
   });
 
   // One form serves all rows and moves into the one that is open. Every entry is kept at once, so closing loses nothing.
+  // Only a half-typed date cannot be kept, because no field gives it out. It holds the form or its row until it is complete
+  // or empty, and the press that would have moved on leads there. An answer given elsewhere counts without moving anything.
+  function held(...some){const row=some.find(one=>one&&begun(one));if(row){update(row);point(row,begun(row));}return Boolean(row);}
   function openForm(row,byAnswer=false){
+    if(byAnswer?[opened,row].some(one=>one&&begun(one)):held(opened,row))return false;
     settle(row,()=>{
       const previous=opened;opened=row;row.byAnswer=byAnswer;row.slot.append(form);lineError.hidden=true;
+      fields.price.value=row.entered.price||'';for(const name of DATES)fields[name].value=row.entered[name]||'';
       if(previous&&previous!==row)paint(previous);
-      paint(row);
-      fields.price.value=row.entered.price||'';for(const name of ['best_before','use_by'])fields[name].value=row.entered[name]||'';paintForm();
+      paint(row);paintForm();
     });
+    return true;
   }
-  function closeForm(){const row=opened;if(row)settle(row,()=>{opened=null;$('#checkout-form-home').append(form);paint(row);});}
+  function closeForm(){
+    const row=opened;if(!row)return;if(begun(row)){update(row);return;}
+    settle(row,()=>{opened=null;$('#checkout-form-home').append(form);paint(row);});
+  }
   function ensureChoice(select,chosen){if(chosen&&![...select.options].some(o=>o.value===chosen.id))select.add(new Option(chosen.name||chosen.id,chosen.id));select.value=chosen?.id||'';}
   function paintForm(){
     const item=items.get(opened.id),saved=opened.line,plan=$('#checkout-plan'),hint=hints[opened.id];
@@ -291,15 +302,20 @@ if(typeof document!=='undefined')(() => {
   form.addEventListener('input',event=>{
     const field=event.target,row=opened;if(!row||!field.name)return;
     if(field===fields.quantity||field===fields.unit)row.entered.amount={quantity:fields.quantity.value,unit:fields.unit.value};
-    else if(field===fields.price)row.entered.price=field.value;
     else if(field===fields.product_id)pick(row,'product',field);
     else if(field===fields.location_id)pick(row,'location',field);
-    else enterDate(row,field.name,field);
+    else row.entered[field.name]=field.value;
     lineError.hidden=true;touch(row);
+  });
+  // What was said about a date goes with its last part. Nothing is said while somebody begins one.
+  editor.addEventListener('keyup',event=>{
+    const row=event.target.type==='date'&&rows.get(event.target.closest('[data-item]').dataset.item);
+    if(row&&DATES.some(name=>row.line.wrong[name]&&!half(row,name))){if(opened===row)lineError.hidden=true;touch(row);}
   });
   form.addEventListener('submit',event=>{event.preventDefault();done();});
   $('#checkout-done').addEventListener('click',()=>done());
-  function done(){if(opened?.line.open)point(opened);else closeForm();}
+  // An item that is just being taken off the purchase needs nothing more.
+  function done(){if(!opened)return;update(opened);if(opened.line.open&&opened.write?.state!=='saving')point(opened);else closeForm();}
   // A product or place chosen by hand comes from the selection list, which knows only its name. Unit and version are read
   // at once, and again right before the review slip.
   function pick(row,key,select){
@@ -377,22 +393,22 @@ if(typeof document!=='undefined')(() => {
     }catch(error){if(error.row)fail(error.row,error.message,error.field);else say(error.message,true);}
     finally{checking=false;HouseholdPending.busy(next,false);}
   }
-  function lead(){const row=shown().find(needs);if(row)point(row);return Boolean(row);}
-  // Leads to the one control that is needed next.
-  function point(row){
-    const what=row.write?'write':row.line.open;let target={write:row.repeat,decision:Object.values(row.answers)[0]}[what];
+  function lead(){const row=shown().find(row=>{read(row);return needs(row);});if(row){update(row);point(row);}return Boolean(row);}
+  // Leads to the one control that is needed next. The list moves there, so a second tap must not press what it meets.
+  function point(row,what=row.write?'write':row.line.open){
+    let target={write:row.repeat,decision:Object.values(row.answers)[0]}[what];
     if(!target&&opened!==row&&row[what] instanceof HTMLElement&&row[what].getClientRects().length)target=row[what];
     if(!target){
-      if(opened!==row)openForm(row);
+      if(opened!==row&&!openForm(row))return;
       const select=fields[what+'_id'];target=select||fields[what];
       // A selection that is loading or could not be loaded cannot take the focus. Its own notice offers the repeat.
       if(select?.disabled)target=select.closest('.reference-field')?.querySelector('.reference-error:not([hidden])')||lineError;
-      complain(row.line.error||{product:tr('Bitte ein Vorratsprodukt auswählen.'),location:tr('Bitte einen Lagerort auswählen.')}[what]||tr('Bitte eine Menge eintragen.'),select?what+'_id':what);
+      complain(row.line.wrong[what]||{product:tr('Bitte ein Vorratsprodukt auswählen.'),location:tr('Bitte einen Lagerort auswählen.')}[what]||tr('Bitte eine Menge eintragen.'),select?what+'_id':what);
     }
-    row.element.scrollIntoView({block:row.element.offsetHeight>innerHeight*.6?'start':'center'});target.focus();
+    row.element.scrollIntoView({block:row.element.offsetHeight>innerHeight*.6?'start':'center'});target.focus();calmUntil=performance.now()+400;
   }
   function complain(text,field=''){lineError.textContent=text;lineError.dataset.field=field;lineError.hidden=false;paintForm();}
-  function fail(row,text,name){if(opened!==row)openForm(row);complain(text,name);const field=fields[name];(field&&!field.disabled?field:lineError).focus();}
+  function fail(row,text,name){if(opened!==row&&!openForm(row))return;complain(text,name);const field=fields[name];(field&&!field.disabled?field:lineError).focus();}
   async function confirmDestinations(){
     const chosen=new Map(),own=turn,stored=shown().filter(row=>row.line.decision==='store');
     // This page knows no place in another state of the pantry. What is not stored can still be finished.
