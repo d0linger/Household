@@ -100,7 +100,8 @@ func (g *checkoutGuide) run(ctx context.Context, tx pgx.Tx, source Record) error
 	if err != nil {
 		return err
 	}
-	// Only reads happen here. Rolling back also drops the shorter time limit.
+	// Only reads happen here. Rolling back also drops the shorter time limit, and
+	// it ends after a time of its own if the connection stops answering only then.
 	defer rollback(savepoint)
 	g.tx = savepoint
 	list, _ := source["list"].(Record)

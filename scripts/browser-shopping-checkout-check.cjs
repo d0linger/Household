@@ -293,6 +293,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   await calm();await answer(nails,'Nur gekauft').click();same([await form.isVisible(),await pressed(nails)],[false,['Nur gekauft']],'A form the answer opened closes with the other answer');
   // A held Enter key opens the form once and does not flicker.
   await calm();await change(nails).focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');must(await form.isVisible(),'A held Enter key presses once');
+  await form.locator('[name=price]').dispatchEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true});must(await form.isVisible(),'An Enter that only confirms a composition leaves the form open');
   await form.locator('[name=price]').focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');same([await form.isVisible(),await focused(answer(nails,'Nur gekauft'))],[false,true],'Enter in a field of the form is "Fertig"');await calm();
 
   // Others rename, add and remove items. An own tick reads the list again without moving or losing anything.
@@ -346,7 +347,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   same([(await changes.innerText()).includes('Geplante Menge: 2 Stück → 7 Stück'),await slip.isVisible()],[true,false],'The way to the slip names what others changed meanwhile');await toSlip();
   // A second press starts nothing twice, and one during a tick waits for its end.
   {await page.locator('#checkout-edit').click();const read=await holding(comparisonURL);await calm();await next.click();await read.asked();await next.evaluate(el=>el.click());read.free();await slip.waitFor();await read.end();same(read.count(),1,'A second press on the way on reads nothing twice');
-   await page.locator('#checkout-edit').click();const tick=await holding('**/api/v1/m/shopping/items/*/actions/check',undefined,'POST');await calm();await answer(nails,'Nicht gekauft').click();await tick.asked();await next.click();const waiting=[await focused(next),await next.getAttribute('aria-busy'),await slip.isVisible()];tick.free();await slip.waitFor();await tick.end();
+   await page.locator('#checkout-edit').click();const tick=await holding('**/api/v1/m/shopping/items/*/actions/check',undefined,'POST');await calm();await answer(nails,'Nicht gekauft').click();await tick.asked();await calm();await next.click();const waiting=[await focused(next),await next.getAttribute('aria-busy'),await slip.isVisible()];tick.free();await slip.waitFor();await tick.end();
    same([waiting,(await page.locator('#checkout-lines').innerText()).split('Nicht gekauft.').length],[[true,'true',false],3],'The way on waits for a tick that is being sent, and the slip shows its outcome');
    await page.locator('#checkout-edit').click();await calm();await ticked(()=>answer(nails,'Nur gekauft').click());await toSlip();}
   // A list that cannot be read before the slip is named where the focus goes. A purchase that was certainly not saved keeps
