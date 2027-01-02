@@ -110,7 +110,7 @@ if(typeof document!=='undefined')(() => {
   const amount=value=>globalThis.HouseholdI18n?.quantity(value)??String(value??'');
   // A civil date such as "2026-12-24" reads "24.12.2026" or "24 Dec 2026".
   const civilDay=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value))&&globalThis.HouseholdI18n?HouseholdI18n.date(value+'T00:00:00Z',{dateStyle:'medium',timeZone:'UTC'}):String(value??'');
-  const url='/api/v1/shopping/lists/'+root.dataset.list+'/checkout',editor=$('#checkout-editor'),next=$('#checkout-next'),lineError=$('#checkout-line-error'),lineWrong=$('#checkout-wrong'),pantry=root.dataset.pantryEnabled==='true';
+  const url='/api/v1/shopping/lists/'+root.dataset.list+'/checkout',editor=$('#checkout-editor'),next=$('#checkout-next'),allBought=$('#checkout-all-bought'),lineError=$('#checkout-line-error'),lineWrong=$('#checkout-wrong'),pantry=root.dataset.pantryEnabled==='true';
   // `source` is the comparison everything refers to, `seen` the one the list of changes is measured against.
   let source,seen,items=new Map(),hints={},reviewed=new Map(),opened=null,revision=0,calmUntil=0;
   let controller,turn=0,checking=false,changed='',acknowledged='';
@@ -142,7 +142,7 @@ if(typeof document!=='undefined')(() => {
       const button=control(label,'',()=>decide(row,decision));button.dataset.answer=decision;row.answers[decision]=button;row.choice.append(button);
     }
     row.inline=node('div',undefined,'checkout-inline');row.repeat=control('','row-retry',()=>void tick(row));row.slot=node('div',undefined,'checkout-slot');
-    row.element.append(facts,row.need,row.change,row.again,row.choice,row.inline,row.repeat,row.slot);rows.set(id,row);
+    row.element.append(facts,row.change,row.again,row.choice,row.inline,row.need,row.repeat,row.slot);rows.set(id,row);
     return row;
   }
   const read=row=>row.line=resolve(items.get(row.id),row.entered,hints[row.id],pantry);
@@ -185,11 +185,16 @@ if(typeof document!=='undefined')(() => {
       row.last=control('','',()=>{const {quantity,unit}=row.line.last;row.entered.amount={quantity:amount(quantity),unit};touch(row);});row.inline.append(row.last);
       for(const input of [row.quantity,row.unit])input.addEventListener('input',()=>{row.entered.amount={quantity:row.quantity.value,unit:row.unit.value};touch(row);});
       for(const name of ['best_before','use_by']){const input=row[name]=field(label[name],'input',name);input.type='date';input.addEventListener('input',()=>{enterDate(row,name,input);touch(row);});}
+      row.reason=node('p',undefined,'checkout-need');row.reason.id='checkout-wrong-'+row.id;row.inline.append(row.reason);
+      for(const input of [row.quantity,row.best_before,row.use_by])input.setAttribute('aria-describedby',row.reason.id);
     }
     row.quantity.parentElement.hidden=row.unit.parentElement.hidden=!row.asks;row.last.hidden=!row.asks||!line.last;
     if(line.last){row.last.textContent=tr('%s wie zuletzt',measure(line.last.quantity,line.last.unit));named(row.last,row.last.textContent,item);}
     put(row.quantity,written(line),!row.entered.amount);offerUnits(row.unit,line);named(row.quantity,tr('Menge'),item);named(row.unit,tr('Einheit'),item);
     for(const name of ['best_before','use_by']){row[name].parentElement.hidden=!line.dates.includes(name);if(!row.entered.unfinished?.[name])put(row[name],line[name]);named(row[name],label[name],item);}
+    const wrong=['quantity','best_before','use_by'].filter(name=>line.wrong[name]&&!row[name].parentElement.hidden);
+    for(const name of ['quantity','best_before','use_by'])row[name].setAttribute('aria-invalid',String(wrong.includes(name)));
+    row.reason.textContent=wrong.map(name=>line.wrong[name]).join(' ');row.reason.hidden=!wrong.length;if(wrong.includes(line.open))row.need.hidden=true;
   }
   // A wrong amount stays as it was typed, and a field somebody is typing in is never rewritten. One that only has the
   // focus follows the row.
@@ -201,12 +206,18 @@ if(typeof document!=='undefined')(() => {
     select.value=line.unit;
   }
   function enterDate(row,name,input){row.entered[name]=input.value;row.entered.unfinished={...row.entered.unfinished,[name]:input.validity.badInput};}
-  // An entry changed: the row, the open form and the way on follow.
-  function touch(row){++revision;row.note='';update(row);}
+  // An entry changed: the row, the open form and the way on follow. The field it was made in keeps its place on the screen.
+  function touch(row){
+    const held=row.element.contains(document.activeElement)?document.activeElement:row.element,before=held.getBoundingClientRect().top;
+    ++revision;row.note='';update(row);
+    const shift=held.getBoundingClientRect().top-before;if(shift)scrollBy({top:shift,behavior:'instant'});
+  }
   function update(row){paint(row);if(opened===row)paintForm();refresh();}
   function refresh(){
     const open=shown().filter(needs),here=open.filter(row=>row.home==='open').length;
-    $('#checkout-open-count').textContent=here?tr('Noch %s offen',here):tr('Alles ergänzt');$('#checkout-all-bought').hidden=undecided().length<2;
+    $('#checkout-open-count').textContent=here?tr('Noch %s offen',here):tr('Alles ergänzt');
+    // "Alle nur gekauft" leaves its space behind until the rows are sorted anew. Otherwise they would move up under the finger.
+    const few=undecided().length<2;if(!few)allBought.hidden=false;allBought.classList.toggle('is-spent',few);
     next.textContent=open.length?tr('Zur nächsten offenen Angabe (noch %s)',open.length):tr('Weiter zum Prüfzettel');next.classList.toggle('primary',!open.length);
   }
 
@@ -242,7 +253,7 @@ if(typeof document!=='undefined')(() => {
       if(wantsPlace(row)&&opened!==row)openForm(row,true);else if(opened===row&&row.byAnswer&&!row.line.open)closeForm();
     });
   }
-  $('#checkout-all-bought').addEventListener('click',()=>{
+  allBought.addEventListener('click',()=>{
     const all=undecided();closeForm();for(const row of all){row.entered.decision='no_stock';paint(row);}
     ++revision;refresh();calmUntil=performance.now()+400;announce(tr('%s Artikel als „Nur gekauft“ eingetragen.',all.length));$('#checkout-open-title').focus({preventScroll:true});
   });
@@ -288,7 +299,7 @@ if(typeof document!=='undefined')(() => {
   function pick(row,key,select){
     const id=select.value;if(!id){row.entered[key]=null;return;}
     row.entered[key]={id,name:select.selectedOptions[0].textContent};
-    void destination(key,id).then(record=>{if(row.entered[key]?.id===id&&items.has(row.id)){row.entered[key]=record;update(row);}},()=>{});
+    void destination(key,id).then(record=>{if(row.entered[key]?.id===id&&items.has(row.id)){row.entered[key]=record;steady(()=>update(row));}},()=>{});
   }
   async function destination(key,id){
     const record=await request('/api/v1/m/pantry/'+key+'s/'+id);
@@ -312,7 +323,7 @@ if(typeof document!=='undefined')(() => {
       if(!Number.isSafeInteger(result.version))throw Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));
       // An own change is no news: both comparisons take it over, so it is never listed as changed since the last check.
       for(const comparison of new Set([source,seen])){const record=comparison.items.find(old=>old.id===row.id);if(record)Object.assign(record,{checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version});}
-      row.write=null;if(sent.decision)row.entered.decision=sent.decision;text=sent.bought?tr('als gekauft markiert.'):tr('als nicht gekauft markiert.');
+      row.write=null;row.ticked=true;if(sent.decision)row.entered.decision=sent.decision;text=sent.bought?tr('als gekauft markiert.'):tr('als nicht gekauft markiert.');
     }catch(error){
       // Once an answer was lost, a failed repeat settles nothing either. A refusal does: the list decides what holds.
       const outcome=HouseholdPending.outcome(error);
@@ -443,8 +454,8 @@ if(typeof document!=='undefined')(() => {
     const availability=item=>({available:_householdText_shopping_checkout_js("Verfügbar"),unavailable:_householdText_shopping_checkout_js("Nicht verfügbar"),substituted:_householdText_shopping_checkout_js("Ersatz gewählt")})[item.availability];
     const price=item=>item.price_observation?civilDay(item.price_observation.observed_on)+' · '+money(item.price_observation.price_minor)+' / '+amount(item.price_observation.quantity)+' '+unit(item.price_observation.unit_code):_householdText_shopping_checkout_js("Keine Preisquelle");
     const fields=[[_householdText_shopping_checkout_js("Artikel"),i=>i.name],[_householdText_shopping_checkout_js("Geplante Menge"),i=>i.quantity?amount(i.quantity)+' '+unit(i.unit_code||'piece'):_householdText_shopping_checkout_js("ohne Menge")],[_householdText_shopping_checkout_js("Produkt oder Ersatz"),product],[_householdText_shopping_checkout_js("Verfügbarkeit"),availability],[_householdText_shopping_checkout_js("Einkaufsstatus"),i=>i.checked_at?_householdText_shopping_checkout_js("Gekauft"):_householdText_shopping_checkout_js("Offen")],[_householdText_shopping_checkout_js("Schätzung"),i=>money(i.estimate_minor)],[_householdText_shopping_checkout_js("Preisquelle"),price],[_householdText_shopping_checkout_js("Notiz"),i=>i.note||_householdText_shopping_checkout_js("Keine")],[_householdText_shopping_checkout_js("Gruppe"),i=>i.group_name||_householdText_shopping_checkout_js("Keine")]];
-    // A suggestion follows the newest purchase. It is named where the row rests on it and lacks nothing.
-    const filled=(item,comparison)=>{const line=resolve(item,rows.get(item.id).entered,known(comparison)[item.id],pantry);return line.bought&&!['decision','product','location'].includes(line.open)?[line.decision==='store'?tr('In den Vorrat'):tr('Nur gekauft'),line.product?.name,line.location?.name].filter(Boolean).join(', '):'';};
+    // A suggestion follows the newest purchase. One that changed, came or went is named like any other change.
+    const filled=(item,comparison)=>{const line=resolve(item,rows.get(item.id).entered,known(comparison)[item.id],pantry);return !line.bought?'':['decision','product','location'].includes(line.open)?tr('Bitte wählen'):[line.decision==='store'?tr('In den Vorrat'):tr('Nur gekauft'),line.product?.name,line.location?.name].filter(Boolean).join(', ');};
     if(before.list.name!==after.list.name)target.append(node('p',_householdText_shopping_checkout_js("Listenname: ")+before.list.name+' → '+after.list.name));
     if(before.list.store_id!==after.list.store_id)target.append(node('p',_householdText_shopping_checkout_js("Die Geschäftszuteilung der Liste wurde geändert. Aktuelle Preise prüfen.")));
     for(const old of before.items)if(!newItems.has(old.id))target.append(node('p',_householdText_shopping_checkout_js("Entfernt: ")+old.name+(_householdText_shopping_checkout_js(". Diese Position wird nicht abgeschlossen."))));
@@ -468,9 +479,13 @@ if(typeof document!=='undefined')(() => {
   const known=result=>Number(result.pantry_generation)===(pantry?Number(root.dataset.pantryGeneration):0)?result.suggestions||{}:{};
   function install(result,quiet){
     // The open form goes home first: the new comparison may no longer hold its item.
-    if(!quiet)closeForm();
+    if(!quiet){closeForm();allBought.hidden=true;}
+    // Suggestions that could not be read again stay as they were, and with them what they filled in.
+    if(source&&result.suggestions_unavailable){const {suggestions,pantry_generation,suggestions_unavailable}=source;Object.assign(result,{suggestions,pantry_generation,suggestions_unavailable});}
     if(!source)seen=result;else if(!quiet)seen=source;
     source=result;items=new Map(result.items.map(item=>[item.id,item]));hints=known(result);
+    // An own tick is no news, and neither is the suggestion that came with it.
+    for(const row of rows.values())if(row.ticked){row.ticked=false;(seen.suggestions??={})[row.id]=hints[row.id];}
     const arrange=()=>{
       for(const [id,row] of rows)if(!items.has(id)){
         const held=row.element.contains(document.activeElement);if(opened===row){opened=null;$('#checkout-form-home').append(form);}
