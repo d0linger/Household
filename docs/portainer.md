@@ -94,8 +94,11 @@ stack. If you still use `.local/secrets`, follow the
 Plan a separate PostgreSQL major-version upgrade before using this stack with
 data from an earlier PostgreSQL major version.
 
-1. On the existing release, take a backup and run its restore check. Save the
-   current stack configuration, variables and image digest for rollback.
+1. On the existing release, take a backup and run its restore check. Put a copy
+   of it aside, because Household keeps only the newest of several backups from
+   one day: download the file under **Settings → Backup**, or copy the backup
+   volume if you use Restic snapshots. Save the current stack configuration,
+   variables and image digest for rollback.
 2. Confirm the actual Docker volume names in the existing containers' mounts.
    The default names are `<stack>_postgres`, `<stack>_uploads`,
    `<stack>_backups` and `<stack>_backup_work`. Update a Portainer-managed
