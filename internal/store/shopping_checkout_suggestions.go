@@ -316,7 +316,11 @@ func (g *checkoutGuide) suggest(ctx context.Context, wants []*checkoutWant, shop
 
 // planned finds the pantry product behind positions a meal plan created. A need
 // that waits for a review or belongs to replaced module data does not count, and
-// with a replacement something else was bought than the plan asked for.
+// with a replacement something else was bought than the plan asked for. Neither
+// does a position count whose name or variant somebody changed since the planner
+// last wrote or accepted it: its receipt says what the position stood for then.
+// A receipt holds up to 500 positions, so both parts are materialized. Without
+// that PostgreSQL may take the same receipt apart again for every need.
 func (g *checkoutGuide) planned(ctx context.Context, wants []*checkoutWant, shopping int64, stored map[string][]checkoutPurchase) error {
 	byItem := make(map[string]*checkoutWant, len(wants))
 	items := make([]string, 0, len(wants))
@@ -327,19 +331,27 @@ func (g *checkoutGuide) planned(ctx context.Context, wants []*checkoutWant, shop
 		}
 	}
 	return g.read(ctx, func(rows pgx.Rows) error {
-		var item, product string
-		if err := rows.Scan(&item, &product); err != nil {
+		var item, product, name, variant string
+		if err := rows.Scan(&item, &product, &name, &variant); err != nil {
 			return err
 		}
-		if want := byItem[item]; want != nil {
+		if want := byItem[item]; want != nil && want.name == checkoutName(name) && want.product == variant {
 			want.planned = product
 			stored[product] = nil
 		}
 		return nil
-	}, `SELECT r.item_id::text,r.product_id::text FROM core.planning_purchase_requirements r
+	}, `WITH needs AS MATERIALIZED (
+ SELECT r.id::text need,r.item_id::text item,r.product_id::text product,r.last_sync_operation_id operation
+ FROM core.planning_purchase_requirements r
  JOIN pantry.products p ON p.household_id=r.household_id AND p.id=r.product_id AND p.archived_at IS NULL
  WHERE r.household_id=$1 AND r.item_id=ANY($2::uuid[]) AND r.active AND r.review_reason=''
- AND r.shopping_generation=$3 AND r.pantry_generation=$4`, g.id.HouseholdID, items, shopping, g.pantry)
+ AND r.shopping_generation=$3 AND r.pantry_generation=$4),
+ written AS MATERIALIZED (
+ SELECT w.operation_id operation,s->>'requirement_id' need,
+ coalesce(s#>>'{item_after,name}','') name,coalesce(s#>>'{item_after,product_id}','') variant
+ FROM shopping.planning_purchase_receipts w CROSS JOIN LATERAL jsonb_array_elements(w.snapshot->'sources') s
+ WHERE w.household_id=$1 AND w.operation_id IN(SELECT operation FROM needs))
+ SELECT n.item,n.product,w.name,w.variant FROM needs n JOIN written w USING(operation,need)`, g.id.HouseholdID, items, shopping, g.pantry)
 }
 
 type checkoutHistory struct {

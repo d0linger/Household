@@ -492,8 +492,12 @@ if(typeof document!=='undefined')(() => {
   function install(result,quiet){
     // The open form goes home first: the new comparison may no longer hold its item.
     if(!quiet){closeForm();allBought.hidden=true;}
-    // Suggestions that could not be read again stay as they were, and with them what they filled in.
-    if(source&&result.suggestions_unavailable){const {suggestions,pantry_generation,suggestions_unavailable}=source;Object.assign(result,{suggestions,pantry_generation,suggestions_unavailable,kept:true});}
+    // Suggestions that could not be read again stay as they were, and with them what they filled in. Only an item that has
+    // another name, product or replacement now has lost its own: that one spoke for something else.
+    if(source&&result.suggestions_unavailable){
+      const {suggestions={},pantry_generation,suggestions_unavailable}=source,same=item=>['name','product_id','replacement_product_id'].every(key=>items.get(item.id)?.[key]===item[key]);
+      Object.assign(result,{suggestions:Object.fromEntries(result.items.filter(same).map(item=>[item.id,suggestions[item.id]])),pantry_generation,suggestions_unavailable,kept:true});
+    }
     if(!source)seen=result;else if(!quiet)seen=source;
     source=result;items=new Map(result.items.map(item=>[item.id,item]));hints=known(result);
     // An own tick is no news, and neither is the suggestion that came with it.
@@ -577,7 +581,8 @@ if(typeof document!=='undefined')(() => {
   // stored request (same URL, key and body) is sent again, never one rebuilt from the form.
   function lockConfirm(on){for(const element of confirmForm.elements)element.disabled=on;$('#checkout-refresh').disabled=on;}
   async function sendPending(){
-    const sent=pending;if(busy||!sent)return false;busy=true;lockConfirm(true);
+    // A comparison still being read would take the slip away, and with it the repeat after an unclear answer.
+    const sent=pending;if(busy||!sent)return false;busy=true;stopLoad();lockConfirm(true);
     // A success answer counts only once its view is built (completedView). One that cannot be read is unclear, since the
     // purchase may be saved: the reviewed form, the stored request and its key stay for the same repeat.
     // The server answers within 30 seconds or not at all.

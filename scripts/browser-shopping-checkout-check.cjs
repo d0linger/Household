@@ -197,8 +197,11 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   // submission, whose write permission and module generation are checked before the saved answer is looked up. The
   // review stays locked until the current checkout is read, and a read that finds it still open releases the review.
   let neverKey='';const neverOnce=route=>{if(route.request().method()==='POST'&&!neverKey){neverKey=route.request().headers()['idempotency-key'];return;}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',neverOnce);
-  // Its answer never comes, and the page does not wait for it forever.
-  const neverSlip=page.locator('#checkout-review .slip-unclear');await impatient(async()=>{await confirm();await neverSlip.waitFor();});await page.unroute('**/api/v1/shopping/lists/*/checkout',neverOnce);
+  // Its answer never comes, and the page does not wait for it forever. A reload of the comparison is still at its last read then.
+  const neverSlip=page.locator('#checkout-review .slip-unclear');
+  {const read=await holding('**/api/v1/m/shopping/lists/*/attachments');await page.locator('#checkout-refresh').click();await read.asked();await impatient(async()=>{await confirm();await neverSlip.waitFor();});read.free();await read.end();
+   same([await slip.isVisible(),await neverSlip.isVisible(),await editor.isVisible(),await page.locator('#checkout-refresh').isDisabled()],[true,true,false,true],'A comparison that was still being read when the purchase was sent does not take the slip and its repeat away');}
+  await page.unroute('**/api/v1/shopping/lists/*/checkout',neverOnce);
   let refusedKey='';const refuseOnce=route=>{if(route.request().method()==='POST'&&!refusedKey){refusedKey=route.request().headers()['idempotency-key'];return route.fulfill({status:403,contentType:'application/json',body:'{"error":"Keine Berechtigung."}'});}return route.continue();};await page.route('**/api/v1/shopping/lists/*/checkout',refuseOnce);
   const refused=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='POST'&&response.status()===403);await neverSlip.getByRole('button',{name:'Gleiche Übermittlung wiederholen',exact:true}).click();await refused;
   await page.waitForFunction(()=>!document.querySelector('#checkout-review .slip-unclear'));await page.unroute('**/api/v1/shopping/lists/*/checkout',refuseOnce);
@@ -375,6 +378,11 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const day=page.locator('[name=received_on]'),proposed=await day.inputValue();await day.fill('2026-12-24');same(await leaving(),[1,true],'So does a date of the purchase that is the only entry');
   page.once('dialog',dialog=>dialog.accept());await page.evaluate(()=>{location.href='/today';});await page.waitForURL('**/today');await page.goBack();await loaded();
   same([await day.inputValue(),(await leaving())[0]],[proposed,0],'Coming back starts with the day the page proposes, which is no entry');await page.waitForURL('**/today');await stop();
+  // Somebody else can make an item something else just when the suggestions cannot be read.
+  {const other={[soap.id]:{name:name('Kernseife')},[added.id]:{product_id:packed.id},[twine.id]:{replacement_product_id:packed.id}};let later=false;
+   stop=await pretend(body=>{invented(body);for(const id of [nails.id,...Object.keys(other)]){const item=body.items.find(item=>item.id===id);item.checked_at??=body.today+'T12:00:00Z';body.suggestions[id]=body.suggestions[nails.id];if(later)Object.assign(item,other[id]);}if(later){body.suggestions_unavailable=true;delete body.suggestions;delete body.pantry_generation;}});
+   const led=async()=>{const texts=[];for(const item of [nails,soap,added,twine])texts.push((await row(item).innerText()).includes(location.name));return texts;},first=await led();later=true;await reloaded();
+   same([first,await led()],[[true,true,true,true],[true,false,false,false]],'A suggestion that cannot be read again leaves an item that has another name, product or replacement now');await stop();}
   stop=await pretend(body=>{body.pantry_generation=0;body.suggestions={};},text=>text.replace(/data-pantry-generation="[^"]*"/,'data-pantry-generation=""').replace('data-pantry-enabled="true"','data-pantry-enabled="false"'));
   same([await group('open'),await group('filled'),(await row(nails).innerText()).includes('Nur gekauft')],[[],[added.id,nails.id,soap.id],true],'Without the pantry module only the amount matters');await calm();await change(nails).click();same(await row(nails).getByRole('group').getByRole('button').allTextContents(),['Nur gekauft','Nicht gekauft'],'Without the pantry module nothing can be stored');await stop();
   stop=await pretend(()=>{},text=>text.replace('data-can-write="true"','data-can-write="false"'));same([await message.innerText(),await editor.isVisible()],['Zum Abschließen ist eine Schreibberechtigung erforderlich.',false],'A reader sees no controls');await stop();

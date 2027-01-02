@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -329,6 +330,84 @@ func TestShoppingCheckoutSuggestionsFollowAnActiveMealPlanNeed(t *testing.T) {
 	if s, found := suggestion(); !found || s.Source != "name" || s.Decision != "no_stock" {
 		t.Errorf("archived planned product: suggested %+v", s)
 	}
+}
+
+// The planner itself writes and accepts the position here, so the test also proves
+// that the receipt it leaves is the one the suggestion is compared with.
+func TestShoppingCheckoutSuggestionsNeedThePositionThePlanWrote(t *testing.T) {
+	f, pid, mid, cid, _, product := planningBindingFixture(t)
+	bindPlanningIngredients(t, f, pid, mid, cid, product)
+	created, _ := auditCreate(t, f, "shopping", "lists", store.Record{"name": "Planned purchase"})
+	variant, _ := auditCreate(t, f, "shopping", "products", store.Record{"name": "Something else", "pack_quantity": "1", "pack_unit": "kg"})
+	list, selected := store.String(created["id"]), []store.PlanningPurchaseSelection{{PlanID: pid, MealIDs: []string{mid}}}
+	m, _ := f.app.Store.Module("shopping")
+	e, _ := m.Entity("items")
+	sync := func(in store.PlanningPurchaseInput) {
+		t.Helper()
+		if _, err := f.app.Store.SyncPlanningPurchases(f.ctx, f.identity, value.UUID(), value.UUID(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	position := func() store.Record {
+		t.Helper()
+		return guidedPreview(t, f, f.identity, list)["items"].([]store.Record)[0]
+	}
+	edit := func(change store.Record) {
+		t.Helper()
+		item := position()
+		if _, err := f.app.Store.Write(f.ctx, f.identity, m, e, store.String(item["id"]), value.UUID(), value.UUID(), auditMutation(t, f, "shopping", change, store.Int(item["version"]))); err != nil {
+			t.Fatal(change, err)
+		}
+	}
+	tick := func(checked bool) {
+		t.Helper()
+		guidedAction(t, f, "shopping", "items", position(), "check", store.Record{"checked": checked})
+	}
+	expect := func(state string, planned bool) {
+		t.Helper()
+		preview := guidedPreview(t, f, f.identity, list)
+		if preview["suggestions_unavailable"] != nil {
+			t.Fatal(state, "suggestions failed")
+		}
+		s, found := preview["suggestions"].(map[string]store.CheckoutSuggestion)[store.String(position()["id"])]
+		if found != planned || planned && (s.Source != "plan" || s.Product == nil || s.Product.ID != store.String(product["id"])) {
+			t.Errorf("%s: suggested %+v, planned %t", state, s, planned)
+		}
+	}
+	in, _ := reviewedPurchaseInput(t, f, selected, list)
+	sync(in)
+	name := store.String(position()["name"])
+	tick(true)
+	expect("as the plan wrote it", true)
+	for _, step := range []struct {
+		state   string
+		change  store.Record
+		planned bool
+	}{
+		{"another amount and note", store.Record{"quantity": "3", "note": "The large one"}, true},
+		{"another spelling of the same name", store.Record{"name": " " + strings.ToUpper(name)}, true},
+		{"another name", store.Record{"name": "Something else"}, false},
+		{"the name it had", store.Record{"name": name}, true},
+		{"a variant chosen by hand", store.Record{"product_id": variant["id"]}, false},
+		{"no variant anymore", store.Record{"product_id": nil}, true},
+	} {
+		edit(step.change)
+		expect(step.state, step.planned)
+	}
+	// Accepting the changed position in the planner says that it still covers the need.
+	edit(store.Record{"name": "Something else", "product_id": variant["id"]})
+	expect("changed for good", false)
+	tick(false)
+	_, blocked := reviewedPurchaseInput(t, f, selected, list)
+	in, reviewed := reviewedPurchaseDecisionInput(t, f, selected, purchaseDecisions(t, blocked), list)
+	if blocked.Ready || !reviewed.Ready {
+		t.Fatal("the planner did not ask about the changed position", blocked, reviewed)
+	}
+	sync(in)
+	tick(true)
+	expect("accepted in the planner", true)
+	edit(store.Record{"name": name, "product_id": nil})
+	expect("changed again after that", false)
 }
 
 func TestShoppingCheckoutOrderMatchesTheListPage(t *testing.T) {
