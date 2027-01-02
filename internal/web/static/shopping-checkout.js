@@ -215,8 +215,8 @@ if(typeof document!=='undefined')(() => {
   }
   function update(row){paint(row);if(opened===row)paintForm();refresh();}
   function refresh(){
-    const open=shown().filter(needs),here=open.filter(row=>row.home==='open').length;
-    $('#checkout-open-count').textContent=here?tr('Noch %s offen',here):tr('Alles ergänzt');
+    const open=shown().filter(needs);
+    $('#checkout-open-count').textContent=open.length?tr('Noch %s offen',open.length):tr('Alles ergänzt');
     // "Alle nur gekauft" leaves its space behind until the rows are sorted anew. Otherwise they would move up under the finger.
     const few=undecided().length<2;if(!few)allBought.hidden=false;allBought.classList.toggle('is-spent',few);
     next.textContent=open.length?tr('Zur nächsten offenen Angabe (noch %s)',open.length):tr('Weiter zum Prüfzettel');next.classList.toggle('primary',!open.length);
