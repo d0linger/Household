@@ -4877,7 +4877,12 @@ Its second review, at f7a4f69, was about repeating the steps and going back, and
 - After going back, the next update would have built a new image and started the old one. `HOUSEHOLD_IMAGE` is now set at every update, and the second step stops first if Compose would start another image. That also covers the fifth point, a variable exported in the shell.
 - Going back needs `docker compose up -d` after the change in `.env`.
 
-Both steps were then run, taken from the README, against a disposable Compose project with stand-in images: the first update, a repeated first step, a build that was not started, a forgotten `.env`, an exported variable and the way back. Only the image names, `git pull` and the build command were replaced. They were not run as a whole against a Household installation.
+Its third review, at 46844e0, found two points about the way back:
+
+- A later backup from the same day replaces the one taken before the update, because the retention keeps only the newest of each day. The scheduled backup can do that as well. The README, the installation and Portainer guides and the operations manual now say to put a copy aside and how.
+- A variable exported in the shell wins over `.env` when going back, too. Going back has commands of its own now. Like those for building and starting, they clear the variable and stop first if Compose would start another image. After a failed attempt only building and starting is repeated, because the first step works with the image that runs at that moment.
+
+All three steps were then run, taken from the README, against a disposable Compose project with stand-in images: the first update, a repeated first step, a build that failed, one that was not started, the second step repeated alone, and the way back, each start also with a forgotten `.env` and with an exported variable. Only the image names, `git pull` and the build command were replaced. They were not run as a whole against a Household installation.
 
 ## Werkbank redesign: round 59, push device removal and the full browser suite (2026-12-30)
 

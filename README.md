@@ -321,8 +321,11 @@ with the one of the release you are installing; otherwise these commands keep th
 old version. Migrations run automatically at start. They are embedded,
 checksum-checked, forward-only and versioned per schema.
 
-- Read the release notes first and keep the last verified backup until the new
-  version runs. To control updates exactly, pin the image by digest:
+- Read the release notes first. Put a copy of the last verified backup aside until the new
+  version has proved itself, because Household keeps only the newest of several backups from
+  one day: download the file under **Settings → Backup**, or copy the `backups` volume if
+  you use Restic snapshots.
+- To control updates exactly, pin the image by digest:
   `HOUSEHOLD_IMAGE=ghcr.io/d0linger/household@sha256:…`.
 - Update `app` and `backup` together, as the commands above do. They share the lock that
   keeps uploaded files in place while a backup copies them, and an older `backup` beside
@@ -413,14 +416,15 @@ running app.
 
 This runs your own build of a branch instead of the published image. Run everything in the
 checkout that holds `.env`. Compose names containers and volumes after the folder, so a
-checkout under another folder name starts a second, empty installation.
+checkout under another folder name starts a second, empty installation. A setting exported
+in your shell wins over `.env`, so the commands below clear `HOUSEHOLD_IMAGE` there.
 
 Read [Upgrades](#upgrades) first. If the new version needs incompatible maintenance, follow
 the procedure named there instead: here the app keeps running after the backup, and a
 restore would lose what is saved meanwhile.
 
-First keep the image that runs now under a tag of its own, back up with it and prove that
-the backup restores:
+**Keep what runs now.** Give the running image a tag of its own, back up with it and prove
+that the backup restores:
 
 ```sh
 running=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)") &&
@@ -431,10 +435,13 @@ HOUSEHOLD_IMAGE=$before docker compose run --rm --no-deps backup restore-check l
 echo "Way back: $before"
 ```
 
-Go on only if the last line appears. Set `HOUSEHOLD_IMAGE=household:local` in `.env`, then
-build and start:
+Go on only if the last line appears. Then put a copy of this backup aside, as described
+under [Upgrades](#upgrades).
+
+**Build and start.** Set `HOUSEHOLD_IMAGE=household:local` in `.env`, then:
 
 ```sh
+unset HOUSEHOLD_IMAGE
 docker compose config --images | grep -x household:local &&
 git pull --ff-only &&
 docker build --target ocr --build-arg HOUSEHOLD_COMMIT=$(git rev-parse HEAD) -t household:local . &&
@@ -442,20 +449,29 @@ docker compose up -d &&
 docker compose exec app household healthcheck
 ```
 
-Each `&&` stops at the first command that fails. The first line of the second step fails when
-Compose would start another image, because `.env` names one or a `HOUSEHOLD_IMAGE` exported
-in your shell overrides it. The health check reports the app as unavailable until the
-migrations and its first self-check are through; repeat it on its own after a few seconds.
+Each `&&` stops at the first command that fails; the first one does while `.env` names
+another image. The health check reports the app as unavailable until the migrations and its
+first self-check are through; repeat it on its own after a few seconds.
 
-Database, uploads and backups live in named volumes, and nothing else in `.env` changes. You
-can repeat both steps after a failed attempt: the first one always uses the image that runs at
-that moment, and the tag contains its ID, so it never ends up on another image.
+After a failed attempt, repeat only this step. The one before it works with the image that
+runs at that moment, and that is the new one as soon as it has started.
 
-To go back, set `HOUSEHOLD_IMAGE` in `.env` to the tag from before your first attempt
-(`docker image ls household` lists them) and run `docker compose up -d`. Migrations run at
-start, and an older image may not accept the newer database: see [Upgrades](#upgrades). A page
-that is already open keeps the old interface until you reload it. "Load now" in the update
-notice also renews the parts the browser keeps for offline use.
+**Go back.** Set `HOUSEHOLD_IMAGE` in `.env` to the tag that the first step printed
+(`docker image ls household` lists them), then:
+
+```sh
+unset HOUSEHOLD_IMAGE
+docker compose config --images | grep household:before- &&
+docker compose up -d
+```
+
+If the pull changed `compose.yaml`, go back to its earlier version as well. Migrations run
+at start, and an older image may not accept the newer database. Then you need the backup
+too: see [Upgrades](#upgrades).
+
+Database, uploads and backups live in named volumes, and nothing else in `.env` changes. A
+page that is already open keeps the old interface until you reload it. "Load now" in the
+update notice also renews the parts the browser keeps for offline use.
 
 ### CI and releases
 
