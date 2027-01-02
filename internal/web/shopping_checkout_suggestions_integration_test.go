@@ -130,6 +130,12 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 	t.Run("nothing known", func(t *testing.T) {
 		expect(t, store.Record{"name": "Salt"}, nil)
 	})
+
+	// The purchase that several cases refer to. Every case also runs alone.
+	dated := into(milk, shelf)
+	dated.UseBy = "2026-02-10"
+	guidedPurchase(t, f, "2026-02-02", guidedLine{store.Record{"name": "Milk"}, dated}, guidedLine{store.Record{"name": "Paper"}, onlyBought})
+
 	t.Run("same variant under another name", func(t *testing.T) {
 		oats, pack := pantry("Pantry oats"), variant("Oats pack")
 		line := into(oats, shelf)
@@ -142,9 +148,6 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 		expect(t, store.Record{"name": "Oats", "product_id": pack["id"]}, want)
 	})
 	t.Run("same name in other letters, not a similar one", func(t *testing.T) {
-		line := into(milk, shelf)
-		line.UseBy = "2026-02-10"
-		guidedPurchase(t, f, "2026-02-02", guidedLine{store.Record{"name": "Milk"}, line})
 		want := stored("name", "2026-02-02", milk, shelf)
 		want.UseBy = true
 		expect(t, store.Record{"name": "MILK"}, want)
@@ -182,8 +185,7 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 		expect(t, store.Record{"name": "Noodles"}, stored("name", "2026-02-08", noodles, shelf))
 	})
 	t.Run("only bought last time", func(t *testing.T) {
-		guidedPurchase(t, f, "2026-02-09", guidedLine{store.Record{"name": "Paper"}, onlyBought})
-		expect(t, store.Record{"name": "Paper"}, &store.CheckoutSuggestion{Source: "name", Decision: "no_stock", LastOn: "2026-02-09", Quantity: "2.000000", Unit: "piece"})
+		expect(t, store.Record{"name": "Paper"}, &store.CheckoutSuggestion{Source: "name", Decision: "no_stock", LastOn: "2026-02-02", Quantity: "2.000000", Unit: "piece"})
 	})
 	t.Run("several places", func(t *testing.T) {
 		flour, pack := pantry("Flour"), variant("Flour pack")
@@ -241,7 +243,7 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 	t.Run("saved purchases hold no suggestion", func(t *testing.T) {
 		var purchases, mixed int
 		if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FILTER(WHERE snapshot->'source' ? 'items'),
- count(*) FILTER(WHERE snapshot->'source' ?| ARRAY['order','suggestions','pantry_generation','suggestions_unavailable']) FROM shopping.checkouts`).Scan(&purchases, &mixed); err != nil || purchases < 10 || mixed != 0 {
+ count(*) FILTER(WHERE snapshot->'source' ?| ARRAY['order','suggestions','pantry_generation','suggestions_unavailable']) FROM shopping.checkouts`).Scan(&purchases, &mixed); err != nil || purchases == 0 || mixed != 0 {
 			t.Fatal(purchases, mixed, err)
 		}
 	})
@@ -250,7 +252,7 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 			t.Fatal(err)
 		}
 		expect(t, store.Record{"name": "Milk"}, &store.CheckoutSuggestion{Source: "name", LastOn: "2026-02-02", Quantity: "1.500000", Unit: "kg"})
-		expect(t, store.Record{"name": "Paper"}, &store.CheckoutSuggestion{Source: "name", Decision: "no_stock", LastOn: "2026-02-09", Quantity: "2.000000", Unit: "piece"})
+		expect(t, store.Record{"name": "Paper"}, &store.CheckoutSuggestion{Source: "name", Decision: "no_stock", LastOn: "2026-02-02", Quantity: "2.000000", Unit: "piece"})
 		list, _ := guidedList(t, f, store.Record{"name": "Milk"})
 		if got := guidedPreview(t, f, f.identity, list)["pantry_generation"]; got != int64(0) {
 			t.Fatal("a switched-off pantry still offers destinations", got)

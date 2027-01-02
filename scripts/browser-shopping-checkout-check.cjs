@@ -65,17 +65,19 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const calm=()=>page.waitForTimeout(450);
   // How far a field moves while somebody types these values in it.
   const moved=async(input,...values)=>{const top=()=>input.evaluate(el=>el.getBoundingClientRect().top),shifts=[];await input.focus();const before=await top();for(const value of values){await input.fill(value);shifts.push(Math.round(await top()-before));}return shifts;};
+  // An answer counts once the page has dealt with it, not when it arrives.
+  const dealt=async answer=>{await (await answer)?.finished();await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve)));};
   // Holds the first read of an address, or what else `method` names, until the check lets it go, so that no step depends
   // on the speed of the machine.
   // `end` waits until the page has dealt with the answer, or with its own end of the request.
   const comparisonURL='**/api/v1/shopping/lists/*/checkout',holding=async(url,answer=route=>route.continue(),method='GET')=>{
-   let count=0,free,settled;const handler=async route=>{const held=route.request();if(held.method()!==method||count++)return route.fallback();await new Promise(resolve=>{free=resolve;});settled=held.response().then(response=>response?.finished());await answer(route).catch(()=>{});};await page.route(url,handler);
-   return {count:()=>count,asked:async()=>{for(let wait=0;!free;wait++){if(wait>500)throw Error('Nothing was asked of '+url);await page.waitForTimeout(20);}},free:()=>free(),end:async()=>{await page.unroute(url,handler);await settled;await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve)));}};
+   let count=0,free,settled;const handler=async route=>{const held=route.request();if(held.method()!==method||count++)return route.fallback();await new Promise(resolve=>{free=resolve;});settled=held.response();await answer(route).catch(()=>{});};await page.route(url,handler);
+   return {count:()=>count,asked:async()=>{for(let wait=0;!free;wait++){if(wait>500)throw Error('Nothing was asked of '+url);await page.waitForTimeout(20);}},free:()=>free(),end:async()=>{await page.unroute(url,handler);await dealt(settled);}};
   };
   // The page's own time limits are native and follow no simulated clock, so they are shortened for a while.
   const impatient=async action=>{await page.evaluate(()=>{const limit=AbortSignal.timeout;AbortSignal.timeout=()=>limit.call(AbortSignal,200);window.patient=()=>{AbortSignal.timeout=limit;};});await action();await page.evaluate(()=>patient());};
   // A tick is confirmed once the quiet read after it has arrived as well.
-  const ticked=async action=>{const read=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='GET');await action();await read;await calm();};
+  const ticked=async action=>{const read=page.waitForResponse(response=>response.url().endsWith('/checkout')&&response.request().method()==='GET');await action();await dealt(read);await calm();};
   async function capture(name){await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);});const file=path.join(output,name+'.png');await page.screenshot({path:file,fullPage:true,animations:'disabled'});report.screenshots.push(file);const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();report.accessibility.push({name,violations:result.violations});must(!result.violations.length,'Accessibility '+name+(result.violations.length?': '+JSON.stringify(result.violations.map(v=>[v.id,v.nodes.map(n=>n.target)])):''));}
 
   await page.goto(base+'/m/shopping/lists/'+list.id);
@@ -349,12 +351,13 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const overtaken=async(ask,text)=>{
    const old=current,late=await holding(productURL,route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(old)}));await ask(late);
    current=await api('/api/v1/m/pantry/products/'+product.id,{method:'PATCH',body:{data:{low_stock_threshold:String(old.version)},version:old.version,generation:pantryGeneration}});
-   const place=await holding(placeURL),fresh=page.waitForResponse(response=>response.url().endsWith(product.id)&&response.request().method()==='GET');await calm();await next.click();await fresh;await place.asked();late.free();await late.end();place.free();await slip.waitFor();await place.end();
+   const place=await holding(placeURL),fresh=page.waitForResponse(response=>response.url().endsWith(product.id)&&response.request().method()==='GET');await calm();await next.click();await dealt(fresh);await place.asked();late.free();await late.end();place.free();await slip.waitFor();await place.end();
    same([current.version>old.version,(await wouldSend()).product_version],[true,current.version],text);};
   await overtaken(async late=>{await calm();await change(nails).click();await calm();await productField.selectOption('');await productField.selectOption(product.id);await late.asked();},'A late answer to the choice of a product does not replace what was read after it');
   await overtaken(async late=>{const refused=await refusing(placeURL);await calm();await next.click();await late.asked();await refused.asked();refused.free();await lineError.getByText('Prüfverbindung unterbrochen').waitFor();await idle();await refused.end();},'Neither does one from a way to the slip that failed');
   // Leaving asks first while something is entered.
-  const leaving=async()=>{let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();};page.once('dialog',leave);await page.evaluate(()=>{location.href='/today';});await page.waitForTimeout(300);page.off('dialog',leave);return [asked,page.url()===checkoutURL(quick)];};
+  const leaving=async()=>{let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();},end=page.waitForURL('**/today').catch(()=>{});page.once('dialog',leave);// "No" cancels the navigation, which ends the wait too.
+   await page.evaluate(()=>{location.href='/today';});await end;page.off('dialog',leave);return [asked,page.url()===checkoutURL(quick)];};
   same(await leaving(),[1,true],'Leaving the page with unsaved entries asks first');
 
   // What the server cannot say is said plainly. The answers below are made up in the browser, nothing is written.
