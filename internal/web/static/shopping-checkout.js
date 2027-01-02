@@ -121,6 +121,8 @@ if(typeof document!=='undefined')(() => {
   function say(text,focus=false){$('#checkout-message').textContent=text;if(focus)$('#checkout-message').focus();}
   const announce=text=>{$('#checkout-live').textContent=text;};
   async function request(path,options={}){const response=await fetch(path,{...options,headers:{Accept:'application/json',...options.headers}});const data=await response.json().catch(()=>null);if(!data){const error=Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));if(!response.ok)error.status=response.status;throw error;}if(!response.ok){const error=Error(data.error||_householdText_shopping_checkout_js("Vorgang konnte nicht bestätigt werden."));error.status=response.status;throw error;}return data;}
+  // What is said when the present state could not be read. Without an answer the browser's own words would help nobody.
+  const unread=error=>(error.status?error.message:tr('Der aktuelle Stand konnte nicht geladen werden.'))+_householdText_shopping_checkout_js(" Deine Eingaben bleiben erhalten.");
   const sending=(key,body)=>({method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content,'Idempotency-Key':key},body});
   // Ticks and reads under way. The way to the review slip waits for them.
   const activity=new Set(),track=promise=>{const end=()=>activity.delete(promise);activity.add(promise);promise.then(end,end);return promise;};
@@ -307,8 +309,8 @@ if(typeof document!=='undefined')(() => {
     void destination(key,id).then(record=>{const chosen=row.entered[key];if(chosen?.id===id&&!chosen.version&&items.has(row.id)){row.entered[key]=record;steady(()=>update(row));}},()=>{});
   }
   async function destination(key,id){
-    const record=await request('/api/v1/m/pantry/'+key+'s/'+id);
-    if(record.archived_at)throw Error(_householdText_shopping_checkout_js("Produkt oder Lagerort ist archiviert. Aktive Auswahl treffen."));
+    const record=await request('/api/v1/m/pantry/'+key+'s/'+id,{signal:AbortSignal.timeout(20000)});
+    if(record.archived_at)throw Object.assign(Error(_householdText_shopping_checkout_js("Produkt oder Lagerort ist archiviert. Aktive Auswahl treffen.")),{status:409});
     return {id,name:record.name,unit_code:record.unit_code,integer_quantities:Boolean(record.integer_quantities),version:record.version};
   }
 
@@ -386,15 +388,20 @@ if(typeof document!=='undefined')(() => {
   function complain(text,field=''){lineError.textContent=text;lineError.dataset.field=field;lineError.hidden=false;paintForm();}
   function fail(row,text){if(opened!==row)openForm(row);complain(text);lineError.focus();}
   async function confirmDestinations(){
-    const chosen=new Map();
-    for(const row of shown())if(row.line.decision==='store')for(const key of ['product','location'])if(row.entered[key]){
-      const name=key+row.entered[key].id;if(!chosen.has(name))chosen.set(name,{key,id:row.entered[key].id,rows:[]});chosen.get(name).rows.push(row);
+    const chosen=new Map(),own=turn;
+    for(const row of shown())if(row.line.decision==='store')for(const key of ['product','location']){
+      // A suggestion is as new as the comparison it came with, unless it was kept from an earlier one.
+      const known=row.entered[key]||source.kept&&row.line[key];if(!known)continue;
+      const name=key+known.id;if(!chosen.has(name))chosen.set(name,{key,id:known.id,rows:[]});chosen.get(name).rows.push(row);
     }
     const waiting=[...chosen.values()];
     await Promise.all(Array.from({length:6},async()=>{
       for(let one=waiting.shift();one;one=waiting.shift()){
-        const {key,id,rows:users}=one,record=await destination(key,id).catch(error=>{error.row=users[0];throw error;});
-        for(const row of users)if(row.entered[key]?.id===id)row.entered[key]=record;
+        // A refusal belongs to the row. Without an answer nothing is known about the product or the place itself.
+        const {key,id,rows:users}=one,record=await destination(key,id).catch(error=>{waiting.length=0;throw error.status?Object.assign(error,{row:users[0]}):Error(unread(error));});
+        // After a failure the next press starts over. What is still on its way from this one is older then.
+        if(own!==turn)return;
+        for(const row of users){const known=row.entered[key]||hints[row.id]?.[key];if(known?.id===id)Object.assign(known,record);}
       }
     }));
   }
@@ -486,7 +493,7 @@ if(typeof document!=='undefined')(() => {
     // The open form goes home first: the new comparison may no longer hold its item.
     if(!quiet){closeForm();allBought.hidden=true;}
     // Suggestions that could not be read again stay as they were, and with them what they filled in.
-    if(source&&result.suggestions_unavailable){const {suggestions,pantry_generation,suggestions_unavailable}=source;Object.assign(result,{suggestions,pantry_generation,suggestions_unavailable});}
+    if(source&&result.suggestions_unavailable){const {suggestions,pantry_generation,suggestions_unavailable}=source;Object.assign(result,{suggestions,pantry_generation,suggestions_unavailable,kept:true});}
     if(!source)seen=result;else if(!quiet)seen=source;
     source=result;items=new Map(result.items.map(item=>[item.id,item]));hints=known(result);
     // An own tick is no news, and neither is the suggestion that came with it.
@@ -538,9 +545,8 @@ if(typeof document!=='undefined')(() => {
       if(reread){reread=false;lockConfirm(false);}
       return true;
     }catch(error){
-      const text=(error.status?error.message:tr('Der aktuelle Stand konnte nicht geladen werden.'))+_householdText_shopping_checkout_js(" Deine Eingaben bleiben erhalten.");
       if(own!==turn)return null;
-      if(quiet)steady(()=>say(text));else say(text,true);return false;
+      if(quiet)steady(()=>say(unread(error)));else say(unread(error),true);return false;
     }
     finally{clearTimeout(limit);if(own===turn)$('#checkout-refresh').disabled=false;}
   }
@@ -574,7 +580,8 @@ if(typeof document!=='undefined')(() => {
     const sent=pending;if(busy||!sent)return false;busy=true;lockConfirm(true);
     // A success answer counts only once its view is built (completedView). One that cannot be read is unclear, since the
     // purchase may be saved: the reviewed form, the stored request and its key stay for the same repeat.
-    try{const result=await request(sent.url,sending(sent.key,sent.signature)),view=completedView(result);unclear=false;pending=null;completed(view);return true;}
+    // The server answers within 30 seconds or not at all.
+    try{const result=await request(sent.url,{...sending(sent.key,sent.signature),signal:AbortSignal.timeout(40000)}),view=completedView(result);unclear=false;pending=null;completed(view);return true;}
     catch(error){
       // Once an answer was lost, a failed retry settles nothing either: the slip and the lock stay until a definite answer.
       const outcome=error.unreadable?'unclear':globalThis.HouseholdPending?.outcome(error);
@@ -589,7 +596,7 @@ if(typeof document!=='undefined')(() => {
   }
   // All entries live in this page only. Leaving asks first while one of them, a tick or the purchase itself is not settled.
   addEventListener('beforeunload',event=>{
-    const {receipt_id,receipt_total,received_on}=confirmForm.elements,entered=receipt_id.value||receipt_total.value||received_on.value&&received_on.value!==source.today||[...rows.values()].some(row=>row.write||Object.keys(row.entered).length);
+    const {receipt_id,receipt_total,received_on}=confirmForm.elements,entered=receipt_id.value||receipt_total.value||received_on.value&&received_on.value!==source?.today||[...rows.values()].some(row=>row.write||Object.keys(row.entered).length);
     if($('#checkout-completed').hidden&&(busy||unclear||reread||entered)){event.preventDefault();event.returnValue='';}
   });
   void load();
