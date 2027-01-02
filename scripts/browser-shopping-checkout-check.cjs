@@ -138,7 +138,13 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   await capture('checkout-position-desktop');
   await form.locator('[name=quantity]').fill('1.500');must((await page.locator('#checkout-wrong').innerText()).includes('1500 kg oder 1,5 kg')&&await form.locator('[name=quantity]').getAttribute('aria-invalid')==='true','An amount that could be read two ways is asked about');
   await change(bulk).click();await calm();must((await row(bulk).innerText()).includes('Menge prüfen'),'The closed row names it');await change(bulk).click();await calm();
-  await form.locator('[name=quantity]').fill('1.500007');await page.locator('#checkout-done').click();
+  await form.locator('[name=quantity]').fill('1.500007');
+  // "Fertig" would close the form now. Enter in the search of a selection, or on its button, must not.
+  for(const control of [form.getByRole('searchbox').first(),form.getByRole('button',{name:'Suchen',exact:true}).first()]){
+   await calm();await Promise.all([page.waitForResponse(response=>response.url().includes('/reference-options/pantry/products?')),control.press('Enter')]);
+   must(await form.isVisible(),'Enter in the search of a selection searches and leaves the form open');await form.locator('[name=product_id][data-reference-state=ready]').waitFor();same(await productField.inputValue(),product.id,'The search keeps what was chosen');
+  }
+  await page.locator('#checkout-done').click();
   same([await form.isVisible(),await focused(answer(bulk,'In den Vorrat')),(await row(bulk).innerText()).includes(product.name+', '+location.name+', haltbar bis 02.01.2027, verbrauchen bis 03.01.2027')],[false,true,true],'"Fertig" closes the form, returns the focus and leaves the row with its destination and dates');
   await calm();await change(bulk).click();same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=price]').inputValue()],['1,500007','6.00'],'An opened form shows what was entered');
   await calm();await change(known).click();same([await row(known).locator('#checkout-line').count(),await change(bulk).getAttribute('aria-expanded'),(await row(bulk).innerText()).includes(product.name+', '+location.name)],[1,'false',true],'The form moves on to another row, and the one it leaves names its destination again');await calm();await change(bulk).click();
@@ -179,8 +185,9 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   must(planLines.length===7&&planLines.every(line=>!/[.,]0{6}/.test(line)),'The review slip names planned quantities without six-decimal tails: '+JSON.stringify(planLines));
   must(await page.locator('#checkout-lines').innerText().then(text=>['1500,007 g','Mindesthaltbar bis: 02.01.2027','Zu verbrauchen bis: 03.01.2027','Gekauft, ohne Einlagerung','Nicht gekauft.'].every(part=>text.includes(part))),'Review distinguishes exact stock with its dates, non-stock goods and skipped goods');
   same(await page.locator('#checkout-lines h3').allTextContents(),[bulk,service,known,loose,napkins,coffee,missing].map(item=>item.name),'The slip names what was bought first, in the order of the list');
-  {const today=(await comparison(list)).today,day=page.locator('[name=received_on]'),left=[];for(const change of [()=>page.locator('[name=receipt_id]').selectOption(receipt.id),()=>page.locator('[name=receipt_total]').fill('8.50'),()=>day.fill('2027-01-01'),()=>day.fill(today)]){await reviewed.check();await change();left.push(await reviewed.isChecked());}
-   same([left,await day.getAttribute('max')],[[false,false,false,false],today],'Every change of the receipt, its total or the day asks for the confirmation again, and the day cannot lie ahead');}
+  {const today=(await comparison(list)).today,tomorrow=new Date(Date.parse(today)+864e5).toISOString().slice(0,10),day=page.locator('[name=received_on]'),ahead=()=>day.evaluate(el=>el.validity.rangeOverflow),left=[];
+   for(const change of [()=>page.locator('[name=receipt_id]').selectOption(receipt.id),()=>page.locator('[name=receipt_total]').fill('8.50'),()=>day.fill(tomorrow),()=>day.fill(today)]){await reviewed.check();await change();left.push(await reviewed.isChecked(),await ahead());}
+   same(left,[false,false,false,false,false,true,false,false],'Every change of the receipt, its total or the day asks for the confirmation again, and the day cannot lie ahead');}
   must(await page.locator('#checkout-totals').innerText().then(text=>text.includes('Belegsumme: 8,50 €')&&text.includes('5 gekaufte Positionen ohne Preis')&&!text.includes('Ist minus Plan')&&text.includes('Ein vollständiger Abgleich braucht alle tatsächlichen Positionspreise und die Belegsumme.')),'Unknown prices stay unknown, and nothing is calculated from them');
   await page.locator('#checkout-edit').click();await editor.waitFor();same([await focused(editor),await message.innerText()],[true,'Ändere, was nicht stimmt. Danach geht es weiter zum Prüfzettel.'],'The way back leads to the list');
   for(const [item,price] of [[service,'2.00'],[known,'0'],[loose,'0'],[napkins,'0'],[coffee,'0']]){await calm();await change(item).click();await form.locator('[name=price]').fill(price);await calm();await page.locator('#checkout-done').click();}
@@ -283,7 +290,6 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    return [under===button,row.querySelector('[aria-pressed=true]').textContent,document.querySelectorAll('.checkout-slot #checkout-line').length,Math.abs(row.getBoundingClientRect().top-top)<1];
   }),[true,'In den Vorrat',1,true],'A tap right after the form opened is ignored, and the pressed row keeps its place');
   await capture('checkout-position-mobile');
-  {const ready=form.locator('[name=product_id][data-reference-state=ready]');await ready.waitFor();for(const control of [form.getByRole('searchbox').first(),form.getByRole('button',{name:'Suchen',exact:true}).first()]){await control.press('Enter');await ready.waitFor();must(await form.isVisible(),'Enter in the search of a selection searches and leaves the form open');}}
   await calm();await answer(nails,'Nur gekauft').click();same([await form.isVisible(),await pressed(nails)],[false,['Nur gekauft']],'A form the answer opened closes with the other answer');
   // A held Enter key opens the form once and does not flicker.
   await calm();await change(nails).focus();await page.keyboard.down('Enter');await page.waitForTimeout(450);await page.keyboard.down('Enter');await page.keyboard.up('Enter');must(await form.isVisible(),'A held Enter key presses once');
@@ -504,7 +510,7 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    await reloaded();{const tick=await holding(ticks,undefined,'POST'),back=row(mine).getByRole('button',{name:'Doch gekauft: '+mine.name,exact:true});await calm();await ticked(async()=>{await back.click();await tick.asked();await calm();await again(back);tick.free();});await tick.end();same([posts.length,(await live.textContent())],[2,mine.name+': als gekauft markiert.'],'A second press on "Doch gekauft" sends nothing twice');}
    await reloaded();await tried(saved,answer(mine,'Nicht gekauft'),unsure);
    {const sent=posts.length;await answer(mine,'Nur gekauft').click();same([await focused(row(mine).getByRole('button',{name:'Erneut senden: '+mine.name,exact:true})),await state.innerText(),posts.length-sent],[true,unsure,0],'Another answer cannot replace a tick nobody knows the end of. It leads to the repeat');}
-await patch(await listItem(mine),{sort_order:9});await ticked(()=>answer(aside,'Nicht gekauft').click());let news=await changes.innerText();
+   await patch(await listItem(mine),{sort_order:9});await ticked(()=>answer(aside,'Nicht gekauft').click());let news=await changes.innerText();
    same([await state.isVisible(),await pressed(mine),news.includes('Zwischenzeitlich erneut gespeichert'),news.includes('Einkaufsstatus')],[false,['Nicht gekauft'],true,false],'The next read confirms a tick whose answer got lost, and only what others did to the item since is news');
    await tried(saved,answer(mine,'Nur gekauft'),unsure);await reloaded();
    same([await state.isVisible(),await pressed(mine),await changes.isVisible()],[false,['Nur gekauft'],false],'So does a reload the member asks for, and the answer that came with the tick is kept');
