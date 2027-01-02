@@ -137,6 +137,8 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 		want := stored("product", "2026-02-01", oats, shelf)
 		want.BestBefore = true
 		expect(t, store.Record{"name": "Breakfast", "product_id": pack["id"]}, want)
+		// Name and variant both lead to the same line, which still counts once.
+		expect(t, store.Record{"name": "Oats", "product_id": pack["id"]}, want)
 	})
 	t.Run("same name in other letters, not a similar one", func(t *testing.T) {
 		line := into(milk, shelf)
@@ -193,11 +195,15 @@ func TestShoppingCheckoutSuggestionsFollowEarlierPurchases(t *testing.T) {
 	t.Run("archived destinations", func(t *testing.T) {
 		honey, rice, pasta, attic := pantry("Honey"), pantry("Rice"), pantry("Pasta"), place("Attic")
 		guidedPurchase(t, f, "2026-02-11", guidedLine{store.Record{"name": "Honey"}, into(honey, shelf)},
-			guidedLine{store.Record{"name": "Rice"}, into(rice, attic)}, guidedLine{store.Record{"name": "Pasta"}, into(pasta, attic)})
-		create("pantry", "lots", store.Record{"product_id": rice["id"], "location_id": cellar["id"], "received_on": "2026-02-12", "notes": "Second batch"})
+			guidedLine{store.Record{"name": "Rice"}, into(rice, attic)}, guidedLine{store.Record{"name": "Pasta"}, into(pasta, attic)},
+			guidedLine{store.Record{"name": "Honey jars"}, into(honey, shelf)}, guidedLine{store.Record{"name": "Honey jars"}, into(honey, shelf)})
+		for _, later := range []store.Record{shelf, cellar} {
+			create("pantry", "lots", store.Record{"product_id": rice["id"], "location_id": later["id"], "received_on": "2026-02-12", "notes": "Later batch"})
+		}
 		guidedSet(t, f, "pantry.products", "archived_at=now()", honey["id"])
 		guidedSet(t, f, "pantry.locations", "archived_at=now()", attic["id"])
 		expect(t, store.Record{"name": "Honey"}, &store.CheckoutSuggestion{Source: "name", LastOn: "2026-02-11", Quantity: "1.500000", Unit: "kg"})
+		expect(t, store.Record{"name": "Honey jars"}, nil) // two amounts and no product left: nothing to suggest
 		expect(t, store.Record{"name": "Rice"}, stored("name", "2026-02-11", rice, cellar))
 		expect(t, store.Record{"name": "Pasta"}, stored("name", "2026-02-11", pasta, nil))
 	})
@@ -307,6 +313,21 @@ func TestShoppingCheckoutSuggestionsFollowAnActiveMealPlanNeed(t *testing.T) {
 	if s, found := suggestion(); !found || s.Source != "plan" {
 		t.Fatal("restored need is no longer suggested")
 	}
+	// The plan names the product. Its newest purchase, under whatever name, tells the rest.
+	cellar, _ := auditCreate(t, f, "pantry", "locations", store.Record{"name": "Cellar"})
+	for _, past := range []struct{ day, quantity, place string }{{"2026-02-02", "1", line.LocationID}, {"2026-02-03", "3", store.String(cellar["id"])}} {
+		guidedPurchase(t, f, past.day, guidedLine{store.Record{"name": "Bought without the plan"}, store.CheckoutLine{Decision: "store", Quantity: past.quantity, Unit: line.Unit,
+			ProductID: line.ProductID, ProductVersion: line.ProductVersion, LocationID: past.place, LocationVersion: 1}})
+	}
+	if s, found := suggestion(); !found || s.Source != "plan" || s.LastOn != "2026-02-03" || s.Quantity != "3.000000" || s.Unit != line.Unit ||
+		s.Product == nil || s.Product.ID != line.ProductID || s.Location == nil || s.Location.ID != store.String(cellar["id"]) {
+		t.Errorf("the planned product does not follow its newest purchase: %+v", s)
+	}
+	// Archiving the product leaves the need as it is, but nobody can choose it anymore.
+	guidedSet(t, f, "pantry.products", "archived_at=now()", line.ProductID)
+	if s, found := suggestion(); !found || s.Source != "name" || s.Decision != "no_stock" {
+		t.Errorf("archived planned product: suggested %+v", s)
+	}
 }
 
 func TestShoppingCheckoutOrderMatchesTheListPage(t *testing.T) {
@@ -388,14 +409,14 @@ func TestShoppingCheckoutWorksWithoutItsSuggestions(t *testing.T) {
 
 func TestShoppingCheckoutSuggestionsReadABoundedHistory(t *testing.T) {
 	f := newIntegrationFixture(t)
-	historic := func(name string, daysAgo, padding int) {
+	historic := func(name string, daysAgo, padding int) { // without a name also without lines
 		t.Helper()
 		ctx := audit.WithRequest(audit.WithActor(f.ctx, f.identity.UserID, f.identity.HouseholdID), value.UUID())
 		if _, err := audit.Exec(ctx, f.owner, `WITH list AS (INSERT INTO shopping.lists(household_id,name,archived_at,created_by) VALUES($1::uuid,'Historic purchase',now(),$2) RETURNING id)
  INSERT INTO shopping.checkouts(household_id,list_id,request_hash,item_count,snapshot,created_by,created_at)
- SELECT $1::uuid,id,decode(repeat('ab',32),'hex'),1,jsonb_build_object('received_on','2026-01-01','padding',repeat('x',$5::integer),
+ SELECT $1::uuid,id,decode(repeat('ab',32),'hex'),1,CASE WHEN $3::text='' THEN '{}'::jsonb ELSE jsonb_build_object('received_on','2026-01-01','padding',repeat('x',$5::integer),
  'source',jsonb_build_object('items',jsonb_build_array(jsonb_build_object('id',$1::text,'name',$3::text,'product_id',null))),
- 'lines',jsonb_build_array(jsonb_build_object('item_id',$1::text,'name',$3::text,'decision','no_stock','quantity','2','unit','piece'))),
+ 'lines',jsonb_build_array(jsonb_build_object('item_id',$1::text,'name',$3::text,'decision','no_stock','quantity','2','unit','piece'))) END,
  $2,now()-make_interval(days=>$4::integer) FROM list`, f.identity.HouseholdID, f.identity.UserID, name, daysAgo, padding); err != nil {
 			t.Fatal(err)
 		}
@@ -407,6 +428,7 @@ func TestShoppingCheckoutSuggestionsReadABoundedHistory(t *testing.T) {
 			t.Fatalf("%s: suggested=%v, want %v", name, !want, want)
 		}
 	}
+	historic("", 8, 0) // an unreadable purchase is no evidence and does not stop the others
 	historic("Latest", 1, 0)
 	expect("Latest", true)
 
