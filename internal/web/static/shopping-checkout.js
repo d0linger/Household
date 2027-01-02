@@ -148,9 +148,14 @@ if(typeof document!=='undefined')(() => {
     return row;
   }
   // A half-typed date has no value, and the browser reports neither its beginning nor that its last part was cleared. So
-  // its field is asked whenever the row is read. One that is out of sight belongs to nothing any more.
-  const DATES=['best_before','use_by'],half=(row,name)=>{const field=(opened===row?fields:row)[name];return Boolean(field?.validity.badInput&&field.getClientRects().length);};
-  const read=row=>row.line=resolve(items.get(row.id),{...row.entered,unfinished:{best_before:half(row,'best_before'),use_by:half(row,'use_by')}},hints[row.id],pantry);
+  // its field is asked whenever the row is read. A complete date, entered in the form meanwhile, comes before it. In the
+  // closed row a date field stays while it is half-typed or has the focus, also when a newer purchase had no such date.
+  const DATES=['best_before','use_by'],half=(row,name)=>!row.entered[name]&&Boolean((opened===row?fields:row)[name]?.validity.badInput);
+  function read(row){
+    const line=row.line=resolve(items.get(row.id),{...row.entered,unfinished:{best_before:half(row,'best_before'),use_by:half(row,'use_by')}},hints[row.id],pantry);
+    if(line.decision==='store')line.dates=DATES.filter(name=>line.dates.includes(name)||line.wrong[name]||row[name]===document.activeElement);
+    return line;
+  }
   const begun=row=>{const {wrong}=read(row);return DATES.find(name=>wrong[name]);};
   function paint(row){
     const item=items.get(row.id),line=read(row),write=row.write,open=opened===row,absent=item.availability==='unavailable',undecided=line.open==='decision';
