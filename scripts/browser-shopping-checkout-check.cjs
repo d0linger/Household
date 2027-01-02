@@ -418,6 +418,21 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   {const after=await create('shopping','items',{list_id:drained.id,name:name('Doch mitgenommen'),quantity:'1',unit_code:'piece'});await page.locator('#checkout-refresh').click();await row(after).waitFor();await page.setViewportSize({width:360,height:500});await row(after).evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-200,behavior:'instant'}));await calm();
    const at=await top(after);await row(after).getByRole('button').click();await answer(after,'Nur gekauft').waitFor();same([await page.locator('#checkout-all-bought').isVisible(),Math.round(await top(after)-at)],[true,0],'It comes back above an item that was bought after all, and that row stays in place');
    await calm();await remove(await listItem(after));await page.setViewportSize({width:360,height:3000});}
+  // A tick without an answer is settled by the next read that shows it, and it stays an own one. One that failed or never
+  // arrived is not taken for it.
+  {const put=async text=>check(await create('shopping','items',{list_id:drained.id,name:name(text),quantity:'1',unit_code:'piece'})),mine=await put('Ohne Antwort'),aside=await put('Daneben'),state=row(mine).locator('.row-status'),unsure='Nicht bestätigt. Vielleicht schon gespeichert.';
+   const tried=async(handler,button,text)=>{await calm();await page.route('**/api/v1/m/shopping/items/*/actions/check',handler,{times:1});await button.click();await row(mine).getByText(text,{exact:true}).waitFor();await calm();},saved=async route=>{await route.fetch();await route.abort();};
+   // Only the second reload compares with a list that knows both items.
+   await reloaded();await reloaded();await tried(saved,answer(mine,'Nicht gekauft'),unsure);await patch(await listItem(mine),{sort_order:9});await ticked(()=>answer(aside,'Nicht gekauft').click());let news=await changes.innerText();
+   same([await state.isVisible(),await pressed(mine),news.includes('Zwischenzeitlich erneut gespeichert'),news.includes('Einkaufsstatus')],[false,['Nicht gekauft'],true,false],'The next read confirms a tick whose answer got lost, and only what others did to the item since is news');
+   await tried(saved,answer(mine,'Nur gekauft'),unsure);await reloaded();
+   same([await state.isVisible(),await pressed(mine),await changes.isVisible()],[false,['Nur gekauft'],false],'So does a reload the member asks for, and the answer that came with the tick is kept');
+   await calm();await change(mine).click();await tried(route=>route.fulfill({status:503,contentType:'application/json',body:'{"error":"Prüfverbindung unterbrochen"}'}),answer(mine,'Nicht gekauft'),'Nicht gespeichert.');await check(await listItem(mine),false);await ticked(()=>row(aside).getByRole('button').click());news=await changes.innerText();
+   same([await state.isVisible(),news.includes('Einkaufsstatus: Gekauft → Offen')],[false,true],'After a tick that certainly failed the same one of somebody else is news');
+   await tried(route=>route.abort(),row(mine).getByRole('button'),unsure);await ticked(()=>answer(aside,'Nicht gekauft').click());
+   same([await state.isVisible(),await row(mine).getByRole('button',{name:'Erneut senden: '+mine.name,exact:true}).isVisible()],[true,true],'A read that does not show the tick keeps its repeat');
+   await reloaded();same([await state.isVisible(),await row(mine).getByRole('button').allTextContents()],[false,['Doch gekauft']],'A reload the member asks for settles it for good');
+   await calm();for(const item of [mine,aside])await remove(await listItem(item));}
   await answer(beside,'In den Vorrat').click();await form.waitFor();await remove(beside);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();
   must(!await page.locator('#checkout-editor').isVisible()&&!await page.locator('#checkout-review').isVisible()&&!await next.isVisible(),'Empty refresh closes the stale list and its actions');
   const second=await create('shopping','items',{list_id:drained.id,name:name('Vor Abschluss entfernt')});await page.locator('#checkout-refresh').click();await editor.waitFor();await toSlip();await remove(second);await page.locator('#checkout-refresh').click();await message.getByText(/keine Positionen mehr/).waitFor();

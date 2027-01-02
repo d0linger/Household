@@ -325,14 +325,17 @@ if(typeof document!=='undefined')(() => {
     sent.state='saving';row.write=sent;row.note='';++revision;stopLoad();
     settle(row,()=>paint(row));refresh();announce(item.name+': '+HouseholdPending.label(sent.state));void track(send(row,sent,item.name));
   }
+  // An own tick is no news: both comparisons take it over, so it is never listed as changed since the last check.
+  function own(row,{checked_at=null,checked_by=null,version}){
+    for(const comparison of new Set([source,seen])){const record=comparison.items.find(old=>old.id===row.id);if(record)Object.assign(record,{checked_at,checked_by,version});}
+    row.ticked=true;
+  }
   async function send(row,sent,name){
     let text;
     try{
       const result=await request('/api/v1/m/shopping/items/'+row.id+'/actions/check',{...sending(sent.key,JSON.stringify({data:{checked:sent.bought},version:sent.version,generation:Number(root.dataset.generation)})),signal:AbortSignal.timeout(20000)});
       if(!Number.isSafeInteger(result.version))throw Error(_householdText_shopping_checkout_js("Antwort konnte nicht gelesen werden."));
-      // An own change is no news: both comparisons take it over, so it is never listed as changed since the last check.
-      for(const comparison of new Set([source,seen])){const record=comparison.items.find(old=>old.id===row.id);if(record)Object.assign(record,{checked_at:result.checked_at??null,checked_by:result.checked_by??null,version:result.version});}
-      row.write=null;row.ticked=true;if(sent.decision)row.entered.decision=sent.decision;text=sent.bought?tr('als gekauft markiert.'):tr('als nicht gekauft markiert.');
+      own(row,result);row.write=null;if(sent.decision)row.entered.decision=sent.decision;text=sent.bought?tr('als gekauft markiert.'):tr('als nicht gekauft markiert.');
     }catch(error){
       // Once an answer was lost, a failed repeat settles nothing either. A refusal does: the list decides what holds.
       const outcome=HouseholdPending.outcome(error);
@@ -505,6 +508,15 @@ if(typeof document!=='undefined')(() => {
       const {suggestions,pantry_generation}=source,same=item=>['name','product_id','replacement_product_id'].every(key=>items.get(item.id)?.[key]===item[key]);
       Object.assign(result,{suggestions:Object.fromEntries(result.items.filter(same).map(item=>[item.id,suggestions[item.id]])),pantry_generation,kept:true});
     }
+    // What the list says now settles a tick without an answer: for good where the member asked for the reload, and
+    // otherwise once it shows what was wanted at a newer version. After a lost answer that is the own tick, which made the
+    // next version. Whatever came later is news.
+    for(const item of result.items){
+      const row=rows.get(item.id),write=row?.write,shows=write&&Boolean(item.checked_at)===write.bought&&item.version>write.version;
+      if(!write||quiet&&!shows)continue;
+      if(shows&&write.lost)own(row,{...item,version:write.version+1});
+      row.write=null;if(item.checked_at&&write.decision)row.entered.decision=write.decision;
+    }
     if(!source)seen=result;else if(!quiet)seen=source;
     source=result;items=new Map(result.items.map(item=>[item.id,item]));hints=known(result);
     // An own tick is no news, and neither is the suggestion that came with it.
@@ -516,9 +528,6 @@ if(typeof document!=='undefined')(() => {
       }
       for(const item of listed()){
         const old=rows.get(item.id),row=old||makeRow(item.id);
-        // What the list says now settles a tick without an answer: for good where the member asked for the reload, and
-        // otherwise once it shows what was wanted at a newer version.
-        const write=row.write;if(write&&(!quiet||Boolean(item.checked_at)===write.bought&&item.version>write.version)){row.write=null;if(item.checked_at&&write.decision)row.entered.decision=write.decision;}
         if(!quiet)Object.assign(row,{choices:false,asks:false,note:''});
         read(row);if(!old||!quiet){row.home=!row.line.bought?'skipped':row.line.open?'open':'filled';groups[row.home].list.append(row.element);}
         paint(row);
