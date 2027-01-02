@@ -1,33 +1,54 @@
 {{define "shopping-checkout"}}
 <script nonce="{{.Nonce}}" src="{{index .Asset "shopping-checkout.js"}}" defer></script>
 <div id="checkout" data-list="{{.Record.id}}" data-generation="{{with index .States "shopping"}}{{.Generation}}{{end}}" data-pantry-generation="{{with index .States "pantry"}}{{.Generation}}{{end}}" data-pantry-enabled="{{enabled .States "pantry"}}" data-can-write="{{.User.CanWrite}}">
-<div class="page-heading"><div><h1>{{.Record.name}}</h1></div><a class="button" href="/m/shopping/lists/{{.Record.id}}">{{t "Zur Liste"}}</a></div>
-<p>{{t "Prüfe tatsächliche Mengen, Lagerziele und Preise. Erst die abschließende Bestätigung speichert den Einkauf und archiviert die Liste."}}</p>
+<a class="back-link" href="/m/shopping/lists/{{.Record.id}}">{{t "Zur Liste"}}</a>
+<div class="page-heading"><div><h1>{{t "Einkauf abschließen"}}</h1><p class="muted">{{.Record.name}}</p></div></div>
+<p>{{t "Erst deine Bestätigung am Ende speichert den Einkauf und archiviert die Liste."}}</p>
 <p id="checkout-message" class="notice" role="status" tabindex="-1">{{t "Vergleich wird geladen …"}}</p>
 <button type="button" id="checkout-refresh">{{t "Aktuellen Vergleich laden · Entwurf behalten"}}</button>
-<section class="panel" id="checkout-changes" hidden aria-label="{{t "Änderungen seit der letzten Prüfung"}}"><h2>{{t "Seit deiner letzten Prüfung geändert"}}</h2><div id="checkout-change-list"></div><p>{{t "Deine tatsächlichen Kaufangaben bleiben erhalten. Prüfe jede Position erneut gegen diesen aktuellen Plan."}}</p></section>
-<section class="panel" id="checkout-editor" hidden>
- <p id="checkout-progress" role="status"></p><h2 id="checkout-name" tabindex="-1"></h2><div id="checkout-plan"></div>
- <form id="checkout-line">
-  <label>{{t "Entscheidung"}}<select name="decision" required><option value="">{{t "Bitte ausdrücklich wählen"}}</option></select></label>
-  <div id="checkout-purchase" hidden><div class="form-grid">
-   <label>{{t "Tatsächlich gekauft · Menge"}}<input name="quantity" inputmode="decimal" maxlength="30"></label>
-   <label>{{t "Tatsächliche Einheit"}}<select name="unit"><option value="piece">{{t "Stück"}}</option><option value="g">{{t "g"}}</option><option value="kg">{{t "kg"}}</option><option value="ml">{{t "ml"}}</option><option value="l">{{t "l"}}</option></select></label>
-   <label>{{t "Preis für diese ganze Position · EUR"}}<input name="price" inputmode="decimal" maxlength="20" placeholder="{{t "Leer = unbekannt"}}"></label>
-  </div><p class="fine">{{t "Die tatsächliche Menge zählt Inhalt oder einzelne Stücke. Packungsanzahl aus der Planung bei Bedarf in den Inhalt umrechnen. Unbekannte Preise nicht mit 0 ersetzen."}}</p></div>
-  <div id="checkout-stock" hidden><div class="form-grid">
+<section class="panel" id="checkout-changes" hidden tabindex="-1" aria-label="{{t "Änderungen seit der letzten Prüfung"}}"><h2>{{t "Seit deiner letzten Prüfung geändert"}}</h2><div id="checkout-change-list"></div><p>{{t "Deine Angaben bleiben erhalten. Prüfe die geänderten Artikel in der Liste noch einmal."}}</p></section>
+<section id="checkout-editor" hidden tabindex="-1" aria-label="{{t "Artikel dieses Einkaufs"}}">
+ <section class="panel checkout-group" data-group="open" aria-labelledby="checkout-open-title" hidden>
+  <div class="section-heading"><div><h2 id="checkout-open-title" tabindex="-1">{{t "Bitte ergänzen"}}</h2><p id="checkout-open-count" class="fine"></p></div><button type="button" id="checkout-all-bought" hidden>{{t "Alle nur gekauft"}}</button></div>
+  <ul class="checkout-list" role="list"></ul>
+ </section>
+ <section class="panel checkout-group" data-group="filled" aria-labelledby="checkout-filled-title" hidden>
+  <div class="section-heading"><h2 id="checkout-filled-title">{{t "Ausgefüllt"}}</h2></div>
+  <ul class="checkout-list" role="list"></ul>
+ </section>
+ <section class="panel checkout-group" data-group="skipped" aria-labelledby="checkout-skipped-title" hidden>
+  <div class="section-heading"><div><h2 id="checkout-skipped-title">{{t "Nicht gekauft"}}</h2><p class="fine">{{t "„Doch gekauft“ hakt den Artikel auch auf der Liste ab."}}</p></div></div>
+  <ul class="checkout-list" role="list"></ul>
+ </section>
+ <div class="actions"><button type="button" id="checkout-next"></button></div>
+</section>
+<p id="checkout-live" class="sr-only" role="status"></p>
+<div id="checkout-form-home" hidden>
+ <form id="checkout-line" novalidate>
+  <div id="checkout-plan"></div>
+  <div id="checkout-stock" class="form-grid" hidden>
    <label>{{t "Vorratsprodukt"}}<select name="product_id" data-reference="pantry/products"><option value="">{{t "Vorratsprodukt auswählen"}}</option></select></label>
    <label>{{t "Lagerort"}}<select name="location_id" data-reference="pantry/locations"><option value="">{{t "Lagerort auswählen"}}</option></select></label>
-   <label>{{t "Mindesthaltbar bis"}}<input type="date" name="best_before"></label><label>{{t "Zu verbrauchen bis"}}<input type="date" name="use_by"></label>
-  </div><p id="checkout-base" class="fine">{{t "Produkt und tatsächliche Menge prüfen. Die Basismenge wird vor dem Abschluss angezeigt."}}</p></div>
+  </div>
+  <div class="form-grid">
+   <label>{{t "Tatsächlich gekauft · Menge"}}<input name="quantity" inputmode="decimal" maxlength="30" autocomplete="off" aria-describedby="checkout-wrong"></label>
+   <label>{{t "Tatsächliche Einheit"}}<select name="unit"></select></label>
+   <label>{{t "Preis für diese ganze Position · EUR"}}<input name="price" inputmode="decimal" maxlength="20" autocomplete="off" aria-describedby="checkout-wrong" placeholder="{{t "Leer = unbekannt"}}"></label>
+  </div>
+  <div id="checkout-dates" class="form-grid" hidden>
+   <label>{{t "Mindesthaltbar bis"}}<input type="date" name="best_before" aria-describedby="checkout-wrong"></label>
+   <label>{{t "Zu verbrauchen bis"}}<input type="date" name="use_by" aria-describedby="checkout-wrong"></label>
+  </div>
+  <p id="checkout-base" class="fine"></p>
+  <p id="checkout-wrong" class="checkout-need" hidden></p>
   <p class="form-error" id="checkout-line-error" role="alert" tabindex="-1" hidden></p>
-  <div class="actions"><button type="button" id="checkout-back">{{t "Vorherige Position"}}</button><button type="button" class="primary" id="checkout-next">{{t "Position prüfen und weiter"}}</button></div>
+  <div class="actions"><button type="button" id="checkout-done">{{t "Fertig"}}</button></div>
  </form>
-</section>
+</div>
 <section class="panel review-slip" id="checkout-review" hidden tabindex="-1" aria-label="{{t "Abschluss prüfen"}}">
  <h2>{{t "Abschluss prüfen"}}</h2><p>{{t "Die ursprüngliche Planung bleibt im Abschluss erhalten. Bestandskorrekturen erfolgen anschließend als Gegenbuchung im Vorrat. Ein neuer Einkauf braucht eine neue Liste."}}</p>
  <div id="checkout-lines" class="slip-rows"></div>
- <form id="checkout-confirm-form"><div class="form-grid">
+ <form id="checkout-confirm-form" autocomplete="off"><div class="form-grid">
   <label>{{t "Eingekauft am"}}<input type="date" name="received_on" required></label>
   <label>{{t "Beleg dieser Liste"}}<select name="receipt_id" required><option value="">{{t "Beleg oder „Kein Beleg“ auswählen"}}</option><option value="none">{{t "Kein Beleg vorhanden"}}</option></select></label>
   <label>{{t "Gesamtsumme am Beleg · EUR"}}<input name="receipt_total" inputmode="decimal" maxlength="20" placeholder="{{t "Leer = unbekannt"}}"></label>

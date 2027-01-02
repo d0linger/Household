@@ -146,7 +146,27 @@ The pantry browser component is now the eighth component of `npm run test:browse
 
 ## Reviewed checkout regression
 
-The ninth browser component, scripts/browser-shopping-checkout-check.cjs, creates its own shopping and pantry records plus a real uploaded receipt on the isolated 8101 server. It exercises precise quantities, storage/skip decisions, explicit receipt differences, stale source review and an emptied list from editor and confirmation. Its captures and axe reports are stored under outputs/checkout-review. scripts/shopping-checkout.test.cjs checks exact browser arithmetic and unknown-price semantics; both verify.ps1 and the quality workflow execute it.
+The ninth browser component, scripts/browser-shopping-checkout-check.cjs, creates its own shopping and pantry records, an earlier purchase that the suggestions come from and a real uploaded receipt on the isolated 8101 server. It finishes one purchase with the public controls and goes through these cases on further lists. Each entry says what is done and what has to come of it; every step in the report has a name of its own.
+
+- **Opening the page:** what still lacks something stands first. Known items are filled in with decision, product, place and the amount of the list, and the row says why. Prices and dates stay empty.
+- **Amounts and dates in the closed row:** a missing amount can be typed there or taken over from the last purchase. One that can be read two ways, or that the pantry product cannot take, is asked about beside its field.
+- **The form in the row:** it opens with "In den Vorrat" or "Ändern" and shows what was entered. "Fertig", "Ändern" and Enter in a field close it. If something is missing, "Fertig" names it at its field instead. Enter in the search of a selection only searches, and one that confirms a composition does nothing.
+- **A date typed only by half:** "Fertig", "Ändern" and the way on lead back to it until it is complete or empty, also when a newer purchase had no such date. An answer in another row counts meanwhile, and a complete date from the form replaces one that was only begun in the row.
+- **"Nicht gekauft" and "Doch gekauft":** both change the tick on the list itself. A refusal is named, and without a connection nothing is sent. After a lost answer the same request can be sent again, or a later read settles it. While a request is on its way, another answer, a second press on the same button and a reload send nothing.
+- **"Alle nur gekauft":** it answers every item without an answer, in whichever panel it stands, and keeps the answers given before. On a list where nothing lacked an entry its heading comes once two such items were bought after all, and goes when the items are sorted anew. An item that turns out to be known after the tick brings none.
+- **Early taps and held keys:** the second tap of a double tap, and any tap within 400 ms after the list has moved, presses nothing. A held Enter key presses once.
+- **Changes by others:** items are renamed, added, unchecked and removed, and the list itself changes. The page names that once before the slip, moves no row, lets an open form follow and hands on the focus of an item that is gone.
+- **The way to the slip:** it waits for a tick, reads the list and then the products and places chosen by hand. A read that fails or takes too long is named and keeps every entry. A product or place that is archived or deleted by then is named at its own field. An entry made meanwhile keeps its focus and stops the way.
+- **The slip:** it names stored, unstored and skipped items, exact amounts, dates and the difference to the receipt. Another receipt, total or day takes the confirmation back, and the day cannot lie ahead.
+- **Sending the purchase:** after a lost or unreadable answer the slip stays locked and repeats the same key and body, also when a reload was still under way. After a refused repeat it stays locked until the current state has been read. A purchase that certainly failed keeps its key until something in it changes.
+- **The saved purchase:** decisions, lots, dates and amounts are those of the slip, and opening the page again shows them without a form.
+- **Leaving the page:** with unsaved entries it asks first.
+- **A list that others emptied:** it closes the list and the slip. A reload without the item whose form is open closes the form.
+- **Server answers made up in the browser, which write nothing:** no suggestions; suggestions that change, go, come or cannot be read again; a product from the meal plan; a pantry that was switched off or replaced meanwhile; no pantry module; a reader, who gets no controls; and a list of 500 items, which has to answer quickly.
+- **The English page,** with an amount whose comma may group thousands.
+- **Size:** on a phone nothing overflows sideways, and every control of the list is at least 44 px high.
+
+Its captures and axe reports are stored under outputs/checkout-review. scripts/shopping-checkout.test.cjs checks the rules behind a row, exact browser arithmetic and unknown-price semantics; both verify.ps1 and the quality workflow execute it.
 
 The recovery fixture also preserves a minimal immutable shopping completion and its exact quantity string. It tests persisted completion metadata, not a full authenticated checkout replay after restoring production data.
 # Recipe workspace expansion

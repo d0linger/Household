@@ -157,6 +157,7 @@ func (s *Store) ShoppingCheckoutPreview(ctx context.Context, id auth.Identity, l
 		return nil, err
 	}
 	source["today"] = today
+	guideCheckout(ctx, tx, id, source)
 	return source, nil
 }
 
