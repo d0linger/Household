@@ -69,6 +69,11 @@ func TestCheckoutWantComparesWholeNames(t *testing.T) {
 	if len(want.named) != 1 {
 		t.Fatal("upper and lower case made a different name")
 	}
+	for lower, upper := range map[string]string{"weißer grieß": "WEIẞER GRIEẞ", "ψωμί ολικής": "ΨΩΜΊ ΟΛΙΚΉΣ"} {
+		if checkoutName(lower) != checkoutName(upper) {
+			t.Errorf("%s and %s differ in case only", lower, upper)
+		}
+	}
 }
 
 func TestWantedCheckoutItemsAreOnlyPurchasedPositions(t *testing.T) {

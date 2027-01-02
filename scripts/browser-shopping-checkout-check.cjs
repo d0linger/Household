@@ -55,10 +55,12 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    return (await fetch('/api/v1/m/shopping/lists/'+list.id+'/attachments').then(r=>r.json()))[0];
   },{list,generation});
 
-  const checkoutURL=list=>base+'/m/shopping/lists/'+list.id+'/checkout',editor=page.locator('#checkout-editor:not([hidden])'),next=page.locator('#checkout-next'),form=page.locator('#checkout-line'),message=page.locator('#checkout-message'),slip=page.locator('#checkout-review:not([hidden])');
+  const checkoutURL=list=>base+'/m/shopping/lists/'+list.id+'/checkout',editor=page.locator('#checkout-editor:not([hidden])'),next=page.locator('#checkout-next'),form=page.locator('#checkout-line'),productField=form.locator('[name=product_id]'),message=page.locator('#checkout-message'),slip=page.locator('#checkout-review:not([hidden])');
   const row=item=>page.locator('[data-item="'+item.id+'"]'),answer=(item,text)=>row(item).getByRole('group').getByRole('button',{name:text,exact:true}),change=item=>row(item).getByRole('button',{name:'Ändern: '+item.name,exact:true});
   const focused=locator=>locator.evaluate(el=>el===document.activeElement),pressed=item=>row(item).locator('.checkout-choice [aria-pressed=true]').allTextContents();
   const group=async name=>page.locator('[data-group='+name+'] .checkout-row').evaluateAll(rows=>rows.map(row=>row.dataset.item));
+  // What a screen reader learns about a field besides its name, also from texts that are not shown.
+  const described=field=>field.evaluate(el=>[el.getAttribute('aria-invalid'),(el.getAttribute('aria-describedby')||'').split(' ').filter(id=>!id.startsWith('reference-error')).map(id=>document.getElementById(id)?.textContent).filter(Boolean).join(' ')]);
   // For 400 ms after something moved the list ignores a tap. A person is slower than this script.
   const calm=()=>page.waitForTimeout(450);
   // How far a field moves while somebody types these values in it.
@@ -95,10 +97,10 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const lastAmount=row(loose).getByRole('button',{name:'6 Stück wie zuletzt: '+loose.name,exact:true}),looseAmount=row(loose).getByLabel('Menge: '+loose.name,{exact:true});
   // A window in which everything fits cannot scroll, so the row itself has to keep the field in place.
   await page.setViewportSize({width:1440,height:3000});same(await moved(looseAmount,'6','','1.500','6'),[0,0,0,0],'The field in the row stays where it is while somebody types in it');await page.setViewportSize({width:1440,height:1000});
-  const reason=()=>looseAmount.evaluate(el=>[el.getAttribute('aria-invalid'),document.getElementById(el.getAttribute('aria-describedby')).innerText]);
-  await looseAmount.fill('1,5');same([await reason(),(await row(loose).innerText()).includes('Menge prüfen'),(await next.innerText()).includes('noch 3')],[['true','Basismenge ist zu groß oder muss ganzzahlig sein.'],false,true],'An amount the pantry product cannot take stays open, and the row says once why');
-  await looseAmount.fill('1.500');{const [invalid,text]=await reason();must(invalid==='true'&&text.includes('1500 Stück oder 1,5 Stück'),'An amount that could be read two ways is asked about beside the field of the row as well: '+text);}
-  await looseAmount.fill('6,0');same(await reason(),['false',''],'A right amount clears that');same([await looseAmount.inputValue(),(await row(loose).innerText()).includes('6 Stück')],['6,0',true],'The field keeps what is typed in it, and the row says how it was read');
+  await looseAmount.fill('');same(await described(looseAmount),['false','Menge fehlt'],'The empty field in the row says what is missing');
+  await looseAmount.fill('1,5');same([await described(looseAmount),(await row(loose).innerText()).includes('Menge prüfen'),(await next.innerText()).includes('noch 3')],[['true','Basismenge ist zu groß oder muss ganzzahlig sein.'],false,true],'An amount the pantry product cannot take stays open, and the row says once why');
+  await looseAmount.fill('1.500');{const [invalid,text]=await described(looseAmount);must(invalid==='true'&&text.includes('1500 Stück oder 1,5 Stück'),'An amount that could be read two ways is asked about beside the field of the row as well: '+text);}
+  await looseAmount.fill('6,0');same(await described(looseAmount),['false',''],'A right amount clears that');same([await looseAmount.inputValue(),(await row(loose).innerText()).includes('6 Stück')],['6,0',true],'The field keeps what is typed in it, and the row says how it was read');
   await looseAmount.fill('');must((await row(loose).innerText()).includes('Menge fehlt'),'A cleared amount is missing again');
   await lastAmount.click();
   same([await looseAmount.inputValue(),(await row(loose).innerText()).includes('6 Stück'),await next.innerText()],['6',true,'Zur nächsten offenen Angabe (noch 2)'],'One press takes over the last amount');
@@ -115,9 +117,10 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   same([await form.locator('[name=quantity]').inputValue(),await form.locator('[name=unit]').inputValue(),await form.locator('[name=unit] option').allTextContents()],['1500','g',['Stück','g','kg','ml','l']],'Two packs of 750 g are offered as their content');
   const plan=await page.locator('#checkout-plan').innerText();must(plan.includes('Geplant: 2 Stück')&&plan.includes('750 g')&&!/[.,]0{6}/.test(plan),'The form names what was planned without six-decimal tails: '+plan);
   await calm();await page.locator('#checkout-done').click();
-  same([await page.locator('#checkout-line-error').innerText(),await form.isVisible()],['Bitte ein Vorratsprodukt auswählen.',true],'"Fertig" names what is missing');
+  same([await page.locator('#checkout-line-error').innerText(),await form.isVisible(),await described(productField),await described(form.locator('[name=quantity]'))],['Bitte ein Vorratsprodukt auswählen.',true,['true','Bitte ein Vorratsprodukt auswählen.'],['false','']],'"Fertig" names what is missing, and only its field says so');
   await calm();await form.locator('[name=quantity]').fill('1.500');await change(bulk).click();await calm();await change(bulk).click();
   same([await form.locator('[name=quantity]').inputValue(),(await page.locator('#checkout-wrong').innerText()).includes('1500 g oder 1,5 g')],['1.500',true],'An opened form shows an amount it asks about as it was typed, also while the product is missing');await calm();
+  same(await described(productField),['false',''],'The next entry takes that back');
   await form.locator('[name=product_id][data-reference-state=ready]').selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);
   await page.waitForFunction(()=>document.querySelector('#checkout-line [name=unit]').options.length===2);
   await form.locator('[name=quantity]').fill('1.500007');await form.locator('[name=unit]').selectOption('kg');await form.locator('[name=price]').fill('6.00');await form.locator('[name=best_before]').fill('2027-01-02');
@@ -304,8 +307,9 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   // What is typed during that read keeps the focus, and no slip opens under it, whatever the read brings. At the very end of
   // the page a shift would not show.
   const typing=async(read,price)=>{await next.click();await read.asked();await typedPrice.fill(price);await page.evaluate(()=>scrollBy(0,-60));const at=await top(soap);read.free();await idle();await read.end();const result=[await slip.isVisible(),await focused(typedPrice),Math.abs(await top(soap)-at)<2];await calm();return result;},idle=()=>page.waitForFunction(()=>!document.querySelector('#checkout-next').hasAttribute('aria-busy'));
-  await page.setViewportSize({width:320,height:844});await change(soap).click();await calm();
-  same(await moved(typedPrice,'9999999,99','','3'),[0,0,0],'So does one in the form, although the line above it grows');
+  // So narrow that a price this long needs a line more, whatever the item is called.
+  await page.setViewportSize({width:280,height:844});await change(soap).click();await calm();
+  same(await moved(typedPrice,'9999999999,99','','3'),[0,0,0],'So does one in the form, although the line above it grows');
   // At this width the notices differ in height.
   await page.setViewportSize({width:500,height:844});same([await typing(await holding(comparisonURL,route=>route.abort()),'3'),(await message.innerText()).startsWith('Der aktuelle Stand konnte nicht geladen werden')],[[false,true,true],true],'An entry during a read that fails before the slip keeps the focus, the list and its place');
   await patch(await listItem(soap),{quantity:'7'});same([await typing(await holding(comparisonURL),'4'),await message.innerText()],[[false,true,true],'Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen.'],'The same holds when the read answers and brings changes by others');await page.setViewportSize({width:390,height:844});
@@ -323,8 +327,17 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   same([(await typing(await refusing(),'1')).slice(0,2),await message.innerText(),await page.locator('#checkout-line-error').isVisible()],[[false,true],'Deine Eingabe wurde während der Prüfung geändert. Erneut prüfen.',false],'An entry while the products and places are read keeps the focus, also when that read is refused');
   {const read=await refusing();await next.click();await read.asked();await page.locator('#checkout-refresh').click();await message.getByText(/^Aktueller Stand geladen/).waitFor();read.free();await idle();await read.end();
    same([(await message.innerText()).startsWith('Aktueller Stand geladen'),await form.isVisible(),await slip.isVisible()],[true,false,false],'A reload meanwhile ends the way to the slip');}
+  // The answer to the choice itself may come last. It is older than what the way to the slip has read since.
+  {const late=await holding(productURL,route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(product)})),place=await holding('**/api/v1/m/pantry/locations/'+location.id),answered=()=>page.waitForResponse(response=>response.url().endsWith(product.id)&&response.request().method()==='GET');
+   const current=await api('/api/v1/m/pantry/products/'+product.id,{method:'PATCH',body:{data:{low_stock_threshold:'1'},version:product.version,generation:pantryGeneration}});
+   await calm();await change(nails).click();await calm();await productField.selectOption('');await productField.selectOption(product.id);await late.asked();const fresh=answered();await next.click();await fresh;await place.asked();
+   const old=answered();late.free();await old;await page.waitForTimeout(50);place.free();await slip.waitFor();await late.end();await place.end();
+   let sent;const keep=route=>{if(route.request().method()!=='POST')return route.continue();sent=route.request().postDataJSON();return refuseConfirm(route);};await page.route(comparisonURL,keep);
+   await page.locator('[name=receipt_id]').selectOption('none');await confirm();await message.getByText(/Produkt oder Preis wurde geändert/).waitFor();await page.unroute(comparisonURL,keep);await page.locator('#checkout-edit').click();await calm();
+   same([current.version>product.version,sent.lines.find(line=>line.item_id===nails.id).product_version],[true,current.version],'An answer that comes late does not replace what was read after it');}
   // Leaving asks first while something is entered.
-  let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();};page.once('dialog',leave);await page.evaluate(()=>{location.href='/today';});await page.waitForTimeout(300);must(asked===1&&page.url()===checkoutURL(quick),'Leaving the page with unsaved entries asks first');
+  const leaving=async()=>{let asked=0;const leave=dialog=>{asked++;return dialog.dismiss();};page.once('dialog',leave);await page.evaluate(()=>{location.href='/today';});await page.waitForTimeout(300);page.off('dialog',leave);return [asked,page.url()===checkoutURL(quick)];};
+  same(await leaving(),[1,true],'Leaving the page with unsaved entries asks first');
 
   // What the server cannot say is said plainly. The answers below are made up in the browser, nothing is written.
   const pretend=async(change,html=text=>text)=>{
@@ -343,7 +356,8 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const reloaded=async()=>{await calm();await page.locator('#checkout-refresh').click();await page.waitForFunction(()=>!document.querySelector('#checkout-refresh').disabled);return (await changes.innerText()).match(/Vorschlag: .*/g);},whole='In den Vorrat, '+product.name+', '+fridge.name;
   offers='none';same([await reloaded(),await pressed(nails)],[['Vorschlag: '+whole+' → Bitte wählen'],[]],'A suggestion that went away is named');
   offers='all';same([await reloaded(),(await row(nails).innerText()).includes(fridge.name)],[['Vorschlag: Bitte wählen → '+whole],true],'So is one that came');
-  offers='unread';await toSlip();must((await page.locator('#checkout-lines').innerText()).includes(fridge.name),'Suggestions that cannot be read again stay as they were');await stop();
+  offers='unread';await toSlip();must((await page.locator('#checkout-lines').innerText()).includes(fridge.name),'Suggestions that cannot be read again stay as they were');
+  const day=page.locator('[name=received_on]'),proposed=await day.inputValue();await day.fill('2026-12-24');const other=await leaving();await day.fill(proposed);same([other,(await leaving())[0]],[[1,true],0],'So does a date of the purchase that is the only entry, but not the one the page proposes');await page.waitForURL('**/today');await stop();
   stop=await pretend(body=>{body.pantry_generation=0;body.suggestions={};},text=>text.replace(/data-pantry-generation="[^"]*"/,'data-pantry-generation=""').replace('data-pantry-enabled="true"','data-pantry-enabled="false"'));
   same([await group('open'),await group('filled'),(await row(nails).innerText()).includes('Nur gekauft')],[[],[added.id,nails.id,soap.id],true],'Without the pantry module only the amount matters');await calm();await change(nails).click();same(await row(nails).getByRole('group').getByRole('button').allTextContents(),['Nur gekauft','Nicht gekauft'],'Without the pantry module nothing can be stored');await stop();
   stop=await pretend(()=>{},text=>text.replace('data-can-write="true"','data-can-write="false"'));same([await message.innerText(),await editor.isVisible()],['Zum Abschließen ist eine Schreibberechtigung erforderlich.',false],'A reader sees no controls');await stop();

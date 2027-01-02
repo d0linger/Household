@@ -133,7 +133,7 @@ if(typeof document!=='undefined')(() => {
   const named=(element,text,item)=>element.setAttribute('aria-label',text+': '+item.name);
   function makeRow(id){
     const row={id,element:node('li',undefined,'checkout-row'),entered:{},write:null,note:'',choices:false,asks:false,byAnswer:false,home:'',line:null};row.element.dataset.item=id;
-    row.name=node('p',undefined,'checkout-name');row.goal=node('p',undefined,'checkout-goal');row.origin=node('p',undefined,'checkout-goal');row.need=node('p',undefined,'checkout-need');row.status=node('p',undefined,'row-status');
+    row.name=node('p',undefined,'checkout-name');row.goal=node('p',undefined,'checkout-goal');row.origin=node('p',undefined,'checkout-goal');row.need=node('p',undefined,'checkout-need');row.need.id='checkout-need-'+id;row.status=node('p',undefined,'row-status');
     const facts=node('div',undefined,'checkout-facts');facts.append(row.name,row.goal,row.origin,row.status);
     row.change=control(tr('Ändern'),'text-action',()=>{if(opened===row)closeForm();else openForm(row);});
     row.again=control(tr('Doch gekauft'),'text-action',()=>void tick(row,true));
@@ -186,14 +186,13 @@ if(typeof document!=='undefined')(() => {
       for(const input of [row.quantity,row.unit])input.addEventListener('input',()=>{row.entered.amount={quantity:row.quantity.value,unit:row.unit.value};touch(row);});
       for(const name of ['best_before','use_by']){const input=row[name]=field(label[name],'input',name);input.type='date';input.addEventListener('input',()=>{enterDate(row,name,input);touch(row);});}
       row.reason=node('p',undefined,'checkout-need');row.reason.id='checkout-wrong-'+row.id;row.inline.append(row.reason);
-      for(const input of [row.quantity,row.best_before,row.use_by])input.setAttribute('aria-describedby',row.reason.id);
     }
     row.quantity.parentElement.hidden=row.unit.parentElement.hidden=!row.asks;row.last.hidden=!row.asks||!line.last;
     if(line.last){row.last.textContent=tr('%s wie zuletzt',measure(line.last.quantity,line.last.unit));named(row.last,row.last.textContent,item);}
     put(row.quantity,written(line),!row.entered.amount);offerUnits(row.unit,line);named(row.quantity,tr('Menge'),item);named(row.unit,tr('Einheit'),item);
     for(const name of ['best_before','use_by']){row[name].parentElement.hidden=!line.dates.includes(name);if(!row.entered.unfinished?.[name])put(row[name],line[name]);named(row[name],label[name],item);}
     const wrong=['quantity','best_before','use_by'].filter(name=>line.wrong[name]&&!row[name].parentElement.hidden);
-    for(const name of ['quantity','best_before','use_by'])row[name].setAttribute('aria-invalid',String(wrong.includes(name)));
+    for(const name of ['quantity','best_before','use_by']){row[name].setAttribute('aria-invalid',String(wrong.includes(name)));row[name].setAttribute('aria-describedby',(name===line.open&&!line.error?row.need:row.reason).id);}
     row.reason.textContent=wrong.map(name=>line.wrong[name]).join(' ');row.reason.hidden=!wrong.length;if(wrong.includes(line.open))row.need.hidden=true;
   }
   // A wrong amount stays as it was typed, and a field somebody is typing in is never rewritten. One that only has the
@@ -278,9 +277,14 @@ if(typeof document!=='undefined')(() => {
     $('#checkout-stock').hidden=$('#checkout-dates').hidden=saved.decision!=='store';
     // What the list, a suggestion or another answer brings can change while the form is open.
     ensureChoice(fields.product_id,saved.product);ensureChoice(fields.location_id,saved.location);put(fields.quantity,written(saved),!opened.entered.amount);offerUnits(fields.unit,saved);
-    for(const name of ['quantity','price','best_before','use_by'])fields[name].setAttribute('aria-invalid',String(name in saved.wrong));
+    // Something missing is only marked once the way on has led there. Its message then belongs to that field.
+    const asked=lineError.hidden?'':lineError.dataset.field;
+    for(const name of ['product_id','location_id','quantity','price','best_before','use_by']){
+      const field=fields[name],about=new Set((field.getAttribute('aria-describedby')||'').split(' ').filter(Boolean));about.delete(lineError.id);if(name===asked)about.add(lineError.id);
+      field.setAttribute('aria-describedby',[...about].join(' '));field.setAttribute('aria-invalid',String(name===asked||name in saved.wrong));
+    }
     $('#checkout-base').textContent=saved.base?_householdText_shopping_checkout_js("Geprüfte Basismenge: ")+amount(saved.base)+' '+unit(saved.product.unit_code)+'.':'';
-    lineWrong.textContent=Object.values(saved.wrong).join(' ');lineWrong.hidden=!lineWrong.textContent||!lineError.hidden;
+    lineWrong.textContent=lineError.hidden?Object.values(saved.wrong).join(' '):'';lineWrong.hidden=!lineWrong.textContent;
   }
   form.addEventListener('input',event=>{
     const field=event.target,row=opened;if(!row||!field.name)return;
@@ -299,7 +303,8 @@ if(typeof document!=='undefined')(() => {
   function pick(row,key,select){
     const id=select.value;if(!id){row.entered[key]=null;return;}
     row.entered[key]={id,name:select.selectedOptions[0].textContent};
-    void destination(key,id).then(record=>{if(row.entered[key]?.id===id&&items.has(row.id)){row.entered[key]=record;steady(()=>update(row));}},()=>{});
+    // The way to the slip may have read the record meanwhile. This answer is older then.
+    void destination(key,id).then(record=>{const chosen=row.entered[key];if(chosen?.id===id&&!chosen.version&&items.has(row.id)){row.entered[key]=record;steady(()=>update(row));}},()=>{});
   }
   async function destination(key,id){
     const record=await request('/api/v1/m/pantry/'+key+'s/'+id);
@@ -374,11 +379,11 @@ if(typeof document!=='undefined')(() => {
       const select=fields[what+'_id'];target=select||fields[what];
       // A selection that is loading or could not be loaded cannot take the focus. Its own notice offers the repeat.
       if(select?.disabled)target=select.closest('.reference-field')?.querySelector('.reference-error:not([hidden])')||lineError;
-      complain(row.line.error||{product:tr('Bitte ein Vorratsprodukt auswählen.'),location:tr('Bitte einen Lagerort auswählen.')}[what]||tr('Bitte eine Menge eintragen.'));
+      complain(row.line.error||{product:tr('Bitte ein Vorratsprodukt auswählen.'),location:tr('Bitte einen Lagerort auswählen.')}[what]||tr('Bitte eine Menge eintragen.'),select?what+'_id':what);
     }
     row.element.scrollIntoView({block:row.element.offsetHeight>innerHeight*.6?'start':'center'});target.focus();
   }
-  function complain(text){lineError.textContent=text;lineError.hidden=false;lineWrong.hidden=true;}
+  function complain(text,field=''){lineError.textContent=text;lineError.dataset.field=field;lineError.hidden=false;paintForm();}
   function fail(row,text){if(opened!==row)openForm(row);complain(text);lineError.focus();}
   async function confirmDestinations(){
     const chosen=new Map();
@@ -584,7 +589,7 @@ if(typeof document!=='undefined')(() => {
   }
   // All entries live in this page only. Leaving asks first while one of them, a tick or the purchase itself is not settled.
   addEventListener('beforeunload',event=>{
-    const {receipt_id,receipt_total}=confirmForm.elements,entered=receipt_id.value||receipt_total.value||[...rows.values()].some(row=>row.write||Object.keys(row.entered).length);
+    const {receipt_id,receipt_total,received_on}=confirmForm.elements,entered=receipt_id.value||receipt_total.value||received_on.value&&received_on.value!==source.today||[...rows.values()].some(row=>row.write||Object.keys(row.entered).length);
     if($('#checkout-completed').hidden&&(busy||unclear||reread||entered)){event.preventDefault();event.returnValue='';}
   });
   void load();

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"household/internal/auth"
 	"household/internal/value"
@@ -208,9 +209,19 @@ func wantedCheckoutItems(items []Record) []*checkoutWant {
 	return wants
 }
 
-// checkoutName compares names here instead of in SQL, where the result would
-// depend on the locale the database was created with.
-func checkoutName(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+// checkoutName is the key names are compared by, without regard to case. It is
+// built here instead of in SQL, where the result would depend on the locale the
+// database was created with. Lower case alone would keep "ς" and "σ" apart,
+// which share the capital "Σ".
+func checkoutName(name string) string {
+	return strings.Map(func(char rune) rune {
+		first := char
+		for other := unicode.SimpleFold(char); other != char; other = unicode.SimpleFold(other) {
+			first = min(first, other)
+		}
+		return unicode.ToLower(first)
+	}, strings.TrimSpace(name))
+}
 
 // add takes a purchase from history. Purchases arrive newest first.
 func (w *checkoutWant) add(product, name string, replaced bool, purchase checkoutPurchase) {
