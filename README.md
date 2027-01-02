@@ -60,6 +60,10 @@ data, and Docker Compose runs it. One installation serves one household.
   Type "2 × 500 g pasta" and the app shows what it recognised; you decide whether to
   add it that way or as plain text. On phones the entry field sits just above the
   navigation.
+- **Finishing a purchase:** all items stand in one list. What you bought before is already
+  filled in with its pantry product, its place and the amount from the list, even when you
+  typed it again under exactly the same name. You add what is missing and check the review
+  slip.
 - **Cooking:** the current step is set in large type, with its timer and the
   ingredient checklist. Finishing books nothing in the pantry; stock use is a
   separate review.
