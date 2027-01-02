@@ -25,16 +25,23 @@ func (stalledTx) Exec(ctx context.Context, _ string, _ ...any) (pgconn.CommandTa
 }
 
 func TestGuideCheckoutGivesUpAStalledConnection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		source, began := Record{"fingerprint": "kept"}, time.Now()
-		guideCheckout(t.Context(), stalledTx{}, auth.Identity{}, source)
-		if waited := time.Since(began); waited != checkoutGuideTime+checkoutGuideGrace {
-			t.Errorf("the comparison waited %s for its suggestions", waited)
-		}
-		if want := (Record{"fingerprint": "kept", "suggestions_unavailable": true}); !reflect.DeepEqual(source, want) {
-			t.Errorf("got %v, want %v", source, want)
-		}
-	})
+	for role, want := range map[string]Record{
+		"editor": {"fingerprint": "kept", "suggestions_unavailable": true},
+		"reader": {"fingerprint": "kept"}, // who gets no suggestions misses none
+	} {
+		t.Run(role, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				source, began := Record{"fingerprint": "kept"}, time.Now()
+				guideCheckout(t.Context(), stalledTx{}, auth.Identity{Role: role}, source)
+				if waited := time.Since(began); waited != checkoutGuideTime+checkoutGuideGrace {
+					t.Errorf("the comparison waited %s for its suggestions", waited)
+				}
+				if !reflect.DeepEqual(source, want) {
+					t.Errorf("got %v, want %v", source, want)
+				}
+			})
+		})
+	}
 }
 
 func TestCheckoutWantFollowsOnlyUnambiguousPurchases(t *testing.T) {

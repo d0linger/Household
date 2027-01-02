@@ -73,7 +73,10 @@ func guideCheckout(ctx context.Context, tx pgx.Tx, id auth.Identity, source Reco
 	if err == nil {
 		return
 	}
-	source["suggestions_unavailable"] = true
+	// Only a member who may complete the purchase gets suggestions, and so only such a member misses them.
+	if id.CanWrite() {
+		source["suggestions_unavailable"] = true
+	}
 	if ctx.Err() != nil {
 		return // the reader left
 	}
