@@ -508,9 +508,11 @@ func TestShoppingCheckoutSuggestionsReadABoundedHistory(t *testing.T) {
 			t.Fatalf("%s: suggested=%v, want %v", name, !want, want)
 		}
 	}
-	historic("", 8, 0) // an unreadable purchase is no evidence and does not stop the others
+	historic("Oldest", 9, 0)
+	historic("", 8, 0) // an unreadable purchase is no evidence and hides no older one
 	historic("Latest", 1, 0)
 	expect("Latest", true)
+	expect("Oldest", true)
 
 	// Four purchases of 3.9 million bytes fit 16 MiB, the fifth does not. What is
 	// older than the first one left out stays out too, however small it is.

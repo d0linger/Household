@@ -65,11 +65,12 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
   const calm=()=>page.waitForTimeout(450);
   // How far a field moves while somebody types these values in it.
   const moved=async(input,...values)=>{const top=()=>input.evaluate(el=>el.getBoundingClientRect().top),shifts=[];await input.focus();const before=await top();for(const value of values){await input.fill(value);shifts.push(Math.round(await top()-before));}return shifts;};
-  // Holds the first read of an address until the check lets it go, so that no step depends on the speed of the machine.
+  // Holds the first read of an address, or what else `method` names, until the check lets it go, so that no step depends
+  // on the speed of the machine.
   // `end` waits until the page has dealt with the answer, or with its own end of the request.
-  const comparisonURL='**/api/v1/shopping/lists/*/checkout',holding=async(url,answer=route=>route.continue())=>{
-   let count=0,free,settled;const handler=async route=>{const held=route.request();if(held.method()!=='GET'||count++)return route.fallback();await new Promise(resolve=>{free=resolve;});settled=held.response().then(response=>response?.finished());await answer(route).catch(()=>{});};await page.route(url,handler);
-   return {count:()=>count,asked:async()=>{for(let wait=0;!free;wait++){if(wait>500)throw Error('Nothing was read from '+url);await page.waitForTimeout(20);}},free:()=>free(),end:async()=>{await page.unroute(url,handler);await settled;await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve)));}};
+  const comparisonURL='**/api/v1/shopping/lists/*/checkout',holding=async(url,answer=route=>route.continue(),method='GET')=>{
+   let count=0,free,settled;const handler=async route=>{const held=route.request();if(held.method()!==method||count++)return route.fallback();await new Promise(resolve=>{free=resolve;});settled=held.response().then(response=>response?.finished());await answer(route).catch(()=>{});};await page.route(url,handler);
+   return {count:()=>count,asked:async()=>{for(let wait=0;!free;wait++){if(wait>500)throw Error('Nothing was asked of '+url);await page.waitForTimeout(20);}},free:()=>free(),end:async()=>{await page.unroute(url,handler);await settled;await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve)));}};
   };
   // The page's own time limits are native and follow no simulated clock, so they are shortened for a while.
   const impatient=async action=>{await page.evaluate(()=>{const limit=AbortSignal.timeout;AbortSignal.timeout=()=>limit.call(AbortSignal,200);window.patient=()=>{AbortSignal.timeout=limit;};});await action();await page.evaluate(()=>patient());};
@@ -424,8 +425,9 @@ const same=(actual,expected,name)=>must(JSON.stringify(actual)===JSON.stringify(
    await clear(beside);await calm();await change(soap).click();await calm();await answer(soap,'In den Vorrat').click();await productField.and(page.locator('[data-reference-state=ready]')).selectOption(product.id);await form.locator('[name=location_id][data-reference-state=ready]').selectOption(location.id);await formAmount.fill('1');await form.locator('[name=unit]').selectOption('g');await page.locator('#checkout-base').getByText(/^Geprüfte Basismenge/).waitFor();await calm();await change(nails).click();
    {const read=await refusing();await calm();await next.click();await read.asked();await begin(date);read.free();await idle();same([await open(),await held(date)],[1,holds],'A refused product in another row does not take the form away from a date somebody has begun');await read.end();}
    // "Fertig" does not lead to what an item no longer needs that is just being taken off the purchase.
-   {let free;const late=async route=>{await new Promise(resolve=>{free=resolve;});await route.fulfill({status:503,contentType:'application/json',body:'{"error":"Prüfverbindung unterbrochen"}'});};await clear(date);await calm();await change(soap).click();await calm();await productField.selectOption('');await page.route('**/items/*/actions/check',late);
-    await answer(soap,'Nicht gekauft').click();await calm();await done.click();const closed=!await form.isVisible();free();await row(soap).getByText('Nicht gespeichert.',{exact:true}).waitFor();same([closed,await form.isVisible()],[true,false],'"Fertig" closes the form while its item is being taken off the purchase');await page.unroute('**/items/*/actions/check',late);}
+   await clear(date);await calm();await change(soap).click();await calm();await productField.selectOption('');
+   {const tick=await holding('**/items/*/actions/check',route=>route.fulfill({status:503,contentType:'application/json',body:'{"error":"Prüfverbindung unterbrochen"}'}),'POST');await answer(soap,'Nicht gekauft').click();await tick.asked();await calm();await done.click();const closed=!await form.isVisible();
+    tick.free();await tick.end();await row(soap).getByText('Nicht gespeichert.',{exact:true}).waitFor();same([closed,await form.isVisible()],[true,false],'"Fertig" closes the form while its item is being taken off the purchase');}
    await stop();}
   // Somebody else can make an item something else just when the suggestions cannot be read.
   {const other={[soap.id]:{name:name('Kernseife')},[added.id]:{product_id:packed.id},[twine.id]:{replacement_product_id:packed.id}};let later=false;
